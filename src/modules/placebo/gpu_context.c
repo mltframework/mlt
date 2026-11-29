@@ -487,17 +487,12 @@ static int init_gpu(void)
     /* Create shader cache */
     s_cache = pl_cache_create(pl_cache_params(.log = s_log, ));
 
-    /* When avformat will decode with Vulkan, that device has to be the one
-       placebo renders with. Prefer it over D3D11 so the singleton can be shared. */
-    const char *hwaccel = getenv("MLT_AVFORMAT_HWACCEL");
-    int vulkan_first = hwaccel && !strcmp(hwaccel, "vulkan");
-
 #ifdef PL_HAVE_VULKAN
-    if (vulkan_first && try_vulkan())
+    /* Prefer Vulkan so the device can be shared with avformat. */
+    if (try_vulkan())
         goto done;
 #endif
 
-        /* Try D3D11 first on Windows */
 #ifdef PL_HAVE_D3D11
     s_d3d11 = pl_d3d11_create(s_log, pl_d3d11_params(.allow_software = false, ));
     if (s_d3d11) {
@@ -505,17 +500,10 @@ static int init_gpu(void)
         mlt_log_info(NULL, "[placebo] GPU initialized via D3D11\n");
         goto done;
     }
-    mlt_log_warning(NULL, "[placebo] D3D11 init failed, trying Vulkan...\n");
+    mlt_log_warning(NULL, "[placebo] D3D11 init failed\n");
 #endif
 
-#ifdef PL_HAVE_VULKAN
-    if (!vulkan_first && try_vulkan())
-        goto done;
-#else
-    (void) vulkan_first;
-#endif
-
-        /* Try OpenGL as last resort */
+    /* Try OpenGL as last resort */
 #ifdef PL_HAVE_OPENGL
     {
         s_opengl = pl_opengl_create(s_log, pl_opengl_params());
