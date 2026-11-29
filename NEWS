@@ -11,6 +11,14 @@ Framework
     keeps the previous picture for parallel, read-ahead, and synchronous
     consumers, including a frame that finishes after it was returned. A clip
     with no picture still shows the checkerboard so it composites as transparent.
+  - Added looping for property animations. End an animation string with
+    `;loop` (for example, `0=10;30=50;60=10;loop`) to repeat the cycle from
+    the first keyframe to the last keyframe instead of holding the last value.
+    The final segment approaches the authored last value, but its frame
+    evaluates to the first value, without repeating the boundary frame.
+    New public API:
+    `mlt_animation_set_loop()`, `mlt_animation_get_loop()`, and
+    `Mlt::Animation::set_loop()`/`get_loop()`.
 
 Modules
   - Fixed reading a CPU picture from a Vulkan frame. Video scopes and other
@@ -33,6 +41,11 @@ Modules
   - Fixed the `qtext` typewriter effect delaying its start after the text is
     edited. The animation stays anchored to the filter in-point. Subtitle cues
     begin typing on the frame the cue is shown.
+  - Fixed the `avformat` producer crashing on video slower than 1 frame per
+    second. The clip plays at its own rate and holds each source frame.
+  - Fixed `ladspa` control parameters so `melt -query` names match the
+    properties the filter reads. Plugins whose audio ports come before the
+    controls no longer apply the wrong control or ignore a default of 0.
 
 
 Version 7.42.0
