@@ -1,6 +1,6 @@
 /*
  * filter_pillar_echo.c -- filter to interpolate pixels outside an area of interest
- * Copyright (c) 2020-2025 Meltytech, LLC
+ * Copyright (c) 2020-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -58,6 +58,9 @@ typedef struct
     mlt_image src;
     mlt_image dst;
     mlt_rect rect;
+    const int *x_off;
+    const double *x_fleft;
+    const double *x_fright;
 } scale_sliced_desc;
 
 static int scale_sliced_proc_rgba32(int id, int index, int jobs, void *data)
@@ -76,23 +79,48 @@ static int scale_sliced_proc_rgba32(int id, int index, int jobs, void *data)
     const int linesize = width * 4;
     const uint8_t *src_plane = src->planes[0];
     uint8_t *d = dst->planes[0] + (size_t) slice_line_start * linesize;
+    const int *x_off = desc->x_off;
+    const double *x_fleft = desc->x_fleft;
+    const double *x_fright = desc->x_fright;
 
-    int *x_off = (int *) malloc((size_t) width * sizeof(int));
-    double *x_fleft = (double *) malloc((size_t) width * sizeof(double));
-    double *x_fright = (double *) malloc((size_t) width * sizeof(double));
     if (!x_off || !x_fleft || !x_fright) {
-        free(x_off);
-        free(x_fleft);
-        free(x_fright);
-        return 1;
-    }
-    for (int x = 0; x < width; x++) {
-        double srcX = rect.x + (double) x * srcScale;
-        int srcXindex = (int) floor(srcX);
-        double fright = srcX - srcXindex;
-        x_off[x] = srcXindex * 4;
-        x_fright[x] = fright;
-        x_fleft[x] = 1.0 - fright;
+        // Allocation-free fallback when LUT allocation failed
+        for (int y = slice_line_start; y < slice_line_end; y++) {
+            double srcY = rect.y + (double) y * srcScale;
+            int srcYindex = (int) floor(srcY);
+            double fbottom = srcY - srcYindex;
+            double ftop = 1.0 - fbottom;
+            const uint8_t *row_t = src_plane + (size_t) srcYindex * linesize;
+            const uint8_t *row_b = row_t + linesize;
+            for (int x = 0; x < width; x++) {
+                double srcX = rect.x + (double) x * srcScale;
+                int srcXindex = (int) floor(srcX);
+                double fright = srcX - srcXindex;
+                double fleft = 1.0 - fright;
+                double ftl = ftop * fleft;
+                double ftr = (x < width - 1) ? (ftop * fright) : 0.0;
+                double fbl = (y < height - 1) ? (fbottom * fleft) : 0.0;
+                double fbr = (x < width - 1 && y < height - 1) ? (fbottom * fright) : 0.0;
+                double factorSum = ftl + ftr + fbl + fbr;
+                const uint8_t *s = row_t + srcXindex * 4;
+                const uint8_t *sb = row_b + srcXindex * 4;
+                for (int c = 0; c < 4; c++) {
+                    double v = s[c] * ftl;
+                    if (x < width - 1) {
+                        v += s[c + 4] * ftr;
+                    }
+                    if (y < height - 1) {
+                        v += sb[c] * fbl;
+                    }
+                    if (x < width - 1 && y < height - 1) {
+                        v += sb[c + 4] * fbr;
+                    }
+                    d[c] = (uint8_t) round(v / factorSum);
+                }
+                d += 4;
+            }
+        }
+        return 0;
     }
 
     const int x_limit = width - 1;
@@ -120,10 +148,10 @@ static int scale_sliced_proc_rgba32(int id, int index, int jobs, void *data)
                 const double v2 = s[2] * ftl + s[6] * ftr + sb[2] * fbl + sb[6] * fbr;
                 const double v3 = s[3] * ftl + s[7] * ftr + sb[3] * fbl + sb[7] * fbr;
                 if (factorSum == 1.0) {
-                    d[0] = (uint8_t) (v0 + 0.5);
-                    d[1] = (uint8_t) (v1 + 0.5);
-                    d[2] = (uint8_t) (v2 + 0.5);
-                    d[3] = (uint8_t) (v3 + 0.5);
+                    d[0] = (uint8_t) round(v0);
+                    d[1] = (uint8_t) round(v1);
+                    d[2] = (uint8_t) round(v2);
+                    d[3] = (uint8_t) round(v3);
                 } else {
                     d[0] = (uint8_t) round(v0 / factorSum);
                     d[1] = (uint8_t) round(v1 / factorSum);
@@ -170,9 +198,6 @@ static int scale_sliced_proc_rgba32(int id, int index, int jobs, void *data)
             }
         }
     }
-    free(x_off);
-    free(x_fleft);
-    free(x_fright);
     return 0;
 }
 
@@ -192,23 +217,48 @@ static int scale_sliced_proc_rgba64(int id, int index, int jobs, void *data)
     const int linesize = width * 4;
     const uint16_t *src_plane = (const uint16_t *) src->planes[0];
     uint16_t *d = (uint16_t *) dst->planes[0] + (size_t) slice_line_start * linesize;
+    const int *x_off = desc->x_off;
+    const double *x_fleft = desc->x_fleft;
+    const double *x_fright = desc->x_fright;
 
-    int *x_off = (int *) malloc((size_t) width * sizeof(int));
-    double *x_fleft = (double *) malloc((size_t) width * sizeof(double));
-    double *x_fright = (double *) malloc((size_t) width * sizeof(double));
     if (!x_off || !x_fleft || !x_fright) {
-        free(x_off);
-        free(x_fleft);
-        free(x_fright);
-        return 1;
-    }
-    for (int x = 0; x < width; x++) {
-        double srcX = rect.x + (double) x * srcScale;
-        int srcXindex = (int) floor(srcX);
-        double fright = srcX - srcXindex;
-        x_off[x] = srcXindex * 4;
-        x_fright[x] = fright;
-        x_fleft[x] = 1.0 - fright;
+        // Allocation-free fallback when LUT allocation failed
+        for (int y = slice_line_start; y < slice_line_end; y++) {
+            double srcY = rect.y + (double) y * srcScale;
+            int srcYindex = (int) floor(srcY);
+            double fbottom = srcY - srcYindex;
+            double ftop = 1.0 - fbottom;
+            const uint16_t *row_t = src_plane + (size_t) srcYindex * linesize;
+            const uint16_t *row_b = row_t + linesize;
+            for (int x = 0; x < width; x++) {
+                double srcX = rect.x + (double) x * srcScale;
+                int srcXindex = (int) floor(srcX);
+                double fright = srcX - srcXindex;
+                double fleft = 1.0 - fright;
+                double ftl = ftop * fleft;
+                double ftr = (x < width - 1) ? (ftop * fright) : 0.0;
+                double fbl = (y < height - 1) ? (fbottom * fleft) : 0.0;
+                double fbr = (x < width - 1 && y < height - 1) ? (fbottom * fright) : 0.0;
+                double factorSum = ftl + ftr + fbl + fbr;
+                const uint16_t *s = row_t + srcXindex * 4;
+                const uint16_t *sb = row_b + srcXindex * 4;
+                for (int c = 0; c < 4; c++) {
+                    double v = s[c] * ftl;
+                    if (x < width - 1) {
+                        v += s[c + 4] * ftr;
+                    }
+                    if (y < height - 1) {
+                        v += sb[c] * fbl;
+                    }
+                    if (x < width - 1 && y < height - 1) {
+                        v += sb[c + 4] * fbr;
+                    }
+                    d[c] = (uint16_t) round(v / factorSum);
+                }
+                d += 4;
+            }
+        }
+        return 0;
     }
 
     const int x_limit = width - 1;
@@ -236,10 +286,10 @@ static int scale_sliced_proc_rgba64(int id, int index, int jobs, void *data)
                 const double v2 = s[2] * ftl + s[6] * ftr + sb[2] * fbl + sb[6] * fbr;
                 const double v3 = s[3] * ftl + s[7] * ftr + sb[3] * fbl + sb[7] * fbr;
                 if (factorSum == 1.0) {
-                    d[0] = (uint16_t) (v0 + 0.5);
-                    d[1] = (uint16_t) (v1 + 0.5);
-                    d[2] = (uint16_t) (v2 + 0.5);
-                    d[3] = (uint16_t) (v3 + 0.5);
+                    d[0] = (uint16_t) round(v0);
+                    d[1] = (uint16_t) round(v1);
+                    d[2] = (uint16_t) round(v2);
+                    d[3] = (uint16_t) round(v3);
                 } else {
                     d[0] = (uint16_t) round(v0 / factorSum);
                     d[1] = (uint16_t) round(v1 / factorSum);
@@ -286,9 +336,6 @@ static int scale_sliced_proc_rgba64(int id, int index, int jobs, void *data)
             }
         }
     }
-    free(x_off);
-    free(x_fleft);
-    free(x_fright);
     return 0;
 }
 
@@ -318,11 +365,38 @@ static void bilinear_scale_rgba(mlt_image src, mlt_image dst, mlt_rect rect)
         desc.rect.h = rect.h * sourceAr / destAr;
         desc.rect.y = rect.y + (rect.h - desc.rect.h) / 2.0;
     }
+
+    int *x_off = (int *) malloc((size_t) src->width * sizeof(int));
+    double *x_fleft = (double *) malloc((size_t) src->width * sizeof(double));
+    double *x_fright = (double *) malloc((size_t) src->width * sizeof(double));
+    if (x_off && x_fleft && x_fright) {
+        const double srcScale = desc.rect.h / (double) src->height;
+        for (int x = 0; x < src->width; x++) {
+            double srcX = desc.rect.x + (double) x * srcScale;
+            int srcXindex = (int) floor(srcX);
+            double fright = srcX - srcXindex;
+            x_off[x] = srcXindex * 4;
+            x_fright[x] = fright;
+            x_fleft[x] = 1.0 - fright;
+        }
+        desc.x_off = x_off;
+        desc.x_fleft = x_fleft;
+        desc.x_fright = x_fright;
+    } else {
+        desc.x_off = NULL;
+        desc.x_fleft = NULL;
+        desc.x_fright = NULL;
+    }
+
     if (src->format == mlt_image_rgba) {
         mlt_slices_run_normal(0, scale_sliced_proc_rgba32, &desc);
     } else {
         mlt_slices_run_normal(0, scale_sliced_proc_rgba64, &desc);
     }
+
+    free(x_off);
+    free(x_fleft);
+    free(x_fright);
 }
 
 /** Copy pixels from source to destination
