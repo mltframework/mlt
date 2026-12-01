@@ -27,9 +27,22 @@
 
 #define MLT_AVFILTER_SWS_FLAGS "bicubic+accurate_rnd+full_chroma_int+full_chroma_inp"
 #define HAVE_FFMPEG_CH_LAYOUT (LIBAVUTIL_VERSION_MAJOR >= 59)
-#define HAVE_FFMPEG_VULKAN (LIBAVUTIL_VERSION_INT >= ((56 << 16) + (39 << 8) + 100))
+/* FFmpeg installs hwcontext_vulkan.h even when built without Vulkan, and that
+   header includes <vulkan/vulkan.h>. Both macros stay off unless that header
+   is on the include path. */
+#if defined(__has_include)
+#if __has_include(<vulkan/vulkan.h>)
+#define HAVE_VULKAN_HEADERS 1
+#endif
+#endif
+#ifndef HAVE_VULKAN_HEADERS
+#define HAVE_VULKAN_HEADERS 0
+#endif
+#define HAVE_FFMPEG_VULKAN \
+    (HAVE_VULKAN_HEADERS && (LIBAVUTIL_VERSION_INT >= ((56 << 16) + (39 << 8) + 100)))
 /* AVVulkanDeviceContext.qf, libavutil 59.34.100 (FFmpeg 7.1). */
-#define HAVE_FFMPEG_VULKAN_QF (LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(59, 34, 100))
+#define HAVE_FFMPEG_VULKAN_QF \
+    (HAVE_FFMPEG_VULKAN && (LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(59, 34, 100)))
 
 int mlt_to_av_sample_format(mlt_audio_format format);
 int64_t mlt_to_av_channel_layout(mlt_channel_layout layout);

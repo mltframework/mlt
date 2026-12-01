@@ -579,7 +579,9 @@ static int configure_encoder_graph(avformat_vulkan_encoder *enc,
     par->hw_frames_ctx = in_frames;
     par->color_space = (enum AVColorSpace) colorspace;
     par->color_range = src_full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
     par->chroma_location = (enum AVChromaLocation) image->chroma_location;
+#endif
     err = av_buffersrc_parameters_set(src, par);
     av_free(par);
     if (err < 0) {
@@ -1148,7 +1150,9 @@ static int configure_user_filter(avformat_vulkan_avfilter *self,
     par->hw_frames_ctx = in_frames;
     par->color_space = (enum AVColorSpace) colorspace;
     par->color_range = full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
     par->chroma_location = (enum AVChromaLocation) image->chroma_location;
+#endif
     err = av_buffersrc_parameters_set(src, par);
     av_free(par);
     par = NULL;
