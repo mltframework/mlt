@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2025 Meltytech, LLC
+ * Copyright (c) 2022-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -39,11 +39,15 @@ typedef struct
  * diameter <= 16385 (max sum < 2^22, sum * diam < 2^36 << 2^40).
  */
 #define BLUR_INV_SHIFT 40
+#define BLUR_INV_MAX_DIAM 16385
 #define BLUR_V_TILE_W 64
 
-static inline uint8_t blur_div_u8(int acc, int radius, uint64_t inv_diam)
+static inline uint8_t blur_div_u8(int acc, int radius, int diameter, uint64_t inv_diam)
 {
-    return (uint8_t) (((uint64_t) (acc + radius) * inv_diam) >> BLUR_INV_SHIFT);
+    if (diameter <= BLUR_INV_MAX_DIAM) {
+        return (uint8_t) (((uint64_t) (acc + radius) * inv_diam) >> BLUR_INV_SHIFT);
+    }
+    return (uint8_t) (((int64_t) acc + radius) / diameter);
 }
 
 static int blur_h_proc_rgba(int id, int index, int jobs, void *data)
@@ -91,10 +95,10 @@ static int blur_h_proc_rgba(int id, int index, int jobs, void *data)
             a1 += s1[1] - f1;
             a2 += s1[2] - f2;
             a3 += s1[3] - f3;
-            d[0] = blur_div_u8(a0, radius, inv_diam);
-            d[1] = blur_div_u8(a1, radius, inv_diam);
-            d[2] = blur_div_u8(a2, radius, inv_diam);
-            d[3] = blur_div_u8(a3, radius, inv_diam);
+            d[0] = blur_div_u8(a0, radius, diameter, inv_diam);
+            d[1] = blur_div_u8(a1, radius, diameter, inv_diam);
+            d[2] = blur_div_u8(a2, radius, diameter, inv_diam);
+            d[3] = blur_div_u8(a3, radius, diameter, inv_diam);
             s1 += step;
             d += step;
         }
@@ -103,10 +107,10 @@ static int blur_h_proc_rgba(int id, int index, int jobs, void *data)
             a1 += s1[1] - s2[1];
             a2 += s1[2] - s2[2];
             a3 += s1[3] - s2[3];
-            d[0] = blur_div_u8(a0, radius, inv_diam);
-            d[1] = blur_div_u8(a1, radius, inv_diam);
-            d[2] = blur_div_u8(a2, radius, inv_diam);
-            d[3] = blur_div_u8(a3, radius, inv_diam);
+            d[0] = blur_div_u8(a0, radius, diameter, inv_diam);
+            d[1] = blur_div_u8(a1, radius, diameter, inv_diam);
+            d[2] = blur_div_u8(a2, radius, diameter, inv_diam);
+            d[3] = blur_div_u8(a3, radius, diameter, inv_diam);
             s1 += step;
             s2 += step;
             d += step;
@@ -116,10 +120,10 @@ static int blur_h_proc_rgba(int id, int index, int jobs, void *data)
             a1 += l1 - s2[1];
             a2 += l2 - s2[2];
             a3 += l3 - s2[3];
-            d[0] = blur_div_u8(a0, radius, inv_diam);
-            d[1] = blur_div_u8(a1, radius, inv_diam);
-            d[2] = blur_div_u8(a2, radius, inv_diam);
-            d[3] = blur_div_u8(a3, radius, inv_diam);
+            d[0] = blur_div_u8(a0, radius, diameter, inv_diam);
+            d[1] = blur_div_u8(a1, radius, diameter, inv_diam);
+            d[2] = blur_div_u8(a2, radius, diameter, inv_diam);
+            d[3] = blur_div_u8(a3, radius, diameter, inv_diam);
             s2 += step;
             d += step;
         }
@@ -172,7 +176,7 @@ static int blur_v_proc_rgba(int id, int index, int jobs, void *data)
             for (int k = 0; k < n; k++) {
                 int v = acc[k] + s1[k] - first_row[k];
                 acc[k] = v;
-                d[k] = blur_div_u8(v, radius, inv_diam);
+                d[k] = blur_div_u8(v, radius, diameter, inv_diam);
             }
             s1 += linesize;
             d += linesize;
@@ -181,7 +185,7 @@ static int blur_v_proc_rgba(int id, int index, int jobs, void *data)
             for (int k = 0; k < n; k++) {
                 int v = acc[k] + s1[k] - s2[k];
                 acc[k] = v;
-                d[k] = blur_div_u8(v, radius, inv_diam);
+                d[k] = blur_div_u8(v, radius, diameter, inv_diam);
             }
             s1 += linesize;
             s2 += linesize;
@@ -191,7 +195,7 @@ static int blur_v_proc_rgba(int id, int index, int jobs, void *data)
             for (int k = 0; k < n; k++) {
                 int v = acc[k] + last_row[k] - s2[k];
                 acc[k] = v;
-                d[k] = blur_div_u8(v, radius, inv_diam);
+                d[k] = blur_div_u8(v, radius, diameter, inv_diam);
             }
             s2 += linesize;
             d += linesize;
@@ -242,9 +246,9 @@ static int blur_h_proc_rgbx(int id, int index, int jobs, void *data)
             a0 += s1[0] - f0;
             a1 += s1[1] - f1;
             a2 += s1[2] - f2;
-            d[0] = blur_div_u8(a0, radius, inv_diam);
-            d[1] = blur_div_u8(a1, radius, inv_diam);
-            d[2] = blur_div_u8(a2, radius, inv_diam);
+            d[0] = blur_div_u8(a0, radius, diameter, inv_diam);
+            d[1] = blur_div_u8(a1, radius, diameter, inv_diam);
+            d[2] = blur_div_u8(a2, radius, diameter, inv_diam);
             s1 += step;
             d += step;
         }
@@ -252,9 +256,9 @@ static int blur_h_proc_rgbx(int id, int index, int jobs, void *data)
             a0 += s1[0] - s2[0];
             a1 += s1[1] - s2[1];
             a2 += s1[2] - s2[2];
-            d[0] = blur_div_u8(a0, radius, inv_diam);
-            d[1] = blur_div_u8(a1, radius, inv_diam);
-            d[2] = blur_div_u8(a2, radius, inv_diam);
+            d[0] = blur_div_u8(a0, radius, diameter, inv_diam);
+            d[1] = blur_div_u8(a1, radius, diameter, inv_diam);
+            d[2] = blur_div_u8(a2, radius, diameter, inv_diam);
             s1 += step;
             s2 += step;
             d += step;
@@ -263,9 +267,9 @@ static int blur_h_proc_rgbx(int id, int index, int jobs, void *data)
             a0 += l0 - s2[0];
             a1 += l1 - s2[1];
             a2 += l2 - s2[2];
-            d[0] = blur_div_u8(a0, radius, inv_diam);
-            d[1] = blur_div_u8(a1, radius, inv_diam);
-            d[2] = blur_div_u8(a2, radius, inv_diam);
+            d[0] = blur_div_u8(a0, radius, diameter, inv_diam);
+            d[1] = blur_div_u8(a1, radius, diameter, inv_diam);
+            d[2] = blur_div_u8(a2, radius, diameter, inv_diam);
             s2 += step;
             d += step;
         }
@@ -326,9 +330,9 @@ static int blur_v_proc_rgbx(int id, int index, int jobs, void *data)
                 acc[k] = v0;
                 acc[k + 1] = v1;
                 acc[k + 2] = v2;
-                d[k] = blur_div_u8(v0, radius, inv_diam);
-                d[k + 1] = blur_div_u8(v1, radius, inv_diam);
-                d[k + 2] = blur_div_u8(v2, radius, inv_diam);
+                d[k] = blur_div_u8(v0, radius, diameter, inv_diam);
+                d[k + 1] = blur_div_u8(v1, radius, diameter, inv_diam);
+                d[k + 2] = blur_div_u8(v2, radius, diameter, inv_diam);
             }
             s1 += linesize;
             d += linesize;
@@ -341,9 +345,9 @@ static int blur_v_proc_rgbx(int id, int index, int jobs, void *data)
                 acc[k] = v0;
                 acc[k + 1] = v1;
                 acc[k + 2] = v2;
-                d[k] = blur_div_u8(v0, radius, inv_diam);
-                d[k + 1] = blur_div_u8(v1, radius, inv_diam);
-                d[k + 2] = blur_div_u8(v2, radius, inv_diam);
+                d[k] = blur_div_u8(v0, radius, diameter, inv_diam);
+                d[k + 1] = blur_div_u8(v1, radius, diameter, inv_diam);
+                d[k + 2] = blur_div_u8(v2, radius, diameter, inv_diam);
             }
             s1 += linesize;
             s2 += linesize;
@@ -357,9 +361,9 @@ static int blur_v_proc_rgbx(int id, int index, int jobs, void *data)
                 acc[k] = v0;
                 acc[k + 1] = v1;
                 acc[k + 2] = v2;
-                d[k] = blur_div_u8(v0, radius, inv_diam);
-                d[k + 1] = blur_div_u8(v1, radius, inv_diam);
-                d[k + 2] = blur_div_u8(v2, radius, inv_diam);
+                d[k] = blur_div_u8(v0, radius, diameter, inv_diam);
+                d[k + 1] = blur_div_u8(v1, radius, diameter, inv_diam);
+                d[k + 2] = blur_div_u8(v2, radius, diameter, inv_diam);
             }
             s2 += linesize;
             d += linesize;
@@ -392,10 +396,10 @@ static int blur_h_proc_rgba64(int id, int index, int jobs, void *data)
         const uint16_t *s1 = first;
         const uint16_t *s2 = first;
         uint16_t *d = (uint16_t *) desc->dst->planes[0] + (y * linesize);
-        int a0 = first[0] * (radius + 1);
-        int a1 = first[1] * (radius + 1);
-        int a2 = first[2] * (radius + 1);
-        int a3 = first[3] * (radius + 1);
+        int64_t a0 = (int64_t) first[0] * (radius + 1);
+        int64_t a1 = (int64_t) first[1] * (radius + 1);
+        int64_t a2 = (int64_t) first[2] * (radius + 1);
+        int64_t a3 = (int64_t) first[3] * (radius + 1);
 
         for (int x = 0; x < radius; x++) {
             a0 += s1[0];
@@ -463,7 +467,7 @@ static int blur_v_proc_rgba64(int id, int index, int jobs, void *data)
     const int mid_end = height - radius;
     const uint16_t *src_base = (const uint16_t *) desc->src->planes[0];
     uint16_t *dst_base = (uint16_t *) desc->dst->planes[0];
-    int32_t acc[BLUR_V_TILE_W * 4];
+    int64_t acc[BLUR_V_TILE_W * 4];
 
     for (int tx = slice_col_start; tx < slice_col_end; tx += BLUR_V_TILE_W) {
         const int tw = (tx + BLUR_V_TILE_W <= slice_col_end) ? BLUR_V_TILE_W : (slice_col_end - tx);
@@ -476,7 +480,7 @@ static int blur_v_proc_rgba64(int id, int index, int jobs, void *data)
         uint16_t *d = dst_base + off;
 
         for (int k = 0; k < n; k++) {
-            acc[k] = first_row[k] * (radius + 1);
+            acc[k] = (int64_t) first_row[k] * (radius + 1);
         }
         for (int y = 0; y < radius; y++) {
             for (int k = 0; k < n; k++) {
@@ -486,7 +490,7 @@ static int blur_v_proc_rgba64(int id, int index, int jobs, void *data)
         }
         for (int y = 0; y <= radius; y++) {
             for (int k = 0; k < n; k++) {
-                int v = acc[k] + s1[k] - first_row[k];
+                int64_t v = acc[k] + s1[k] - first_row[k];
                 acc[k] = v;
                 d[k] = (uint16_t) ((v + radius) / diameter);
             }
@@ -495,7 +499,7 @@ static int blur_v_proc_rgba64(int id, int index, int jobs, void *data)
         }
         for (int y = radius + 1; y < mid_end; y++) {
             for (int k = 0; k < n; k++) {
-                int v = acc[k] + s1[k] - s2[k];
+                int64_t v = acc[k] + s1[k] - s2[k];
                 acc[k] = v;
                 d[k] = (uint16_t) ((v + radius) / diameter);
             }
@@ -505,7 +509,7 @@ static int blur_v_proc_rgba64(int id, int index, int jobs, void *data)
         }
         for (int y = mid_end; y < height; y++) {
             for (int k = 0; k < n; k++) {
-                int v = acc[k] + last_row[k] - s2[k];
+                int64_t v = acc[k] + last_row[k] - s2[k];
                 acc[k] = v;
                 d[k] = (uint16_t) ((v + radius) / diameter);
             }
@@ -540,9 +544,9 @@ static int blur_h_proc_rgbx64(int id, int index, int jobs, void *data)
         const uint16_t *s1 = first;
         const uint16_t *s2 = first;
         uint16_t *d = (uint16_t *) desc->dst->planes[0] + (y * linesize);
-        int a0 = first[0] * (radius + 1);
-        int a1 = first[1] * (radius + 1);
-        int a2 = first[2] * (radius + 1);
+        int64_t a0 = (int64_t) first[0] * (radius + 1);
+        int64_t a1 = (int64_t) first[1] * (radius + 1);
+        int64_t a2 = (int64_t) first[2] * (radius + 1);
 
         for (int x = 0; x < radius; x++) {
             a0 += s1[0];
@@ -592,7 +596,7 @@ static int blur_v_proc_rgbx64(int id, int index, int jobs, void *data)
     int slice_row_start,
         slice_width = mlt_slices_size_slice(jobs, index, desc->src->width, &slice_row_start);
     int slice_row_end = slice_row_start + slice_width;
-    int accumulator[] = {0, 0, 0};
+    int64_t accumulator[] = {0, 0, 0};
     int x = 0;
     int y = 0;
     int step = 4;
@@ -610,9 +614,9 @@ static int blur_v_proc_rgbx64(int id, int index, int jobs, void *data)
         uint16_t *s1 = first;
         uint16_t *s2 = first;
         uint16_t *d = (uint16_t *) desc->dst->planes[0] + (x * step);
-        accumulator[0] = first[0] * (radius + 1);
-        accumulator[1] = first[1] * (radius + 1);
-        accumulator[2] = first[2] * (radius + 1);
+        accumulator[0] = (int64_t) first[0] * (radius + 1);
+        accumulator[1] = (int64_t) first[1] * (radius + 1);
+        accumulator[2] = (int64_t) first[2] * (radius + 1);
 
         for (y = 0; y < radius; y++) {
             accumulator[0] += s1[0];
