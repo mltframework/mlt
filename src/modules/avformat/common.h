@@ -31,7 +31,8 @@
    header includes <vulkan/vulkan.h>. Both macros stay off unless that header
    is on the include path. */
 #if defined(__has_include)
-#if __has_include(<vulkan/vulkan.h>)
+/* Quoted form: cppcheck 2.13 treats <vulkan/vulkan.h> as a comparison. */
+#if __has_include("vulkan/vulkan.h")
 #define HAVE_VULKAN_HEADERS 1
 #endif
 #endif
