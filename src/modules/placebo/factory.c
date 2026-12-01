@@ -224,6 +224,21 @@ MLTPLACEBO_EXPORT MLT_REPOSITORY
                           metadata,
                           "consumer_placebo_sdl.yml");
 #endif
+    /* Parameters that must change with the consumer resolution. */
+    char scale_file[PATH_MAX];
+    int sn = snprintf(scale_file,
+                      sizeof(scale_file),
+                      "%s/placebo/resolution_scale.yml",
+                      mlt_environment("MLT_DATA"));
+    if (sn > 0 && sn < (int) sizeof(scale_file)) {
+        mlt_properties_set_data(mlt_global_properties(),
+                                "placebo.resolution_scale",
+                                mlt_properties_parse_yaml(scale_file),
+                                0,
+                                (mlt_destructor) mlt_properties_close,
+                                NULL);
+    }
+
     char directory[PATH_MAX];
     int n
         = snprintf(directory, sizeof(directory), "%s/placebo/shaders", mlt_environment("MLT_DATA"));

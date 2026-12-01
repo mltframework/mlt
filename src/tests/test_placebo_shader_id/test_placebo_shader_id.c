@@ -63,6 +63,7 @@ int main(void)
     errors += check_id(root,
                        "/data/placebo/shaders/garamond13/unsharp_mask.yml",
                        "placebo.garamond13.unsharp_mask");
+    errors += check_id(root, "/data/placebo/shaders/movit/blur.yml", "placebo.movit.blur");
     errors += check_id(root,
                        "/data/placebo/shaders/a/b/unsharp_mask.yml",
                        "placebo.a.b.unsharp_mask");

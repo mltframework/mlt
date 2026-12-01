@@ -27,13 +27,17 @@
 #include "tex_pool.h"
 #include "vulkan_frame.h"
 
+#include <framework/mlt_factory.h>
 #include <framework/mlt_filter.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_log.h>
+#include <framework/mlt_profile.h>
 
 #include <libplacebo/gpu.h>
 #include <libplacebo/renderer.h>
 #include <libplacebo/shaders/custom.h>
+
+#include "mltplacebo_export.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -179,12 +183,64 @@ static time_t file_mtime(const char *path)
  * Using plain atof() would parse only the frame number before '=' and
  * return the wrong value.
  *
- * Parameters that the user has not touched are absent from MLT properties;
- * those keep the defaults baked into the //!PARAM block by libplacebo. */
-static void apply_shader_params(mlt_filter filter,
-                                mlt_frame frame,
-                                mlt_properties props,
-                                const struct pl_hook *hook)
+ * Parameters that the user has not touched are absent from MLT properties.
+ * A float listed in resolution_scale.yml is then the hook's initial value.
+ * Listed floats are assigned (never multiplied in place) as that value times
+ * the frame width over the profile width times the file's extra factor.
+ * A missing map entry reads back as 0 and is left unscaled, matching avfilter.
+ * Integer parameters are written only when the MLT property is set.
+ */
+
+/* value is the MLT property, or the hook initial when the property is absent.
+ * *scaled is set when resolution_scale.yml lists name with a non-zero factor.
+ * The product includes a profile scale of 1 so a later full-width frame
+ * replaces the value a smaller frame stored in par->data. The render path
+ * calls this; tests call it only when no GPU parsed the hook. */
+MLTPLACEBO_EXPORT float mltplacebo_shader_scaled_float(
+    mlt_filter filter, const char *name, double value, int width, int *scaled)
+{
+    int did_scale = 0;
+    if (filter && name) {
+        mlt_properties scale_map = mlt_properties_get_data(MLT_FILTER_PROPERTIES(filter),
+                                                           "_resolution_scale",
+                                                           NULL);
+        double scale2 = mlt_properties_get_double(scale_map, name);
+        if (scale2 != 0.0) {
+            double resolution_scale
+                = mlt_profile_scale_width(mlt_service_profile(MLT_FILTER_SERVICE(filter)), width);
+            value *= resolution_scale * scale2;
+            did_scale = 1;
+        }
+    }
+    if (scaled)
+        *scaled = did_scale;
+    return (float) value;
+}
+
+/* Radius (or any float) stored on the parsed hook after apply_shader_params. */
+MLTPLACEBO_EXPORT int mltplacebo_shader_param_float(mlt_filter filter, const char *name, float *out)
+{
+    if (!filter || !name || !out)
+        return 1;
+    shader_private *priv = mlt_properties_get_data(MLT_FILTER_PROPERTIES(filter),
+                                                   "_shader_priv",
+                                                   NULL);
+    if (!priv || priv->num_hooks < 1 || !priv->hooks[0])
+        return 1;
+
+    const struct pl_hook *hook = priv->hooks[0];
+    for (int j = 0; j < hook->num_parameters; j++) {
+        const struct pl_hook_par *par = &hook->parameters[j];
+        if (par->name && par->data && par->type == PL_VAR_FLOAT && !strcmp(par->name, name)) {
+            *out = par->data->f;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void apply_shader_params(
+    mlt_filter filter, mlt_frame frame, mlt_properties props, const struct pl_hook *hook, int width)
 {
     if (!hook || hook->num_parameters <= 0)
         return;
@@ -192,32 +248,33 @@ static void apply_shader_params(mlt_filter filter,
     mlt_position position = mlt_filter_get_position(filter, frame);
     mlt_position length = mlt_filter_get_length2(filter, frame);
 
-    int n = mlt_properties_count(props);
-    for (int i = 0; i < n; i++) {
-        const char *key = mlt_properties_get_name(props, i);
-        if (!key || strncmp(key, "param.", 6) != 0)
+    for (int j = 0; j < hook->num_parameters; j++) {
+        const struct pl_hook_par *par = &hook->parameters[j];
+        if (!par->name || !par->data)
             continue;
 
-        const char *param_name = key + 6; /* bare name after prefix */
+        /* par->data is mutable even though the hook is const. libplacebo
+         * documents it as "may be updated at any time by the user". */
+        char key[128];
+        int kn = snprintf(key, sizeof(key), "param.%s", par->name);
+        if (kn < 0 || kn >= (int) sizeof(key))
+            continue;
+        int isset = mlt_properties_get(props, key) != NULL;
 
-        /* Match against the hook's exported parameters by name */
-        for (int j = 0; j < hook->num_parameters; j++) {
-            const struct pl_hook_par *par = &hook->parameters[j];
-            if (strcmp(par->name, param_name) == 0 && par->data) {
-                /* par->data is explicitly mutable (pl_var_data *) even
-                 * though the hook itself is const — libplacebo documents
-                 * it as "may be updated at any time by the user". */
-                if (par->type == PL_VAR_FLOAT) {
-                    par->data->f
-                        = (float) mlt_properties_anim_get_double(props, key, position, length);
-                } else if (par->type == PL_VAR_SINT) {
-                    par->data->i = mlt_properties_anim_get_int(props, key, position, length);
-                } else if (par->type == PL_VAR_UINT) {
-                    par->data->u
-                        = (unsigned) mlt_properties_anim_get_int(props, key, position, length);
-                }
-                break;
-            }
+        if (par->type == PL_VAR_FLOAT) {
+            double x = isset ? mlt_properties_anim_get_double(props, key, position, length)
+                             : (double) par->initial.f;
+            int did_scale = 0;
+            float stored = mltplacebo_shader_scaled_float(filter, par->name, x, width, &did_scale);
+            /* Listed names are stored every frame. par->data otherwise keeps
+             * the previous frame, so a full-width frame would stay at the
+             * half-width radius. Unlisted and absent keeps the parsed initial. */
+            if (isset || did_scale)
+                par->data->f = stored;
+        } else if (isset && par->type == PL_VAR_SINT) {
+            par->data->i = mlt_properties_anim_get_int(props, key, position, length);
+        } else if (isset && par->type == PL_VAR_UINT) {
+            par->data->u = (unsigned) mlt_properties_anim_get_int(props, key, position, length);
         }
     }
 }
@@ -459,7 +516,7 @@ static int filter_get_image(mlt_frame frame,
      * Must happen after textures are set up but before pl_render_image,
      * because the render call reads par->data to build the shader. */
     if (priv->num_hooks > 0 && priv->hooks[0]) {
-        apply_shader_params(filter, frame, filter_props, priv->hooks[0]);
+        apply_shader_params(filter, frame, filter_props, priv->hooks[0], w);
     }
 
     /* Render with shader hooks. HOOK MAIN runs after YUV to RGB. */
@@ -509,6 +566,18 @@ mlt_filter filter_placebo_shader_init(mlt_profile profile,
         filter->process = filter_process;
         mlt_properties props = MLT_FILTER_PROPERTIES(filter);
         mlt_properties_set(props, "resource", arg ? arg : NULL);
+        if (id) {
+            const char *key = id;
+            mlt_properties scale_map = mlt_properties_get_data(mlt_global_properties(),
+                                                               "placebo.resolution_scale",
+                                                               NULL);
+            if (!strncmp(key, "placebo.", 8))
+                key += 8;
+            if (scale_map)
+                scale_map = mlt_properties_get_data(scale_map, key, NULL);
+            if (scale_map)
+                mlt_properties_set_data(props, "_resolution_scale", scale_map, 0, NULL, NULL);
+        }
         shader_private *priv = calloc(1, sizeof(shader_private));
         if (!priv) {
             mlt_filter_close(filter);

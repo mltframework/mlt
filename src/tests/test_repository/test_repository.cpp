@@ -56,6 +56,7 @@ private Q_SLOTS:
         QTest::addColumn<int>("parameterCount");
         QTest::newRow("gaussian blur") << QString("garamond13.gaussian_blur") << 2;
         QTest::newRow("unsharp mask") << QString("garamond13.unsharp_mask") << 4;
+        QTest::newRow("movit blur") << QString("movit.blur") << 1;
     }
 
     void PlaceboShaders()

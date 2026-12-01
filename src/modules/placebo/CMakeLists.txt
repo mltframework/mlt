@@ -82,6 +82,7 @@ set(PLACEBO_YML
   filter_placebo_render.yml
   filter_placebo_scale.yml
   filter_placebo_shader.yml
+  resolution_scale.yml
   link_placebo_deinterlace.yml
   transition_placebo_blend.yml
   transition_placebo_luma_mix.yml
@@ -89,5 +90,15 @@ set(PLACEBO_YML
 if(SDL2_FOUND)
   list(APPEND PLACEBO_YML consumer_placebo_sdl.yml)
 endif()
+# blur.hook is generated so its prefilter pass and kernel each have one source.
+# The script writes the hook beside the other shader data (the build tree
+# symlinks this directory). The hook is not a custom-command OUTPUT, so
+# cleaning the build tree does not delete it, and mltplacebo does not relink.
+add_custom_target(placebo_movit_blur_hook ALL
+  COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/shaders/movit/gen_blur_hook.cmake
+  COMMENT "Generating placebo movit blur hook"
+  VERBATIM)
+
 install(FILES ${PLACEBO_YML} DESTINATION ${MLT_INSTALL_DATA_DIR}/placebo)
-install(DIRECTORY shaders/ DESTINATION ${MLT_INSTALL_DATA_DIR}/placebo/shaders)
+install(DIRECTORY shaders/ DESTINATION ${MLT_INSTALL_DATA_DIR}/placebo/shaders
+        PATTERN "*.cmake" EXCLUDE)
