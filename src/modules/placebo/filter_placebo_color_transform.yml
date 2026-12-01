@@ -11,7 +11,7 @@ tags:
   - Hidden
 description: >
   Convert the transfer characteristic of a Vulkan texture or a placebo texture.
-  color_transform factories this filter only after another placebo service
+  color_transform creates this filter only after another placebo service
   has published the GPU context, and runs it before its CPU converter.
   This filter does not publish that context.
   It is usually the first filter after avformat, so the picture is still the
@@ -31,8 +31,8 @@ description: >
   bilinear (also the default when unset) is cheap. Any other value uses the
   libplacebo default for the best quality.
 image_formats:
-  - rgba
-  - rgba64
+  - private
+  - vulkan
 parameters:
   - identifier: force_trc
     title: Force TRC

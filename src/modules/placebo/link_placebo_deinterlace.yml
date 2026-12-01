@@ -27,5 +27,5 @@ notes: >
   Missing or incompatible temporal references use bob.
   Known progressive frames do not fetch neighboring frames.
 image_formats:
-  - rgba
-  - rgba64
+  - private
+  - vulkan

@@ -13,12 +13,11 @@ description: >
   The lower frame is the destination and the upper frame is the source.
   A Vulkan texture or a placebo texture stays in VRAM. Any other requested
   format is downloaded after the blend.
-  mode uses the same values as movit.overlay compositing.
   A placebo.blend.mode property on the upper frame or its producer overrides mode for that frame.
   The placebo.blend_mode filter sets that property for one clip.
 image_formats:
-  - rgba
-  - rgba64
+  - private
+  - vulkan
 parameters:
   - identifier: mode
     argument: yes

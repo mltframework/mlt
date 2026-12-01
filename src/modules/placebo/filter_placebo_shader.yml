@@ -38,8 +38,8 @@ description: >
   can look different in preview than in a render with a higher-quality
   rescale.
 image_formats:
-  - rgba
-  - rgba64
+  - private
+  - vulkan
 
 parameters:
   - identifier: resource

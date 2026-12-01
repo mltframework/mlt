@@ -14,8 +14,9 @@ description: >
   Preview on an SDL Vulkan window. Frames whose image format is vulkan stay
   in VRAM. Other frames are uploaded once.
 image_formats:
+  - private
   - rgba
-  - yuv422
+  - vulkan
 parameters:
   - identifier: resolution
     title: Resolution

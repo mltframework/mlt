@@ -10,13 +10,10 @@ language: en
 tags:
   - Video
 description: >
-  Apply a separable Gaussian blur in linear light on the GPU.
-  Place this filter ahead of placebo.render to download the result to RAM.
-  The same sigma and radius are used for the horizontal and vertical passes.
+  Apply a separable Gaussian blur in linear light.
 
 image_formats:
-  - rgba
-  - rgba64
+  - private
 
 parameters:
   - identifier: param.sigma

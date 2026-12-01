@@ -26,5 +26,5 @@ notes: >
   substitution is logged. Use the placebo.deinterlace link in a chain for
   temporal methods.
 image_formats:
-  - rgba
-  - rgba64
+  - private
+  - vulkan

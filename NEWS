@@ -4,13 +4,14 @@ MLT Release Notes
 Version 7.43.0
 
 Framework
-  - Fixed seeking while paused when `real_time` is greater than 1. The
-    parallel work queue returned the paused frame before a worker rendered
-    it, so consumers dropped the seek and the position did not change.
-  - Fixed a checkerboard frame flashing when a picture fetch fails. Playback
-    keeps the previous picture for parallel, read-ahead, and synchronous
-    consumers, including a frame that finishes after it was returned. A clip
-    with no picture still shows the checkerboard so it composites as transparent.
+  - Added `mlt_image_vulkan`.
+  - Added `mlt_image_format_is_gpu()`.
+  - Added the consumer property `color_trc_off`.
+  - Copy `color_primaries` with the image state.
+  - Fixed seeking while paused when `real_time` is greater than 1.
+  - Fixed a checkerboard frame flashing when a picture fetch fails.
+    A clip with no picture still shows the checkerboard.
+  - Fixed the consumer prefill wait when no queued frame can start.
   - Added looping for property animations. End an animation string with
     `;loop` (for example, `0=10;30=50;60=10;loop`) to repeat the cycle from
     the first keyframe to the last keyframe instead of holding the last value.
@@ -21,16 +22,24 @@ Framework
     `Mlt::Animation::set_loop()`/`get_loop()`.
 
 Modules
-  - Fixed reading a CPU picture from a Vulkan frame. Video scopes and other
-    callers that ask for `yuv420p` or `rgb` after a linear Vulkan preview get
-    pixels instead of the texture pointer, which crashed the read.
-  - Fixed Vulkan hardware decoding when `avformat` adopts the shared placebo
-    device. The decode queue uses the Vulkan enumerator, so FFmpeg can see
-    the codec. Headers without the video decode extension still build, and
-    FFmpeg older than 7.1 does not use the Vulkan image path.
-  - Fixed the `avformat` consumer aborting when a picture fetch fails. That
-    frame's video packet is skipped, its audio is kept, and the checkerboard
-    is not encoded.
+  - Added `placebo.scale`, `placebo.color_transform`, `placebo.blend`,
+    `placebo.blend_mode`, `placebo.luma_mix`, and `placebo.deinterlace`
+    (filter and link).
+  - Added the `placebo.sdl` consumer.
+  - A shader in the placbo subdirectory registers as `placebo.<dir>.<name>`.
+  - `color_transform` uses `placebo.color_transform` when the GPU context
+    is published. The loader attaches placebo filters only then.
+  - `avformat` decodes and encodes `mlt_image_vulkan` on the shared device
+    (FFmpeg 7.1+). A CPU format request returns pixels.
+  - Upload and download `mlt_image_rgba64` as 16-bit unorm.
+  - Vulkan avfilters and hardware rotation run on `mlt_image_vulkan`.
+  - `placebo` keeps straight alpha, crops to the visible rectangle, follows
+    `consumer.rescale` for chroma, and keeps HDR levels in linear light
+    for an HDR output.
+  - Export a Vulkan frame to a display on another device.
+  - Fixed `avcolor_space` with `yuv422p16`.
+  - Fixed the `avformat` consumer aborting when a picture fetch fails.
+    That frame's video packet is skipped and its audio is kept.
   - Fixed `subtitle` and `subtitle_feed` dropping every cue after a blank
     line. An empty line is no longer read as a cue number.
   - Fixed `Subtitles::writeToSrtString()` leaving its output string unchanged.

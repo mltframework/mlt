@@ -236,8 +236,8 @@ static int apply_cpu_trc(mlt_filter self,
 }
 
 /* Encode linear RGB before a YUV conversion. Runs after placebo has turned a
-   half-float texture into rgba8 and before avcolor builds YUV, so box_blur
-   still sees linear pixels. method is whatever init selected. */
+   half-float texture into rgba8 and before avcolor builds YUV, so CPU filters
+   still get linear pixels. method is whatever init selected. */
 static int convert_downloaded_linear(mlt_frame frame,
                                      uint8_t **image,
                                      mlt_image_format *format,
@@ -290,7 +290,7 @@ static int filter_get_image(mlt_frame frame,
        run before the pull: the consumer wrapper copies the track's converters
        during that pull, and the texture must already be one download can read
        (rgba16 for rgba64, rgba8 otherwise). Pixels already in memory
-       (box_blur) skip the child and use method, chosen at init from
+       (CPU filter) skip the child and use method, chosen at init from
        avfilter.zscale, sws_colortransform, or avfilter.scale. */
     mlt_filter gpu = mlt_properties_get_data(filter_properties, "_gpu_color", NULL);
     const char *force_trc = mlt_properties_get(filter_properties, "force_trc");

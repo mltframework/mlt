@@ -11,8 +11,8 @@ tags:
 description: >
   Dissolve between two frames or use the luma of a resource as a wipe mask.
 image_formats:
-  - rgba
-  - rgba64
+  - private
+  - vulkan
 parameters:
   - identifier: resource
     argument: yes

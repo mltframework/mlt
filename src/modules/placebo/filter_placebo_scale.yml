@@ -27,5 +27,5 @@ notes: >
   The kernel follows consumer.rescale: nearest, bilinear, or the libplacebo
   default for any other value.
 image_formats:
-  - rgba
-  - rgba64
+  - private
+  - vulkan

@@ -12,7 +12,8 @@ description: >
   Set the blend mode placebo.blend uses for this clip.
   The filter writes placebo.blend.mode on the frame, and the transition
   prefers that value over its own mode.
-
+image_formats:
+  - private
 parameters:
   - identifier: mode
     argument: yes

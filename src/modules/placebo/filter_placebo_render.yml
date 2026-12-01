@@ -26,9 +26,11 @@ description: >
   an absolute path for the cache file.
 
 image_formats:
+  - private
   - rgb
   - rgba
   - rgba64
+  - vulkan
 
 parameters:
   - identifier: preset

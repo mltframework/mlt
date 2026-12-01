@@ -10,13 +10,10 @@ language: en
 tags:
   - Video
 description: >
-  Sharpen the image using a separable Gaussian unsharp mask in linear light
-  on the GPU. Place this filter ahead of placebo.render to download the result
-  to RAM. The same sigma and radius are used for both blur passes.
+  Sharpen the image using a separable Gaussian unsharp mask in linear light.
 
 image_formats:
-  - rgba
-  - rgba64
+  - private
 
 parameters:
   - identifier: param.sigma
