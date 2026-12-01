@@ -1,6 +1,6 @@
 /*
  * filter_remover.c -- filter to interpolate pixels to cover an area
- * Copyright (c) 2018-2025 Meltytech, LLC
+ * Copyright (c) 2018-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -265,8 +265,55 @@ static int remove_spot_channel_proc(int id, int index, int jobs, void *data)
     // Precompute xRatio, (1 - xRatio), top border, and bottom border once per channel
     double stack_buf[4 * 256];
     double *buf = (w <= 256) ? stack_buf : (double *) malloc((size_t) w * 4 * sizeof(double));
-    if (!buf)
+    if (!buf) {
+        // Allocation-free fallback so OOM never leaves a channel unmodified
+        if (word == 8) {
+            uint8_t *chan = desc->chan[index];
+            for (int y = yStart; y < yStop; y++) {
+                uint8_t *xValueL = chan + (y * rowSize) + ((xStart - 1) * step);
+                uint8_t *xValueR = xValueL + ((int) rect.w * step);
+                uint8_t *p = chan + (y * rowSize) + (xStart * step);
+                double yRatio = 1.0 - ((y - rect.y) / rect.h);
+                for (int x = xStart; x < xStop; x++) {
+                    uint8_t *yValueT = chan + ((yStart - 1) * rowSize) + (x * step);
+                    uint8_t *yValueB = yValueT + ((int) rect.h * rowSize);
+                    double xRatio = 1.0 - ((x - rect.x) / rect.w);
+                    unsigned int xValueInterp = (unsigned int) ((*xValueL) * xRatio
+                                                                + (*xValueR) * (1.0 - xRatio));
+                    unsigned int yValueInterp = (unsigned int) ((*yValueT) * yRatio
+                                                                + (*yValueB) * (1.0 - yRatio));
+                    unsigned int value = (xValueInterp + yValueInterp) / 2;
+                    if (value > 255)
+                        value = 255;
+                    *p = (uint8_t) value;
+                    p += step;
+                }
+            }
+        } else if (word == 16) {
+            uint16_t *chan = desc->chan[index];
+            for (int y = yStart; y < yStop; y++) {
+                uint16_t *xValueL = chan + (y * rowSize) + ((xStart - 1) * step);
+                uint16_t *xValueR = xValueL + ((int) rect.w * step);
+                uint16_t *p = chan + (y * rowSize) + (xStart * step);
+                double yRatio = 1.0 - ((y - rect.y) / rect.h);
+                for (int x = xStart; x < xStop; x++) {
+                    uint16_t *yValueT = chan + ((yStart - 1) * rowSize) + (x * step);
+                    uint16_t *yValueB = yValueT + ((int) rect.h * rowSize);
+                    double xRatio = 1.0 - ((x - rect.x) / rect.w);
+                    unsigned int xValueInterp = (unsigned int) ((*xValueL) * xRatio
+                                                                + (*xValueR) * (1.0 - xRatio));
+                    unsigned int yValueInterp = (unsigned int) ((*yValueT) * yRatio
+                                                                + (*yValueB) * (1.0 - yRatio));
+                    unsigned int value = (xValueInterp + yValueInterp) / 2;
+                    if (value > 65535)
+                        value = 65535;
+                    *p = (uint16_t) value;
+                    p += step;
+                }
+            }
+        }
         return 0;
+    }
     double *xRatioArr = buf;
     double *xInvArr = buf + w;
     double *topArr = buf + 2 * w;
@@ -456,7 +503,8 @@ static int filter_get_image(mlt_frame frame,
     struct mlt_image_s img;
     mlt_image_set_values(&img, *image, *format, *width, *height);
 
-    // Row-sliced contiguous path for packed 4-channel RGBA / RGBA64 avoids false sharing
+    // Process packed RGBA/RGBA64 by rows instead of one thread per channel so
+    // threads do not write to the same cache lines concurrently.
     if (*format == mlt_image_rgba || *format == mlt_image_rgba64) {
         int xStart = (int) rect.x;
         int yStart = (int) rect.y;
@@ -465,6 +513,7 @@ static int filter_get_image(mlt_frame frame,
         int w = xStop - xStart;
         int h = yStop - yStart;
         if (w > 0 && h > 0) {
+            int rowSize = img.width * 4;
             double stack_buf[10 * 128];
             size_t need = (size_t) w * 10;
             double *buf = (w <= 128) ? stack_buf : (double *) malloc(need * sizeof(double));
@@ -478,7 +527,6 @@ static int filter_get_image(mlt_frame frame,
                     xRatioArr[i] = xr;
                     xInvArr[i] = 1.0 - xr;
                 }
-                int rowSize = img.width * 4;
                 if (*format == mlt_image_rgba) {
                     const uint8_t *topRow = img.planes[0] + ((yStart - 1) * rowSize) + (xStart * 4);
                     const uint8_t *botRow = topRow + (int) rect.h * rowSize;
@@ -509,9 +557,60 @@ static int filter_get_image(mlt_frame frame,
                     .topArr = topArr,
                     .botArr = botArr,
                 };
-                mlt_slices_run_normal(0, remove_spot_rgba_slice_proc, &rdesc);
+                if ((int64_t) w * h < 16384) {
+                    remove_spot_rgba_slice_proc(0, 0, 1, &rdesc);
+                } else {
+                    mlt_slices_run_normal(0, remove_spot_rgba_slice_proc, &rdesc);
+                }
                 if (buf != stack_buf)
                     free(buf);
+            } else if (*format == mlt_image_rgba) {
+                // Allocation-free fallback so OOM never skips the area
+                uint8_t *base = img.planes[0];
+                for (int y = yStart; y < yStop; y++) {
+                    const uint8_t *xValueL = base + (y * rowSize) + ((xStart - 1) * 4);
+                    const uint8_t *xValueR = xValueL + ((int) rect.w * 4);
+                    uint8_t *p = base + (y * rowSize) + (xStart * 4);
+                    double yRatio = 1.0 - ((y - rect.y) / rect.h);
+                    double yInv = 1.0 - yRatio;
+                    for (int x = xStart; x < xStop; x++, p += 4) {
+                        const uint8_t *yValueT = base + ((yStart - 1) * rowSize) + (x * 4);
+                        const uint8_t *yValueB = yValueT + ((int) rect.h * rowSize);
+                        double xRatio = 1.0 - ((x - rect.x) / rect.w);
+                        double xInv = 1.0 - xRatio;
+                        for (int c = 0; c < 4; c++) {
+                            unsigned int xInterp = (unsigned int) (xValueL[c] * xRatio
+                                                                   + xValueR[c] * xInv);
+                            unsigned int yInterp = (unsigned int) (yValueT[c] * yRatio
+                                                                   + yValueB[c] * yInv);
+                            unsigned int value = (xInterp + yInterp) / 2;
+                            p[c] = (uint8_t) (value > 255 ? 255 : value);
+                        }
+                    }
+                }
+            } else {
+                uint16_t *base = (uint16_t *) img.planes[0];
+                for (int y = yStart; y < yStop; y++) {
+                    const uint16_t *xValueL = base + (y * rowSize) + ((xStart - 1) * 4);
+                    const uint16_t *xValueR = xValueL + ((int) rect.w * 4);
+                    uint16_t *p = base + (y * rowSize) + (xStart * 4);
+                    double yRatio = 1.0 - ((y - rect.y) / rect.h);
+                    double yInv = 1.0 - yRatio;
+                    for (int x = xStart; x < xStop; x++, p += 4) {
+                        const uint16_t *yValueT = base + ((yStart - 1) * rowSize) + (x * 4);
+                        const uint16_t *yValueB = yValueT + ((int) rect.h * rowSize);
+                        double xRatio = 1.0 - ((x - rect.x) / rect.w);
+                        double xInv = 1.0 - xRatio;
+                        for (int c = 0; c < 4; c++) {
+                            unsigned int xInterp = (unsigned int) (xValueL[c] * xRatio
+                                                                   + xValueR[c] * xInv);
+                            unsigned int yInterp = (unsigned int) (yValueT[c] * yRatio
+                                                                   + yValueB[c] * yInv);
+                            unsigned int value = (xInterp + yInterp) / 2;
+                            p[c] = (uint16_t) (value > 65535 ? 65535 : value);
+                        }
+                    }
+                }
             }
         }
         return error;
@@ -588,7 +687,13 @@ static int filter_get_image(mlt_frame frame,
         desc.rect[3] = rect;
     }
 
-    mlt_slices_run_normal(jobs, remove_spot_channel_proc, &desc);
+    if ((int64_t) rect.w * (int64_t) rect.h < 16384) {
+        for (i = 0; i < jobs; i++) {
+            remove_spot_channel_proc(0, i, jobs, &desc);
+        }
+    } else {
+        mlt_slices_run_normal(jobs, remove_spot_channel_proc, &desc);
+    }
 
     return error;
 }
