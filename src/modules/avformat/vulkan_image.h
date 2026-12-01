@@ -41,7 +41,7 @@ int avformat_export_vulkan_frame(mlt_producer producer,
 struct AVBufferRef *avformat_vulkan_adopt_placebo(int need_encode);
 
 /* GPU conversion of an mlt_vulkan_image into an encoder Vulkan frame.
-   The filter graph is rebuilt when the size or format changes. */
+   The filter graph is rebuilt when the size, format, or chroma siting changes. */
 typedef struct avformat_vulkan_encoder_s avformat_vulkan_encoder;
 
 avformat_vulkan_encoder *avformat_vulkan_encoder_new(void);

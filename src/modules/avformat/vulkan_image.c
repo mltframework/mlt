@@ -261,6 +261,7 @@ struct avformat_vulkan_encoder_s
     int src_h;
     enum AVPixelFormat src_sw;
     int src_full;
+    int src_chroma;
     int dst_w;
     int dst_h;
     enum AVPixelFormat dst_sw;
@@ -578,6 +579,7 @@ static int configure_encoder_graph(avformat_vulkan_encoder *enc,
     par->hw_frames_ctx = in_frames;
     par->color_space = (enum AVColorSpace) colorspace;
     par->color_range = src_full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+    par->chroma_location = (enum AVChromaLocation) image->chroma_location;
     err = av_buffersrc_parameters_set(src, par);
     av_free(par);
     if (err < 0) {
@@ -677,6 +679,7 @@ static int configure_encoder_graph(avformat_vulkan_encoder *enc,
     enc->src_h = src_h;
     enc->src_sw = src_sw;
     enc->src_full = src_full;
+    enc->src_chroma = image->chroma_location;
     enc->dst_w = dst_w;
     enc->dst_h = dst_h;
     enc->dst_sw = dst_sw;
@@ -965,8 +968,9 @@ int avformat_vulkan_encoder_frame(avformat_vulkan_encoder *enc,
     vulkan_coded_size(image, &coded_w, &coded_h);
 
     if (!enc->graph || enc->src_w != coded_w || enc->src_h != coded_h || enc->src_sw != src_sw
-        || enc->src_full != src_full || enc->dst_w != dst_w || enc->dst_h != dst_h
-        || enc->dst_sw != dst_sw || enc->dst_full != dst_full_range) {
+        || enc->src_full != src_full || enc->src_chroma != image->chroma_location
+        || enc->dst_w != dst_w || enc->dst_h != dst_h || enc->dst_sw != dst_sw
+        || enc->dst_full != dst_full_range) {
         err = configure_encoder_graph(enc,
                                       device,
                                       image,
@@ -1033,6 +1037,7 @@ struct avformat_vulkan_avfilter_s
     int tb_den;
     int fps_num;
     int fps_den;
+    int chroma;
     int logged;
 };
 
@@ -1143,6 +1148,7 @@ static int configure_user_filter(avformat_vulkan_avfilter *self,
     par->hw_frames_ctx = in_frames;
     par->color_space = (enum AVColorSpace) colorspace;
     par->color_range = full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+    par->chroma_location = (enum AVChromaLocation) image->chroma_location;
     err = av_buffersrc_parameters_set(src, par);
     av_free(par);
     par = NULL;
@@ -1231,6 +1237,7 @@ static int configure_user_filter(avformat_vulkan_avfilter *self,
     self->tb_den = tb_den;
     self->fps_num = fps_num;
     self->fps_den = fps_den;
+    self->chroma = image->chroma_location;
     if (!self->logged) {
         self->logged = 1;
         mlt_log_info(NULL, "Vulkan avfilter %s %dx%d\n", filter->name, image->width, image->height);
@@ -1291,7 +1298,8 @@ int avformat_vulkan_avfilter_configure(avformat_vulkan_avfilter *self,
         && self->coded_w == coded_w && self->coded_h == coded_h && self->sw == sw
         && self->full == full && self->colorspace == colorspace && self->sar_num == sar_num
         && self->sar_den == sar_den && self->tb_num == tb_num && self->tb_den == tb_den
-        && self->fps_num == fps_num && self->fps_den == fps_den)
+        && self->fps_num == fps_num && self->fps_den == fps_den
+        && self->chroma == image->chroma_location)
         return 0;
     return configure_user_filter(self,
                                  filter,
