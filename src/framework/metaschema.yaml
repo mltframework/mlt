@@ -1,5 +1,5 @@
 --- # A metadata schema in Kwalify: http://www.kuwata-lab.com/kwalify/
-# Version: 7.2
+# Version: 7.3
 type: map
 mapping:
   "schema_version": # This should match the version comment above
@@ -88,6 +88,8 @@ mapping:
           - yuv420p10
           - yuv444p10
           - rgba64
+          - private
+          - vulkan
   "parameters": # A list of all of the options for the service
     type: seq
     sequence:

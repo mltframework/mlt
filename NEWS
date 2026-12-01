@@ -5,6 +5,8 @@ Version 7.43.0
 
 Framework
   - Added `mlt_image_vulkan`.
+  - Extended `metaschema.yaml` to version 7.3 with the `private` and `vulkan`
+    image formats.
   - Added `mlt_image_format_is_gpu()`.
   - Added the consumer property `color_trc_off`.
   - Copy `color_primaries` with the image state.
