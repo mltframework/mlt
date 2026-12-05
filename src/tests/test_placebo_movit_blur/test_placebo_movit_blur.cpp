@@ -1,0 +1,142 @@
+/*
+ * Copyright (C) 2026 Meltytech, LLC
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License as
+ * published by the Free Software Foundation; either version 2.1 of the License,
+ * or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ * FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this library; if not, write to the Free Software Foundation, Inc.,
+ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+ */
+
+#include <mlt++/Mlt.h>
+#include <QDir>
+#include <QLibrary>
+#include <QtTest>
+
+#include <cstdio>
+#include <memory>
+
+using namespace Mlt;
+
+namespace {
+using ParamFloatFn = int (*)(mlt_filter, const char *, float *);
+using ScaledFloatFn = float (*)(mlt_filter, const char *, double, int, int *);
+} // namespace
+
+class TestPlaceboMovitBlur : public QObject
+{
+    Q_OBJECT
+    QLibrary m_module;
+    ParamFloatFn m_paramFloat = nullptr;
+    ScaledFloatFn m_scaledFloat = nullptr;
+
+private Q_SLOTS:
+    void initTestCase()
+    {
+        Repository *repository = Factory::init();
+        QVERIFY(repository);
+        mlt_properties filters = mlt_repository_filters(mlt_factory_repository());
+        if (!mlt_properties_exists(filters, "placebo.movit.blur"))
+            QSKIP("placebo.movit.blur is unavailable");
+
+        const QString repo = QString::fromLocal8Bit(qgetenv("MLT_REPOSITORY"));
+        const QStringList libs = QDir(repo).entryList({QStringLiteral("*mltplacebo*")}, QDir::Files);
+        QVERIFY2(!libs.isEmpty(), qPrintable(repo));
+        m_module.setFileName(QDir(repo).filePath(libs.constFirst()));
+        QVERIFY2(m_module.load(), qPrintable(m_module.errorString()));
+        m_paramFloat = reinterpret_cast<ParamFloatFn>(
+            m_module.resolve("mltplacebo_shader_param_float"));
+        m_scaledFloat = reinterpret_cast<ScaledFloatFn>(
+            m_module.resolve("mltplacebo_shader_scaled_float"));
+        QVERIFY(m_paramFloat);
+        QVERIFY(m_scaledFloat);
+    }
+
+    void HalfWidthRadius_data()
+    {
+        QTest::addColumn<bool>("setRadius");
+        QTest::addColumn<double>("radius");
+        QTest::addColumn<float>("halfExpected");
+        QTest::addColumn<float>("fullExpected");
+        // Half of an explicit radius, then the same radius at the profile width.
+        // The default row is the shipped hook initial 3, then that initial again.
+        QTest::newRow("explicit") << true << 4.0 << 2.0f << 4.0f;
+        QTest::newRow("default") << false << 3.0 << 1.5f << 3.0f;
+    }
+
+    void HalfWidthRadius()
+    {
+        QFETCH(bool, setRadius);
+        QFETCH(double, radius);
+        QFETCH(float, halfExpected);
+        QFETCH(float, fullExpected);
+
+        Profile profile;
+        profile.set_width(160);
+        profile.set_height(90);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(16, 9);
+        profile.set_progressive(1);
+        profile.set_frame_rate(25, 1);
+        profile.set_colorspace(709);
+        profile.set_explicit(1);
+        QCOMPARE(profile.width(), 160);
+
+        Producer producer(profile, "color:red");
+        QVERIFY(producer.is_valid());
+        producer.set("length", 2);
+        producer.set_in_and_out(0, 1);
+
+        Filter blur(profile, "placebo.movit.blur");
+        QVERIFY(blur.is_valid());
+        if (setRadius) {
+            blur.set("param.radius", radius);
+            QVERIFY(blur.property_exists("param.radius"));
+        } else {
+            QVERIFY(!blur.property_exists("param.radius"));
+        }
+        QCOMPARE(producer.attach(blur), 0);
+
+        const int widths[] = {profile.width() / 2, profile.width()};
+        const float expected[] = {halfExpected, fullExpected};
+        for (int i = 0; i < 2; i++) {
+            producer.seek(0);
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame);
+            QVERIFY(frame->is_valid());
+            mlt_image_format format = mlt_image_rgba;
+            int width = widths[i];
+            int height = profile.height();
+            frame->get_image(format, width, height);
+            QCOMPARE(width, widths[i]);
+
+            float stored = 0.0f;
+            const bool haveHook = m_paramFloat(blur.get_filter(), "radius", &stored) == 0;
+            if (!haveHook) {
+                int scaled = 0;
+                stored = m_scaledFloat(blur.get_filter(), "radius", radius, width, &scaled);
+                QVERIFY(scaled);
+            }
+            std::fprintf(stdout,
+                         "radius-scale %s %s width %d %f\n",
+                         QTest::currentDataTag(),
+                         haveHook ? "hook" : "scaled_float",
+                         widths[i],
+                         stored);
+            std::fflush(stdout);
+            QCOMPARE(stored, expected[i]);
+        }
+    }
+};
+
+QTEST_APPLESS_MAIN(TestPlaceboMovitBlur)
+
+#include "test_placebo_movit_blur.moc"
