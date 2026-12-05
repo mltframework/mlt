@@ -173,6 +173,11 @@ string(APPEND hook "${vertical_kernel}")
 
 set(out_path "${CMAKE_CURRENT_LIST_DIR}/blur.hook")
 set(tmp_path "${out_path}.tmp")
+# Bracket strings keep the script file's newlines, and file(WRITE) uses the
+# platform newline. Both produce CRLF on Windows, so the hook would differ
+# from the LF file on every build. Normalize to LF before comparing.
+string(REPLACE "\r" "" hook "${hook}")
 file(WRITE "${tmp_path}" "${hook}")
-execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${tmp_path}" "${out_path}")
-file(REMOVE "${tmp_path}")
+configure_file("${tmp_path}" "${tmp_path}.lf" @ONLY NEWLINE_STYLE LF)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${tmp_path}.lf" "${out_path}")
+file(REMOVE "${tmp_path}" "${tmp_path}.lf")
