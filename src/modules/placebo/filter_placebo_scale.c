@@ -97,10 +97,10 @@ static int image_is_output(const uint8_t *image, int is_vulkan, pl_fmt dst_fmt, 
         return placebo_tex_is(placebo_image_get_tex(image), dst_fmt);
 
     const mlt_vulkan_image *vulkan = (const mlt_vulkan_image *) image;
-    return vulkan->nb_planes > 0 && vulkan->planes[0].image && vulkan->width == out_w
-           && vulkan->height == out_h && !vulkan->crop_left && !vulkan->crop_top
-           && !vulkan->crop_right && !vulkan->crop_bottom && vulkan->planes[0].width == out_w
-           && vulkan->planes[0].height == out_h;
+    return vulkan->nb_planes > 0 && vulkan->planes[0].image && !vulkan->rotation
+           && vulkan->width == out_w && vulkan->height == out_h && !vulkan->crop_left
+           && !vulkan->crop_top && !vulkan->crop_right && !vulkan->crop_bottom
+           && vulkan->planes[0].width == out_w && vulkan->planes[0].height == out_h;
 }
 
 static int filter_get_image(mlt_frame frame,

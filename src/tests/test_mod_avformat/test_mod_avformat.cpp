@@ -35,7 +35,6 @@ std::atomic<void *> loggedProducer;
 std::atomic<void *> loggedReference;
 std::atomic<int> referenceHardwareFrames;
 std::atomic<int> vulkanFrames;
-std::atomic<int> vulkanFilters;
 
 void logCallback(void *service, int level, const char *format, va_list args)
 {
@@ -47,9 +46,6 @@ void logCallback(void *service, int level, const char *format, va_list args)
         if (!strcmp(format, "Decoded hardware frame: %s\n")
             && !strcmp(va_arg(copy, const char *), "vulkan"))
             ++vulkanFrames;
-        else if (!strcmp(format, "Applying video filters to %s frame\n")
-                 && !strcmp(va_arg(copy, const char *), "vulkan"))
-            ++vulkanFilters;
         va_end(copy);
     }
     if (level <= mlt_log_get_level())
@@ -221,7 +217,6 @@ private Q_SLOTS:
         reference.set("rotate", angle);
         reference.set("noimagecache", 1);
         vulkanFrames = 0;
-        vulkanFilters = 0;
         referenceHardwareFrames = 0;
         loggedProducer = MLT_PRODUCER_SERVICE(producer.get_producer());
         loggedReference = MLT_PRODUCER_SERVICE(reference.get_producer());
@@ -280,7 +275,7 @@ private Q_SLOTS:
         if (vulkan && !invalidGraph) {
             if (!vulkanFrames)
                 QSKIP("Vulkan hardware decoding is unavailable");
-            QCOMPARE(vulkanFilters.load(), 3);
+            QCOMPARE(vulkanFrames.load(), 3);
         }
     }
 

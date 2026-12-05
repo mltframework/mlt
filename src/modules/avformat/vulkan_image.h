@@ -28,12 +28,14 @@ struct AVBufferRef;
 /* Fill an mlt_image_vulkan from video_frame and install it on frame.
    Returns 0 when the frame holds the texture. The timeline value is pulled
    under FFmpeg's frame lock and pushed on unlock. The destructor does not
-   write the semaphore back. The caller sets the output width and height. */
+   write the semaphore back. The caller sets the output width and height.
+   rotation is the clockwise rotation in degrees (0, 90, 180, or 270). */
 int avformat_export_vulkan_frame(mlt_producer producer,
                                  struct AVFrame *video_frame,
                                  mlt_frame frame,
                                  uint8_t **buffer,
-                                 mlt_image_format *format);
+                                 mlt_image_format *format,
+                                 int rotation);
 
 /* Borrow the VkDevice published as "placebo.vulkan". The returned context
    does not destroy that device. need_encode requires a video encode queue.

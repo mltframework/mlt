@@ -98,6 +98,20 @@ static enum pl_chroma_location chroma_from_image(int location)
     }
 }
 
+static pl_rotation rotation_from_image(int degrees)
+{
+    switch (degrees) {
+    case 90:
+        return PL_ROTATION_90;
+    case 180:
+        return PL_ROTATION_180;
+    case 270:
+        return PL_ROTATION_270;
+    default:
+        return PL_ROTATION_0;
+    }
+}
+
 static void fill_plane_meta(struct pl_plane *dst, const mlt_vulkan_plane *src)
 {
     int c;
@@ -216,6 +230,7 @@ int placebo_map_vulkan_image(pl_gpu gpu, const uint8_t *bytes, struct pl_frame *
     out->crop.y0 = image->crop_top;
     out->crop.x1 = image->width - image->crop_right;
     out->crop.y1 = image->height - image->crop_bottom;
+    out->rotation = rotation_from_image(image->rotation);
     transfer = placebo_transfer_from_mlt((mlt_color_trc) image->color_trc);
     out->color = placebo_color_space((mlt_color_primaries) image->color_primaries,
                                      (mlt_colorspace) image->colorspace,
@@ -229,8 +244,6 @@ int placebo_map_vulkan_image(pl_gpu gpu, const uint8_t *bytes, struct pl_frame *
     out->repr.bits.bit_shift = image->bit_shift;
     for (i = 0; i < image->nb_planes; i++)
         fill_plane_meta(&out->planes[i], &image->planes[i]);
-    if (image->log2_chroma_w || image->log2_chroma_h)
-        pl_frame_set_chroma_location(out, chroma_from_image(image->chroma_location));
 
     if (owned_tex) {
         state->textures[0] = owned_tex;
@@ -278,6 +291,9 @@ int placebo_map_vulkan_image(pl_gpu gpu, const uint8_t *bytes, struct pl_frame *
             out->planes[i].texture = state->textures[i];
         }
     }
+
+    if (image->log2_chroma_w || image->log2_chroma_h)
+        pl_frame_set_chroma_location(out, chroma_from_image(image->chroma_location));
 
     pl_fmt fmt = out->planes[0].texture ? out->planes[0].texture->params.format : NULL;
     if (fmt && fmt->type == PL_FMT_UNORM) {

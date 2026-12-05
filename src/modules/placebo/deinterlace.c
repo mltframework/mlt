@@ -411,7 +411,8 @@ static int compatible_images(const struct pl_frame *current, const struct pl_fra
         || current->color.transfer != reference->color.transfer
         || current->color.primaries != reference->color.primaries
         || current->crop.x0 != reference->crop.x0 || current->crop.y0 != reference->crop.y0
-        || current->crop.x1 != reference->crop.x1 || current->crop.y1 != reference->crop.y1)
+        || current->crop.x1 != reference->crop.x1 || current->crop.y1 != reference->crop.y1
+        || current->rotation != reference->rotation)
         return 0;
     for (int i = 0; i < current->num_planes; i++) {
         const struct pl_plane *a = &current->planes[i];

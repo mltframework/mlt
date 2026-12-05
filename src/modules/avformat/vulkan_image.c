@@ -957,6 +957,12 @@ int avformat_vulkan_encoder_frame(avformat_vulkan_encoder *enc,
         *out = NULL;
     if (!enc || !device || !image || !out || image->nb_planes < 1 || !image->planes[0].image)
         return AVERROR(EINVAL);
+    if (image->rotation) {
+        mlt_log_error(NULL,
+                      "Vulkan encoder cannot encode unapplied rotation (%d degrees)\n",
+                      image->rotation);
+        return AVERROR(ENOTSUP);
+    }
 
     src_sw = vulkan_sw_format(image);
     if (src_sw == AV_PIX_FMT_NONE) {
@@ -1527,13 +1533,17 @@ int avformat_export_vulkan_frame(mlt_producer producer,
                                  struct AVFrame *video_frame,
                                  mlt_frame frame,
                                  uint8_t **buffer,
-                                 mlt_image_format *format)
+                                 mlt_image_format *format,
+                                 int rotation)
 {
-    return avformat_install_vulkan_frame(producer ? MLT_PRODUCER_SERVICE(producer) : NULL,
-                                         video_frame,
-                                         frame,
-                                         buffer,
-                                         format);
+    int err = avformat_install_vulkan_frame(producer ? MLT_PRODUCER_SERVICE(producer) : NULL,
+                                            video_frame,
+                                            frame,
+                                            buffer,
+                                            format);
+    if (!err && buffer && *buffer)
+        ((mlt_vulkan_image *) *buffer)->rotation = rotation;
+    return err;
 }
 
 #if !HAVE_FFMPEG_VULKAN_QF

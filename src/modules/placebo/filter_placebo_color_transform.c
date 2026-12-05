@@ -223,7 +223,8 @@ static int convert_trc(mlt_filter filter,
     pl_tex current = is_tex ? placebo_image_get_tex(*image) : NULL;
     int same = transfers_match(src_color, dst_transfer);
     int tex_usable = is_tex && tex_matches_request(filter, current, gpu, out_trc, requested);
-    if (same && (tex_usable || (is_vulkan && !need_pixels))) {
+    if (same && (!mapped_vulkan || mapped.rotation == PL_ROTATION_0)
+        && (tex_usable || (is_vulkan && !need_pixels))) {
         int image_matches = 0;
         if (is_vulkan) {
             mlt_vulkan_image *vulkan = (mlt_vulkan_image *) *image;

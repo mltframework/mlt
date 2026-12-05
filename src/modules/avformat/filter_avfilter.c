@@ -941,11 +941,18 @@ static int filter_get_vulkan_image(mlt_filter filter,
         return 0;
     }
 
+    int rotation = vulkan->rotation;
     if (avformat_install_vulkan_frame(MLT_FILTER_SERVICE(filter), filtered, frame, image, format)) {
         mlt_log_error(MLT_FILTER_SERVICE(filter), "Cannot install Vulkan filter output\n");
     } else {
-        *width = filtered->width;
-        *height = filtered->height;
+        ((mlt_vulkan_image *) *image)->rotation = rotation;
+        if (rotation == 90 || rotation == 270) {
+            *width = filtered->height;
+            *height = filtered->width;
+        } else {
+            *width = filtered->width;
+            *height = filtered->height;
+        }
     }
     av_frame_free(&filtered);
     mlt_service_unlock(MLT_FILTER_SERVICE(filter));

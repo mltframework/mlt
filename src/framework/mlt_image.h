@@ -74,6 +74,10 @@ typedef struct
  *
  * module_data is private to the module that created the image. Other modules
  * use the planes and the semaphore only.
+ *
+ * rotation is the clockwise rotation in degrees (0, 90, 180, or 270) to apply
+ * when rendering the image; width, height, and crop_* stay in unrotated plane
+ * coordinates.
  */
 typedef struct mlt_vulkan_image_s
 {
@@ -83,6 +87,7 @@ typedef struct mlt_vulkan_image_s
     int crop_top;
     int crop_right;
     int crop_bottom;
+    int rotation;
     int nb_planes;
     uint32_t usage;
     int rgb;

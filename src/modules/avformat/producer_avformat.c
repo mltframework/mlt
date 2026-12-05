@@ -143,7 +143,6 @@ struct producer_avformat_s
     AVFilterContext *vfilter_out;
     int autorotate;
     double rotation;
-    int software_rotation;
     int is_audio_synchronizing;
     int video_send_result;
     int reset_image_cache;
@@ -1386,17 +1385,7 @@ static int setup_video_filters(producer_avformat self)
     if (!self->vfilter_in)
         return AVERROR(ENOMEM);
 
-    int result = 0;
-    if (self->video_frame && self->video_frame->hw_frames_ctx) {
-        AVBufferSrcParameters *params = av_buffersrc_parameters_alloc();
-        if (!params)
-            return AVERROR(ENOMEM);
-        params->hw_frames_ctx = self->video_frame->hw_frames_ctx;
-        result = av_buffersrc_parameters_set(self->vfilter_in, params);
-        av_free(params);
-    }
-    if (result >= 0)
-        result = avfilter_init_str(self->vfilter_in, buffersrc_args);
+    int result = avfilter_init_str(self->vfilter_in, buffersrc_args);
 
     if (result >= 0) {
         result = avfilter_graph_create_filter(&self->vfilter_out,
@@ -1438,15 +1427,6 @@ static int setup_filters(producer_avformat self)
     const char *lut = mlt_properties_get(properties, "lut");
     int use_lut = lut && *lut;
     double theta = 0.0;
-    int vulkan = self->video_frame && self->video_frame->format == AV_PIX_FMT_VULKAN;
-    const char *transpose = vulkan ? "transpose_vulkan" : "transpose";
-    const char *hflip = vulkan ? "hflip_vulkan" : "hflip";
-    const char *vflip = vulkan ? "vflip_vulkan" : "vflip";
-    int legacy_vulkan_transpose = 0;
-#if LIBAVFILTER_VERSION_INT < AV_VERSION_INT(12, 6, 100)
-    // Before FFmpeg 9.1, cclock rotates clockwise and clock is not a valid rotation.
-    legacy_vulkan_transpose = vulkan;
-#endif
 
     if (self->vfilter_graph && self->video_frame
         && self->vfilter_in->outputs[0]->format != self->video_frame->format) {
@@ -1474,28 +1454,21 @@ static int setup_filters(producer_avformat self)
                 error = (setup_video_filters(self) < 0);
                 last_filter = self->vfilter_out;
                 if (!error)
-                    error = (insert_filter(self->vfilter_graph,
-                                           &last_filter,
-                                           transpose,
-                                           legacy_vulkan_transpose ? "cclock" : "clock")
+                    error = (insert_filter(self->vfilter_graph, &last_filter, "transpose", "clock")
                              < 0);
             } else if (fabs(theta - 180) < 1.0) {
                 error = (setup_video_filters(self) < 0);
                 last_filter = self->vfilter_out;
                 if (!error)
-                    error = (insert_filter(self->vfilter_graph, &last_filter, hflip, NULL) < 0);
+                    error = (insert_filter(self->vfilter_graph, &last_filter, "hflip", NULL) < 0);
                 if (!error)
-                    error = (insert_filter(self->vfilter_graph, &last_filter, vflip, NULL) < 0);
+                    error = (insert_filter(self->vfilter_graph, &last_filter, "vflip", NULL) < 0);
             } else if (fabs(theta - 270) < 1.0) {
                 error = (setup_video_filters(self) < 0);
                 last_filter = self->vfilter_out;
                 if (!error)
-                    error = (insert_filter(self->vfilter_graph, &last_filter, transpose, "cclock")
+                    error = (insert_filter(self->vfilter_graph, &last_filter, "transpose", "cclock")
                              < 0);
-                if (!error && legacy_vulkan_transpose)
-                    error = (insert_filter(self->vfilter_graph, &last_filter, hflip, NULL) < 0);
-                if (!error && legacy_vulkan_transpose)
-                    error = (insert_filter(self->vfilter_graph, &last_filter, vflip, NULL) < 0);
             }
         }
         if (use_lut && !error) {
@@ -1822,7 +1795,6 @@ static void prepare_reopen(producer_avformat self)
     self->hwaccel.filter_in = NULL;
     self->hwaccel.filter_out = NULL;
     self->hwaccel.filters_initialized = 0;
-    self->software_rotation = 0;
     pthread_mutex_unlock(&self->open_mutex);
 
     // Cleanup the packet queues
@@ -2163,12 +2135,6 @@ static void property_changed(mlt_service owner, producer_avformat self, char *na
 {
     if (self && name && self->parent) {
         mlt_properties properties = MLT_PRODUCER_PROPERTIES(self->parent);
-        if (!strcmp("autorotate", name) || !strcmp("rotate", name) || !strcmp("lut", name)
-            || !strcmp("filtergraph", name)) {
-            mlt_service_lock(MLT_PRODUCER_SERVICE(self->parent));
-            self->software_rotation = 0;
-            mlt_service_unlock(MLT_PRODUCER_SERVICE(self->parent));
-        }
         if (!strcmp("color_range", name)) {
             if (self->video_codec
                 && !av_opt_set(self->video_codec,
@@ -2195,7 +2161,8 @@ static void property_changed(mlt_service owner, producer_avformat self, char *na
                 self->vfilter_in = NULL;
                 self->vfilter_out = NULL;
                 self->rotation = 0.0;
-                setup_filters(self);
+                if (self->hwaccel.device_type == AV_HWDEVICE_TYPE_NONE)
+                    setup_filters(self);
                 self->reset_image_cache = 1;
                 mlt_service_unlock(MLT_PRODUCER_SERVICE(self->parent));
             }
@@ -2205,7 +2172,8 @@ static void property_changed(mlt_service owner, producer_avformat self, char *na
                 avfilter_graph_free(&self->vfilter_graph);
                 self->vfilter_in = NULL;
                 self->vfilter_out = NULL;
-                setup_filters(self);
+                if (self->hwaccel.device_type == AV_HWDEVICE_TYPE_NONE)
+                    setup_filters(self);
                 self->reset_image_cache = 1;
                 mlt_service_unlock(MLT_PRODUCER_SERVICE(self->parent));
             }
@@ -2730,12 +2698,29 @@ static void convert_image(producer_avformat self,
     mlt_properties_set_int(frame_properties, "full_range", dst_full_range);
 }
 
+static int vulkan_rotation_degrees(producer_avformat self)
+{
+    if (!self->autorotate || self->video_index == -1 || !self->video_format)
+        return 0;
+    double theta = get_rotation(MLT_PRODUCER_PROPERTIES(self->parent),
+                                self->video_format->streams[self->video_index]);
+    if (fabs(theta - 90.0) < 1.0)
+        return 90;
+    if (fabs(theta - 180.0) < 1.0)
+        return 180;
+    if (fabs(theta - 270.0) < 1.0)
+        return 270;
+    return 0;
+}
+
 static void set_image_size(producer_avformat self, int *width, int *height)
 {
     if (self->vfilter_out) {
         *width = av_buffersink_get_w(self->vfilter_out);
         *height = av_buffersink_get_h(self->vfilter_out);
-    } else if (self->hwaccel.filter_out) {
+        return;
+    }
+    if (self->hwaccel.filter_out) {
         *width = av_buffersink_get_w(self->hwaccel.filter_out);
         *height = av_buffersink_get_h(self->hwaccel.filter_out);
     } else {
@@ -2746,6 +2731,14 @@ static void set_image_size(producer_avformat self, int *width, int *height)
             *height = 1080;
         else
             *height = self->video_codec->height;
+    }
+    if (self->video_frame && self->video_frame->format == AV_PIX_FMT_VULKAN) {
+        int rot = vulkan_rotation_degrees(self);
+        if (rot == 90 || rot == 270) {
+            int tmp = *width;
+            *width = *height;
+            *height = tmp;
+        }
     }
 }
 
@@ -2919,17 +2912,7 @@ static int transfer_hw_frame(producer_avformat self)
 static int filter_video_frame(producer_avformat self)
 {
     mlt_service service = MLT_PRODUCER_SERVICE(self->parent);
-    if (self->software_rotation && transfer_hw_frame(self) < 0)
-        return -1;
-
     int error = setup_filters(self);
-    if (error && self->video_frame->format == AV_PIX_FMT_VULKAN) {
-        mlt_log_warning(service, "Retrying video filters in software\n");
-        self->software_rotation = 1;
-        error = transfer_hw_frame(self);
-        if (!error)
-            error = setup_filters(self);
-    }
     if (error || !self->vfilter_graph)
         return error;
 
@@ -3094,31 +3077,44 @@ static int producer_get_image(mlt_frame frame,
         && (paused || self->current_position >= req_position)) {
         if (keep_vulkan_frame(self, requested_vulkan)) {
             set_image_size(self, width, height);
-            if (avformat_export_vulkan_frame(self->parent, self->video_frame, frame, buffer, format)
+            if (avformat_export_vulkan_frame(self->parent,
+                                             self->video_frame,
+                                             frame,
+                                             buffer,
+                                             format,
+                                             vulkan_rotation_degrees(self))
                 == 0)
                 got_picture = 1;
-        } else if (transfer_hw_frame(self) < 0) {
-            got_picture = 0;
         } else {
-            if (requested_vulkan) {
-                *format = pick_image_format(self->video_frame->format, mlt_image_none);
-                mlt_properties_clear(frame_properties, "mlt_image_private");
-            }
-            set_image_size(self, width, height);
-            if ((image_size
-                 = allocate_buffer(frame, codec_params, buffer, *format, *width, *height))) {
-                convert_image(self,
-                              frame_properties,
-                              self->video_frame,
-                              *buffer,
-                              self->video_frame->format,
-                              format,
-                              *width,
-                              *height,
-                              &alpha,
-                              dst_colorspace,
-                              dst_full_range);
-                got_picture = 1;
+            int was_vulkan = self->video_frame->format == AV_PIX_FMT_VULKAN;
+            if (transfer_hw_frame(self) < 0) {
+                got_picture = 0;
+            } else if (was_vulkan && !self->vfilter_out
+                       && (self->autorotate || software_graph_needed(self))
+                       && filter_video_frame(self)) {
+                av_frame_unref(self->video_frame);
+                got_picture = 0;
+            } else {
+                if (requested_vulkan) {
+                    *format = pick_image_format(self->video_frame->format, mlt_image_none);
+                    mlt_properties_clear(frame_properties, "mlt_image_private");
+                }
+                set_image_size(self, width, height);
+                if ((image_size
+                     = allocate_buffer(frame, codec_params, buffer, *format, *width, *height))) {
+                    convert_image(self,
+                                  frame_properties,
+                                  self->video_frame,
+                                  *buffer,
+                                  self->video_frame->format,
+                                  format,
+                                  *width,
+                                  *height,
+                                  &alpha,
+                                  dst_colorspace,
+                                  dst_full_range);
+                    got_picture = 1;
+                }
             }
         }
     } else {
@@ -3292,10 +3288,10 @@ static int producer_get_image(mlt_frame frame,
                                     apply_hwaccel_filters(self, producer);
                                 }
 
-                                // Keep Vulkan frames in VRAM for rotation or a Vulkan caller
-                                // when no software filter graph will consume them.
-                                // scale_vulkan, if it ran above, keeps AV_PIX_FMT_VULKAN.
-                                if (!keep_vulkan_frame(self, requested_vulkan || self->autorotate)
+                                // Keep Vulkan frames in VRAM for a Vulkan caller when no
+                                // software filter graph will consume them. Rotation for
+                                // Vulkan exports is carried on mlt_vulkan_image for placebo.
+                                if (!keep_vulkan_frame(self, requested_vulkan)
                                     && transfer_hw_frame(self) < 0)
                                     goto exit_get_image;
                             }
@@ -3401,8 +3397,21 @@ static int producer_get_image(mlt_frame frame,
                 self->video_frame->top_field_first = self->top_field_first;
 #endif
                 const char *lut = mlt_properties_get(properties, "lut");
-                if (self->autorotate || mlt_properties_exists(properties, "filtergraph")
-                    || (lut && *lut)) {
+                if (keep_vulkan_frame(self, requested_vulkan)) {
+                    // Rotation is exported on mlt_vulkan_image for placebo to apply,
+                    // avoiding FFmpeg's *_vulkan flip/transpose shaders.
+                    if (self->vfilter_graph) {
+                        avfilter_graph_free(&self->vfilter_graph);
+                        self->vfilter_in = NULL;
+                        self->vfilter_out = NULL;
+                    }
+                    self->rotation
+                        = self->autorotate
+                              ? get_rotation(properties,
+                                             self->video_format->streams[self->video_index])
+                              : 0.0;
+                } else if (self->autorotate || mlt_properties_exists(properties, "filtergraph")
+                           || (lut && *lut)) {
                     if (filter_video_frame(self)) {
                         av_frame_unref(self->video_frame);
                         got_picture = 0;
@@ -3416,7 +3425,8 @@ static int producer_get_image(mlt_frame frame,
                                                      self->video_frame,
                                                      frame,
                                                      buffer,
-                                                     format)
+                                                     format,
+                                                     vulkan_rotation_degrees(self))
                         == 0)
                         self->current_position = int_position;
                     else
