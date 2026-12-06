@@ -8,6 +8,7 @@ Framework
   - Extended `metaschema.yaml` to version 7.3 with the `private` and `vulkan`
     image formats.
   - Added `mlt_image_format_is_gpu()`.
+  - Added `mlt_vulkan_export.h`.
   - Added the consumer property `color_trc_off`.
   - Copy `color_primaries` with the image state.
   - Fixed seeking while paused when `real_time` is greater than 1.
@@ -24,7 +25,8 @@ Framework
     `Mlt::Animation::set_loop()`/`get_loop()`.
 
 Modules
-  - Added `placebo.movit.blur` hook shader filter.
+  - Added `placebo.movit.blur`, `placebo.garamond13.gaussian_blur`, and
+    `placebo.garamond13.unsharp_mask` hook shader filters.
   - Added `placebo.scale`, `placebo.color_transform`, `placebo.blend`,
     `placebo.blend_mode`, `placebo.luma_mix`, and `placebo.deinterlace`
     (filter and link).
