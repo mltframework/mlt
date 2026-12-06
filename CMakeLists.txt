@@ -144,6 +144,8 @@ list(APPEND MLT_COMPILE_OPTIONS "")
 
 # MSVC cl doesn't support GNU inline assembly (but MSVC-compatible clang-cl does)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  # Allow math builtins to avoid errno so operations such as lrint can use faster instructions.
+  list(APPEND MLT_COMPILE_OPTIONS "-fno-math-errno")
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "i686|x86|x86_64|AMD64")
     set(CPU_MMX ON)
     set(CPU_SSE ON)
