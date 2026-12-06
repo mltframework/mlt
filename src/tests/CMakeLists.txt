@@ -90,7 +90,7 @@ add_test(NAME placebo_shader_id COMMAND test_placebo_shader_id)
 
 if(MOD_PLACEBO)
   add_qt_test(TEST_NAME placebo_blend)
-  add_qt_test(TEST_NAME color_transform)
+  add_qt_test(TEST_NAME color_transform LINK_LIBRARIES Threads::Threads)
   if(TARGET mltplacebo)
     add_qt_test(TEST_NAME placebo)
     add_qt_test(

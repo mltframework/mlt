@@ -30,6 +30,7 @@ add_library(mltplacebo MODULE
   vulkan_device.c vulkan_device.h
   vulkan_publish.c vulkan_publish.h
   display_export.c display_export.h
+  display_export_vk.c display_export_vk.h
 )
 
 file(GLOB YML "*.yml")
@@ -65,7 +66,7 @@ if(MSVC)
 endif()
 
 if(SDL2_FOUND)
-  target_sources(mltplacebo PRIVATE consumer_placebo_sdl.c)
+  target_sources(mltplacebo PRIVATE consumer_placebo_sdl.c sdl_display.c sdl_display.h)
   target_compile_definitions(mltplacebo PRIVATE PLACEBO_SDL)
   target_link_libraries(mltplacebo PRIVATE SDL2::SDL2)
 endif()

@@ -24,11 +24,26 @@
 
 #include <libplacebo/renderer.h>
 
+/* Build a 1-plane straight-alpha RGBA pl_frame for a libplacebo texture. */
+struct pl_frame placebo_rgba_frame(pl_tex tex, const struct pl_color_space *color);
+
 /* Map an mlt_image_vulkan payload into out. Returns non-zero on success.
    The VkImages stay owned by the payload. Call unmap before replacing it. */
 int placebo_map_vulkan_image(pl_gpu gpu, const uint8_t *image, struct pl_frame *out);
 
 void placebo_unmap_vulkan_image(pl_gpu gpu, struct pl_frame *frame);
+
+/* Map either an mlt_image_vulkan payload or a placebo pl_tex into out.
+   Sets *mapped non-zero when placebo_unmap_source() must unmap a Vulkan image.
+   Returns non-zero on success. */
+int placebo_map_source(pl_gpu gpu,
+                       const uint8_t *image,
+                       int is_vulkan,
+                       const struct pl_color_space *tex_color,
+                       struct pl_frame *out,
+                       int *mapped);
+
+void placebo_unmap_source(pl_gpu gpu, struct pl_frame *frame, int mapped);
 
 /* Transfer already stored on this image. A Vulkan payload has its own curve.
    A libplacebo texture does not, so the frame property is that curve. */

@@ -408,14 +408,13 @@ void mlt_chain_close(mlt_chain self)
     }
 }
 
-/* placebo.scale already fits and pads. A second resizer would pad again. */
-static int chain_has_placebo_scale(mlt_chain self, int count)
+/* A normalizer that already fits and pads sets _loader_no_resize so a second
+   resizer is not attached. Matches producer_loader.c. */
+static int chain_skips_resize(mlt_chain self, int count)
 {
     for (int i = 0; i < count; i++) {
         mlt_link link = mlt_chain_link(self, i);
-        const char *service = link ? mlt_properties_get(MLT_LINK_PROPERTIES(link), "mlt_service")
-                                   : NULL;
-        if (service && !strcmp(service, "placebo.scale"))
+        if (link && mlt_properties_get_int(MLT_LINK_PROPERTIES(link), "_loader_no_resize"))
             return 1;
     }
     return 0;
@@ -477,7 +476,7 @@ extern void mlt_chain_attach_normalizers(mlt_chain self)
     int norm_count = 0;
     for (int i = 0; i < mlt_properties_count(normalisers); i++) {
         const char *key = mlt_properties_get_name(normalisers, i);
-        if (key && !strcmp(key, "resizer") && chain_has_placebo_scale(self, norm_count))
+        if (key && !strcmp(key, "resizer") && chain_skips_resize(self, norm_count))
             continue;
         char *value = mlt_properties_get_value(normalisers, i);
         mlt_tokeniser_parse_new(tokenizer, value, ",");

@@ -20,6 +20,9 @@
 #include "render_cache.h"
 
 #include "gpu_context.h"
+#include "render_params.h"
+
+#include <libplacebo/config.h>
 
 #include <stdint.h>
 
@@ -125,6 +128,21 @@ int placebo_render(enum placebo_renderer_site site,
     pl_renderer renderer = renderer_for(&key);
 
     return renderer && pl_render_image(renderer, src, dst, params);
+}
+
+int placebo_render_fast(enum placebo_renderer_site site,
+                        const struct pl_frame *src,
+                        const struct pl_frame *dst)
+{
+    struct pl_render_params params = pl_render_fast_params;
+    params.dither_params = NULL;
+    params.deband_params = NULL;
+    /* Preserve partial alpha instead of compositing onto the background. */
+    placebo_render_params_preserve_alpha(&params);
+#if PL_API_VER >= 346
+    params.border = PL_CLEAR_SKIP;
+#endif
+    return placebo_render(site, src, dst, &params) ? 0 : 1;
 }
 
 void placebo_render_cache_drain(void)

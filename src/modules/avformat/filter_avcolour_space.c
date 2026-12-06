@@ -158,12 +158,9 @@ static int convert_image(mlt_frame frame,
     mlt_properties_clear(properties, "convert_image_height");
 
     if (*format != output_format || out_width) {
-        if (*format == mlt_image_none || *format == mlt_image_movit
-            || *format == mlt_image_opengl_texture || *format == mlt_image_private
-            || *format == mlt_image_vulkan || *format == mlt_image_invalid
-            || output_format == mlt_image_none || output_format == mlt_image_movit
-            || output_format == mlt_image_opengl_texture || output_format == mlt_image_private
-            || output_format == mlt_image_vulkan || output_format == mlt_image_invalid) {
+        if (*format == mlt_image_none || mlt_image_format_is_gpu(*format)
+            || *format == mlt_image_invalid || output_format == mlt_image_none
+            || mlt_image_format_is_gpu(output_format) || output_format == mlt_image_invalid) {
             return 1;
         }
 

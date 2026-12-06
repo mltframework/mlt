@@ -235,6 +235,8 @@ static int apply_cpu_trc(mlt_filter self,
     return ret;
 }
 
+static _Thread_local int s_trc_apply = 0;
+
 /* Encode linear RGB before a YUV conversion. Runs after placebo has turned a
    half-float texture into rgba8 and before avcolor builds YUV, so CPU filters
    still get linear pixels. method is whatever init selected. */
@@ -249,11 +251,11 @@ static int convert_downloaded_linear(mlt_frame frame,
     int width;
     int height;
 
-    if (!image_is_rgb(*format) || image_is_rgb(output) || output == mlt_image_private
-        || output == mlt_image_vulkan || output == mlt_image_none || output == mlt_image_movit)
+    if (!image_is_rgb(*format) || image_is_rgb(output) || output == mlt_image_none
+        || mlt_image_format_is_gpu(output))
         return 1;
     self = mlt_properties_get_data(MLT_FRAME_PROPERTIES(frame), "_color_transform", NULL);
-    if (!self || mlt_properties_get_int(MLT_FILTER_PROPERTIES(self), "_trc_apply"))
+    if (!self || s_trc_apply)
         return 1;
     if (mlt_image_color_trc_id(mlt_properties_get(MLT_FRAME_PROPERTIES(frame), "color_trc"))
         != mlt_color_trc_linear)
@@ -269,10 +271,27 @@ static int convert_downloaded_linear(mlt_frame frame,
     }
     width = mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "width");
     height = mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "height");
-    mlt_properties_set_int(MLT_FILTER_PROPERTIES(self), "_trc_apply", 1);
+    s_trc_apply = 1;
     apply_cpu_trc(self, frame, image, format, &width, &height, out_trc);
-    mlt_properties_set_int(MLT_FILTER_PROPERTIES(self), "_trc_apply", 0);
+    s_trc_apply = 0;
     return 1;
+}
+
+static void on_property_changed(mlt_service owner, mlt_filter self, mlt_event_data event_data)
+{
+    (void) owner;
+    const char *name = mlt_event_data_to_string(event_data);
+    if (!name || strcmp(name, "force_trc") != 0)
+        return;
+    mlt_properties props = MLT_FILTER_PROPERTIES(self);
+    mlt_filter gpu = mlt_properties_get_data(props, "_gpu_color", NULL);
+    if (!gpu)
+        return;
+    const char *force_trc = mlt_properties_get(props, "force_trc");
+    if (force_trc)
+        mlt_properties_set(MLT_FILTER_PROPERTIES(gpu), "force_trc", force_trc);
+    else
+        mlt_properties_clear(MLT_FILTER_PROPERTIES(gpu), "force_trc");
 }
 
 static int filter_get_image(mlt_frame frame,
@@ -294,16 +313,11 @@ static int filter_get_image(mlt_frame frame,
        avfilter.zscale, sws_colortransform, or avfilter.scale. */
     mlt_filter gpu = mlt_properties_get_data(filter_properties, "_gpu_color", NULL);
     const char *force_trc = mlt_properties_get(filter_properties, "force_trc");
-    if (gpu) {
-        if (force_trc)
-            mlt_properties_set(MLT_FILTER_PROPERTIES(gpu), "force_trc", force_trc);
-        else
-            mlt_properties_clear(MLT_FILTER_PROPERTIES(gpu), "force_trc");
+    if (gpu)
         mlt_filter_process(gpu, frame);
-    }
     int ret = mlt_frame_get_image(frame, image, format, width, height, writable);
-    if (ret || requested_format == mlt_image_none || *format == mlt_image_movit
-        || *format == mlt_image_none || *format == mlt_image_private || *format == mlt_image_vulkan)
+    if (ret || requested_format == mlt_image_none || *format == mlt_image_none
+        || mlt_image_format_is_gpu(*format))
         return ret;
 
     const char *out_trc_str = force_trc;
@@ -386,13 +400,18 @@ mlt_filter filter_color_transform_init(mlt_profile profile,
         /* Absent unless another placebo service has already published the
            GPU context. This filter does not publish that context. */
         mlt_filter gpu = mlt_factory_filter(profile, "placebo.color_transform", NULL);
-        if (gpu)
+        if (gpu) {
             mlt_properties_set_data(properties,
                                     "_gpu_color",
                                     gpu,
                                     0,
                                     (mlt_destructor) mlt_filter_close,
                                     NULL);
+            mlt_events_listen(properties,
+                              self,
+                              "property-changed",
+                              (mlt_listener) on_property_changed);
+        }
     }
     return self;
 }

@@ -270,47 +270,18 @@ static int filter_get_image(mlt_frame frame,
         return 1;
     }
 
-    struct pl_frame mapped = {0};
-    struct pl_frame pl_src = {0};
-    const struct pl_frame *src = &pl_src;
+    struct pl_frame src = {0};
     int mapped_vulkan = 0;
-    if (is_vulkan) {
-        if (!placebo_map_vulkan_image(gpu, *image, &mapped)) {
-            mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map Vulkan frame\n");
-            placebo_tex_recycle(gpu, &dst_tex);
-            placebo_render_unlock();
-            return 1;
-        }
-        src = &mapped;
-        mapped_vulkan = 1;
-    } else {
-        pl_src = (struct pl_frame){
-            .num_planes = 1,
-            .planes = {{
-                .texture = placebo_image_get_tex(*image),
-                .components = 4,
-                .component_mapping = {0, 1, 2, 3},
-            }},
-            .repr = pl_color_repr_rgb,
-            .color = dst_color,
-        };
-        /* Uploads are straight RGBA. Unknown alpha would be treated as
-           independent on input and premultiplied on output. */
-        pl_src.repr.alpha = PL_ALPHA_INDEPENDENT;
+    if (!placebo_map_source(gpu, *image, is_vulkan, &dst_color, &src, &mapped_vulkan)) {
+        mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map GPU source frame\n");
+        placebo_tex_recycle(gpu, &dst_tex);
+        placebo_render_unlock();
+        return 1;
     }
 
-    struct pl_frame pl_dst = {
-        .num_planes = 1,
-        .planes = {{
-            .texture = dst_tex,
-            .components = 4,
-            .component_mapping = {0, 1, 2, 3},
-        }},
-        .repr = pl_color_repr_rgb,
-        .color = dst_color,
-    };
-    if (src->repr.alpha != PL_ALPHA_NONE)
-        pl_dst.repr.alpha = PL_ALPHA_INDEPENDENT;
+    struct pl_frame pl_dst = placebo_rgba_frame(dst_tex, &dst_color);
+    if (src.repr.alpha == PL_ALPHA_NONE)
+        pl_dst.repr.alpha = PL_ALPHA_UNKNOWN;
     const float black[3] = {0.f, 0.f, 0.f};
     pl_frame_clear(gpu, &pl_dst, black);
     pl_dst.crop = (pl_rect2df){
@@ -324,16 +295,14 @@ static int filter_get_image(mlt_frame frame,
     /* Default background composites partial alpha onto black. Letterbox
        padding is still cleared to opaque black before this render. */
     placebo_render_params_skip_background(&params);
-    if (!placebo_render(PLACEBO_SITE_SCALE, src, &pl_dst, &params)) {
+    if (!placebo_render(PLACEBO_SITE_SCALE, &src, &pl_dst, &params)) {
         mlt_log_warning(MLT_FILTER_SERVICE(filter), "pl_render_image failed\n");
-        if (mapped_vulkan)
-            placebo_unmap_vulkan_image(gpu, &mapped);
+        placebo_unmap_source(gpu, &src, mapped_vulkan);
         placebo_tex_recycle(gpu, &dst_tex);
         placebo_render_unlock();
         return 1;
     }
-    if (mapped_vulkan)
-        placebo_unmap_vulkan_image(gpu, &mapped);
+    placebo_unmap_source(gpu, &src, mapped_vulkan);
     placebo_render_unlock();
 
     *width = out_w;

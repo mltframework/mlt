@@ -434,6 +434,141 @@ private Q_SLOTS:
         QCOMPARE(padded.guard, 0x5a5a5a5a);
     }
 
+    void ExportApiSwapsDimensionsForRotatedFrame()
+    {
+        auto *props = static_cast<mlt_properties>(
+            mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr));
+        if (!props)
+            QSKIP("The published placebo backend is not Vulkan");
+        auto *api = static_cast<const mlt_vulkan_export_api *>(
+            mlt_properties_get_data(props, "export_api", nullptr));
+        if (!api)
+            QSKIP("This libplacebo has no scRGB, so there is no display export");
+
+        Producer producer(profile, "color", "#ff0000");
+        std::unique_ptr<Frame> frame(producer.get_frame());
+        QVERIFY(frame && frame->is_valid());
+        frame->set("color_trc", "bt709");
+        renderer->process(*frame);
+        mlt_image_format format = mlt_image_vulkan;
+        int width = 8;
+        int height = 4;
+        auto *image = reinterpret_cast<mlt_vulkan_image *>(frame->get_image(format, width, height));
+        QVERIFY(image);
+        QCOMPARE(image->width, 8);
+        QCOMPARE(image->height, 4);
+        image->rotation = 90;
+
+        mlt_vulkan_export_params params{};
+        params.size = sizeof(params);
+        mlt_vulkan_export_desc desc{};
+        desc.size = sizeof(desc);
+        api->attach(0);
+        const int err = api->render(image, &params, &desc);
+        if (err == 0 && desc.generation > 0)
+            api->submitted(0, desc.slot, desc.generation);
+        api->detach(0);
+        if (err != 0)
+            QSKIP("This Vulkan device cannot export images and semaphores");
+        QCOMPARE(desc.width, 4);
+        QCOMPARE(desc.height, 8);
+    }
+
+    void LinkAvfilterScaleVulkan()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+        Link scale("avfilter.scale_vulkan");
+        if (!scale.is_valid())
+            QSKIP("avfilter.scale_vulkan link is unavailable");
+        scale.set("av.w", 16);
+        scale.set("av.h", 12);
+        scale.set("av.scaler", "nearest");
+
+        Filter render(profile, "placebo.render");
+        QVERIFY(render.is_valid());
+        Producer producer(profile, "color", "#ff0000");
+        QVERIFY(producer.is_valid());
+        QCOMPARE(producer.attach(render), 0);
+        Chain chain(profile);
+        QVERIFY(chain.is_valid());
+        chain.set_source(producer);
+        QCOMPARE(chain.attach(scale), 0);
+
+        std::unique_ptr<Frame> frame(chain.get_frame());
+        QVERIFY(frame && frame->is_valid());
+        frame->set("color_trc", "bt709");
+        mlt_image_format format = mlt_image_vulkan;
+        int width = 8;
+        int height = 8;
+        uint8_t *bytes = frame->get_image(format, width, height);
+        QVERIFY(bytes);
+        QCOMPARE(format, mlt_image_vulkan);
+        QCOMPARE(width, 16);
+        QCOMPARE(height, 12);
+        auto *image = reinterpret_cast<mlt_vulkan_image *>(bytes);
+        QCOMPARE(image->width, 16);
+        QCOMPARE(image->height, 12);
+
+        format = mlt_image_rgba;
+        bytes = frame->get_image(format, width, height);
+        QVERIFY(bytes);
+        QCOMPARE(format, mlt_image_rgba);
+        const uint8_t *center = bytes + 4 * (6 * width + 8);
+        QVERIFY2(center[0] > 200 && center[1] < 20 && center[2] < 20,
+                 qPrintable(QString("scaled pixel (%1,%2,%3,%4)")
+                                .arg(center[0])
+                                .arg(center[1])
+                                .arg(center[2])
+                                .arg(center[3])));
+    }
+
+    void RenderAndShaderPreserveStraightAlpha()
+    {
+        static const char *kPassThroughHook = "//!HOOK MAIN\n"
+                                              "//!BIND HOOKED\n"
+                                              "vec4 hook() { return HOOKED_tex(HOOKED_pos); }\n";
+
+        Filter shader(profile, "placebo.shader");
+        QVERIFY(shader.is_valid());
+        shader.set("shader_text", kPassThroughHook);
+
+        for (const char *mode : {"render", "shader"}) {
+            Producer producer(profile, "color", "0xff000080");
+            QVERIFY(producer.is_valid());
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            frame->set("color_trc", "bt709");
+            if (!qstrcmp(mode, "render"))
+                renderer->process(*frame);
+            else
+                shader.process(*frame);
+
+            mlt_image_format format = mlt_image_rgba;
+            int width = 8;
+            int height = 8;
+            const uint8_t *rgba = frame->get_image(format, width, height);
+            QVERIFY(rgba);
+            QCOMPARE(format, mlt_image_rgba);
+            const uint8_t *px = rgba + 4 * (4 * width + 4);
+            QVERIFY2(qAbs(int(px[3]) - 128) <= 2,
+                     qPrintable(QString("%1 alpha became %2 (rgba %3,%4,%5,%6)")
+                                    .arg(mode)
+                                    .arg(px[3])
+                                    .arg(px[0])
+                                    .arg(px[1])
+                                    .arg(px[2])
+                                    .arg(px[3])));
+            QVERIFY2(px[0] >= 250 && px[1] <= 4 && px[2] <= 4,
+                     qPrintable(QString("%1 straight red became (%2,%3,%4,%5)")
+                                    .arg(mode)
+                                    .arg(px[0])
+                                    .arg(px[1])
+                                    .arg(px[2])
+                                    .arg(px[3])));
+        }
+    }
+
     void LinearHdrRoundTrip_data() { addHdrTransfers(); }
 
     // Linear light has no peak or black level of its own. A trip through it

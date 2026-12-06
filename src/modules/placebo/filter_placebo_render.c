@@ -23,6 +23,7 @@
 #include "gpu_context.h"
 #include "gpu_frame.h"
 #include "render_cache.h"
+#include "render_params.h"
 #include "tex_pool.h"
 #include "vulkan_frame.h"
 
@@ -129,6 +130,7 @@ static int render_frame(mlt_filter filter, const struct pl_frame *src, struct pl
     struct pl_color_map_params color_map_params = pl_color_map_default_params;
     color_map_params.tone_mapping_function = lookup_tonemap(tonemap_name);
     params.color_map_params = &color_map_params;
+    placebo_render_params_preserve_alpha(&params);
 
     return placebo_render(PLACEBO_SITE_RENDER, src, dst, &params) ? 0 : 1;
 }
@@ -197,56 +199,28 @@ static int filter_get_image(mlt_frame frame,
         return 1;
     }
 
-    struct pl_frame mapped = {0};
-    struct pl_frame pl_src = {0};
-    const struct pl_frame *src = &pl_src;
+    struct pl_frame src = {0};
     int mapped_vulkan = 0;
-    if (is_vulkan) {
-        if (!placebo_map_vulkan_image(gpu, *image, &mapped)) {
-            mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map Vulkan frame\n");
-            placebo_tex_recycle(gpu, &dst_tex);
-            placebo_render_unlock();
-            return 1;
-        }
-        src = &mapped;
-        mapped_vulkan = 1;
-    } else {
-        pl_src = (struct pl_frame){
-            .num_planes = 1,
-            .planes = {{
-                .texture = placebo_image_get_tex(*image),
-                .components = 4,
-                .component_mapping = {0, 1, 2, 3},
-            }},
-            .repr = pl_color_repr_rgb,
-            .color = dst_color,
-        };
+    if (!placebo_map_source(gpu, *image, is_vulkan, &dst_color, &src, &mapped_vulkan)) {
+        mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map GPU source frame\n");
+        placebo_tex_recycle(gpu, &dst_tex);
+        placebo_render_unlock();
+        return 1;
     }
 
     /* The mapped Vulkan frame keeps the AVFrame's YUV color. pl_render_image
        converts it into dst_color. A linear texture stays linear. */
-    struct pl_frame pl_dst = {
-        .num_planes = 1,
-        .planes = {{
-            .texture = dst_tex,
-            .components = 4,
-            .component_mapping = {0, 1, 2, 3},
-        }},
-        .repr = pl_color_repr_rgb,
-        .color = dst_color,
-    };
+    struct pl_frame pl_dst = placebo_rgba_frame(dst_tex, &dst_color);
 
-    if (render_frame(filter, src, &pl_dst)) {
+    if (render_frame(filter, &src, &pl_dst)) {
         mlt_log_warning(MLT_FILTER_SERVICE(filter), "pl_render_image failed\n");
-        if (mapped_vulkan)
-            placebo_unmap_vulkan_image(gpu, &mapped);
+        placebo_unmap_source(gpu, &src, mapped_vulkan);
         placebo_tex_recycle(gpu, &dst_tex);
         placebo_render_unlock();
         return 1;
     }
     /* Unmap before set_tex replaces the image and frees the AVFrame. */
-    if (mapped_vulkan)
-        placebo_unmap_vulkan_image(gpu, &mapped);
+    placebo_unmap_source(gpu, &src, mapped_vulkan);
 
     placebo_render_unlock();
 

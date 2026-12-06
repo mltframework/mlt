@@ -639,6 +639,86 @@ private Q_SLOTS:
             QCOMPARE(image[0] > 128, position == 7);
         }
     }
+
+    void ChainPlaceboScaleSkipsResizer()
+    {
+        Profile profile;
+        setSquare(profile);
+        Filter publisher(profile, "placebo.render");
+        if (!publisher.is_valid())
+            QSKIP("placebo.render is unavailable");
+        Filter probe(profile, "placebo.scale");
+        if (!probe.is_valid())
+            QSKIP("placebo GPU context was not published");
+
+        Producer source(profile, "color", "red");
+        QVERIFY(source.is_valid());
+        Chain chain(profile);
+        QVERIFY(chain.is_valid());
+        chain.set_source(source);
+        chain.attach_normalizers();
+
+        bool hasPlaceboScale = false;
+        bool hasResizer = false;
+        for (int i = 0; i < chain.link_count(); i++) {
+            QScopedPointer<Link> link(chain.link(i));
+            const char *service = link->get("mlt_service");
+            if (!qstrcmp(service, "placebo.scale"))
+                hasPlaceboScale = true;
+            if (!qstrcmp(service, "resize") || !qstrcmp(service, "movit.resize"))
+                hasResizer = true;
+        }
+        QVERIFY(hasPlaceboScale);
+        QVERIFY(!hasResizer);
+    }
+
+    void VulkanEncoderSmoke()
+    {
+        Profile profile;
+        profile.set_width(256);
+        profile.set_height(128);
+        profile.set_frame_rate(25, 1);
+        profile.set_progressive(1);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(2, 1);
+        profile.set_colorspace(709);
+        profile.set_explicit(1);
+
+        Filter publisher(profile, "placebo.render");
+        if (!publisher.is_valid())
+            QSKIP("placebo.render is unavailable");
+        auto *vkProps = static_cast<mlt_properties>(
+            mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr));
+        if (!vkProps || mlt_properties_get_int(vkProps, "queue_encode_count") <= 0)
+            QSKIP("Shared placebo Vulkan device has no video encode queue");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray path = dir.filePath("vulkan_enc.mp4").toUtf8();
+
+        Producer red(profile, "color", "red");
+        QVERIFY(red.is_valid());
+        red.set_in_and_out(0, 2);
+        QCOMPARE(red.attach(publisher), 0);
+
+        Consumer encoder(profile, "avformat", path.constData());
+        QVERIFY(encoder.is_valid());
+        encoder.set("vcodec", "h264_vulkan");
+        encoder.set("pix_fmt", "nv12");
+        encoder.set("mlt_image_format", "vulkan");
+        encoder.set("an", 1);
+        encoder.set("real_time", 0);
+        encoder.set("terminate_on_pause", 1);
+        encoder.connect(red);
+        if (encoder.run() != 0)
+            QSKIP("h264_vulkan encoder could not initialize on this device");
+
+        const QFileInfo info(QString::fromUtf8(path));
+        QVERIFY2(info.exists() && info.size() > 0, "Vulkan encoder produced an empty output file");
+        Producer decoded(profile, "avformat", path.constData());
+        QVERIFY(decoded.is_valid());
+        QCOMPARE(centerColor(decoded, 0), 0);
+    }
 };
 
 QTEST_GUILESS_MAIN(TestModAvformat)

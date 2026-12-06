@@ -320,6 +320,53 @@ int placebo_map_vulkan_image(pl_gpu gpu, const uint8_t *bytes, struct pl_frame *
     return 1;
 }
 
+struct pl_frame placebo_rgba_frame(pl_tex tex, const struct pl_color_space *color)
+{
+    struct pl_color_repr repr = pl_color_repr_rgb;
+    repr.alpha = PL_ALPHA_INDEPENDENT;
+    return (struct pl_frame){
+        .num_planes = 1,
+        .planes = {{
+            .texture = tex,
+            .components = 4,
+            .component_mapping = {0, 1, 2, 3},
+        }},
+        .repr = repr,
+        .color = color ? *color : pl_color_space_srgb,
+    };
+}
+
+int placebo_map_source(pl_gpu gpu,
+                       const uint8_t *image,
+                       int is_vulkan,
+                       const struct pl_color_space *tex_color,
+                       struct pl_frame *out,
+                       int *mapped)
+{
+    if (mapped)
+        *mapped = 0;
+    if (!gpu || !image || !out)
+        return 0;
+    if (is_vulkan) {
+        if (!placebo_map_vulkan_image(gpu, image, out))
+            return 0;
+        if (mapped)
+            *mapped = 1;
+        return 1;
+    }
+    pl_tex tex = placebo_image_get_tex(image);
+    if (!tex)
+        return 0;
+    *out = placebo_rgba_frame(tex, tex_color);
+    return 1;
+}
+
+void placebo_unmap_source(pl_gpu gpu, struct pl_frame *frame, int mapped)
+{
+    if (mapped)
+        placebo_unmap_vulkan_image(gpu, frame);
+}
+
 void placebo_unmap_vulkan_image(pl_gpu gpu, struct pl_frame *frame)
 {
     map_state *state;
@@ -347,7 +394,8 @@ static void destroy_placebo_vulkan(void *p)
     if (!image)
         return;
     tex = image->module_data;
-    gpu = placebo_gpu_get();
+    /* A frame destroyed after placebo_gpu_release() must not re-create the GPU. */
+    gpu = placebo_gpu_peek();
     if (gpu && tex) {
         placebo_render_lock();
         pl_vulkan_release_ex(
@@ -443,7 +491,7 @@ static int publish_vulkan(
     vulkan->planes[0].component_mapping[3] = 3;
     /* The texture from the pool, held for this other Vulkan user. Its VkImage
        stays alive until the image is destroyed. */
-    vulkan->module_data = tex;
+    vulkan->module_data = (void *) tex;
 
     *format = mlt_image_vulkan;
     *image = (uint8_t *) vulkan;

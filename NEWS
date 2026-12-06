@@ -29,7 +29,7 @@ Modules
     `placebo.blend_mode`, `placebo.luma_mix`, and `placebo.deinterlace`
     (filter and link).
   - Added the `placebo.sdl` consumer.
-  - A shader in the placbo subdirectory registers as `placebo.<dir>.<name>`.
+  - A shader in the placebo subdirectory registers as `placebo.<dir>.<name>`.
   - `color_transform` uses `placebo.color_transform` when the GPU context
     is published. The loader attaches placebo filters only then.
   - `avformat` decodes and encodes `mlt_image_vulkan` on the shared device

@@ -205,25 +205,22 @@ static int convert_trc(mlt_filter filter,
 
     placebo_render_lock();
 
-    struct pl_frame mapped = {0};
+    struct pl_frame src = {0};
     int mapped_vulkan = 0;
-    struct pl_color_space src_color = {0};
-    if (is_vulkan) {
-        if (!placebo_map_vulkan_image(gpu, *image, &mapped)) {
-            mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map Vulkan frame\n");
-            placebo_render_unlock();
-            return 1;
-        }
-        mapped_vulkan = 1;
-        src_color = mapped.color;
-    } else {
-        src_color = placebo_color_space_for_trc(frame, placebo_transfer_from_mlt(in_trc));
+    struct pl_color_space src_color = placebo_color_space_for_trc(frame,
+                                                                  placebo_transfer_from_mlt(in_trc));
+    if (!placebo_map_source(gpu, *image, is_vulkan, &src_color, &src, &mapped_vulkan)) {
+        mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map GPU source frame\n");
+        placebo_render_unlock();
+        return 1;
     }
+    if (mapped_vulkan)
+        src_color = src.color;
 
     pl_tex current = is_tex ? placebo_image_get_tex(*image) : NULL;
     int same = transfers_match(src_color, dst_transfer);
     int tex_usable = is_tex && tex_matches_request(filter, current, gpu, out_trc, requested);
-    if (same && (!mapped_vulkan || mapped.rotation == PL_ROTATION_0)
+    if (same && (!mapped_vulkan || src.rotation == PL_ROTATION_0)
         && (tex_usable || (is_vulkan && !need_pixels))) {
         int image_matches = 0;
         if (is_vulkan) {
@@ -232,8 +229,7 @@ static int convert_trc(mlt_filter filter,
         } else {
             image_matches = in_trc == out_trc;
         }
-        if (mapped_vulkan)
-            placebo_unmap_vulkan_image(gpu, &mapped);
+        placebo_unmap_source(gpu, &src, mapped_vulkan);
         placebo_render_unlock();
         /* No new image. bt709 and smpte170m share one libplacebo curve, so
            only write the property when the image already has this enum. */
@@ -245,8 +241,7 @@ static int convert_trc(mlt_filter filter,
 
     pl_fmt dst_fmt = output_tex_format(filter, gpu, out_trc, requested);
     if (!dst_fmt) {
-        if (mapped_vulkan)
-            placebo_unmap_vulkan_image(gpu, &mapped);
+        placebo_unmap_source(gpu, &src, mapped_vulkan);
         placebo_render_unlock();
         return 1;
     }
@@ -255,62 +250,28 @@ static int convert_trc(mlt_filter filter,
         = placebo_acquire_output(gpu, *width, *height, dst_fmt, requested, PLACEBO_TEX_BLIT_DST);
     if (!dst_tex) {
         mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to create dest texture\n");
-        if (mapped_vulkan)
-            placebo_unmap_vulkan_image(gpu, &mapped);
+        placebo_unmap_source(gpu, &src, mapped_vulkan);
         placebo_render_unlock();
         return 1;
     }
 
-    struct pl_frame pl_src = {0};
-    const struct pl_frame *src = &pl_src;
-    if (mapped_vulkan) {
-        src = &mapped;
-    } else {
-        pl_src = (struct pl_frame){
-            .num_planes = 1,
-            .planes = {{
-                .texture = current,
-                .components = 4,
-                .component_mapping = {0, 1, 2, 3},
-            }},
-            .repr = pl_color_repr_rgb,
-            .color = src_color,
-        };
-        /* Uploads are straight RGBA. Unknown alpha is independent on input
-           and premultiplied on output, and the default background then
-           composites the coverage onto opaque black. */
-        pl_src.repr.alpha = PL_ALPHA_INDEPENDENT;
-    }
-
     const enum pl_color_transfer output = placebo_frame_output_transfer(frame);
     struct pl_color_space dst_color = placebo_color_space_retarget(&src_color, dst_transfer, output);
-    struct pl_frame pl_dst = {
-        .num_planes = 1,
-        .planes = {{
-            .texture = dst_tex,
-            .components = 4,
-            .component_mapping = {0, 1, 2, 3},
-        }},
-        .repr = pl_color_repr_rgb,
-        .color = dst_color,
-    };
-    pl_dst.repr.alpha = PL_ALPHA_INDEPENDENT;
+    struct pl_frame pl_dst = placebo_rgba_frame(dst_tex, &dst_color);
 
     struct pl_render_params params = placebo_render_params(frame);
     /* A YUV frame has no alpha. An RGBA frame, such as qtext, does. The
        default background composites that coverage onto black and leaves an
        opaque card, which hides the picture under a source-over blend. */
     placebo_render_params_preserve_alpha(&params);
-    if (!placebo_render(PLACEBO_SITE_COLOR_TRANSFORM, src, &pl_dst, &params)) {
+    if (!placebo_render(PLACEBO_SITE_COLOR_TRANSFORM, &src, &pl_dst, &params)) {
         mlt_log_warning(MLT_FILTER_SERVICE(filter), "pl_render_image failed\n");
-        if (mapped_vulkan)
-            placebo_unmap_vulkan_image(gpu, &mapped);
+        placebo_unmap_source(gpu, &src, mapped_vulkan);
         placebo_tex_recycle(gpu, &dst_tex);
         placebo_render_unlock();
         return 1;
     }
-    if (mapped_vulkan)
-        placebo_unmap_vulkan_image(gpu, &mapped);
+    placebo_unmap_source(gpu, &src, mapped_vulkan);
     placebo_render_unlock();
 
     if (placebo_frame_publish_tex(frame, dst_tex, requested, image, format, out_trc))

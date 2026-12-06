@@ -475,42 +475,16 @@ static int filter_get_image(mlt_frame frame,
     /* A Vulkan texture stays mapped only for this render. Unmap before
        publish replaces the image. The mapped frame keeps its YUV color;
        a placebo texture is rgba. */
-    struct pl_frame mapped = {0};
-    struct pl_frame pl_src = {0};
-    const struct pl_frame *src = &pl_src;
+    struct pl_frame src = {0};
     int mapped_vulkan = 0;
-    if (is_vulkan) {
-        if (!placebo_map_vulkan_image(gpu, *image, &mapped)) {
-            mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map Vulkan frame\n");
-            placebo_tex_recycle(gpu, &dst_tex);
-            placebo_render_unlock();
-            return 1;
-        }
-        src = &mapped;
-        mapped_vulkan = 1;
-    } else {
-        pl_src = (struct pl_frame){
-            .num_planes = 1,
-            .planes = {{
-                .texture = placebo_image_get_tex(*image),
-                .components = 4,
-                .component_mapping = {0, 1, 2, 3},
-            }},
-            .repr = pl_color_repr_rgb,
-            .color = dst_color,
-        };
+    if (!placebo_map_source(gpu, *image, is_vulkan, &dst_color, &src, &mapped_vulkan)) {
+        mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map GPU source frame\n");
+        placebo_tex_recycle(gpu, &dst_tex);
+        placebo_render_unlock();
+        return 1;
     }
 
-    struct pl_frame pl_dst = {
-        .num_planes = 1,
-        .planes = {{
-            .texture = dst_tex,
-            .components = 4,
-            .component_mapping = {0, 1, 2, 3},
-        }},
-        .repr = pl_color_repr_rgb,
-        .color = dst_color,
-    };
+    struct pl_frame pl_dst = placebo_rgba_frame(dst_tex, &dst_color);
 
     /* Override DYNAMIC shader parameters with values from MLT properties.
      * Must happen after textures are set up but before pl_render_image,
@@ -521,19 +495,18 @@ static int filter_get_image(mlt_frame frame,
 
     /* Render with shader hooks. HOOK MAIN runs after YUV to RGB. */
     struct pl_render_params params = placebo_render_params(frame);
+    placebo_render_params_preserve_alpha(&params);
     params.hooks = priv->hooks;
     params.num_hooks = priv->num_hooks;
 
-    if (!placebo_render(PLACEBO_SITE_SHADER, src, &pl_dst, &params)) {
+    if (!placebo_render(PLACEBO_SITE_SHADER, &src, &pl_dst, &params)) {
         mlt_log_warning(MLT_FILTER_SERVICE(filter), "pl_render_image with shader hook failed\n");
-        if (mapped_vulkan)
-            placebo_unmap_vulkan_image(gpu, &mapped);
+        placebo_unmap_source(gpu, &src, mapped_vulkan);
         placebo_tex_recycle(gpu, &dst_tex);
         placebo_render_unlock();
         return 1;
     }
-    if (mapped_vulkan)
-        placebo_unmap_vulkan_image(gpu, &mapped);
+    placebo_unmap_source(gpu, &src, mapped_vulkan);
 
     placebo_render_unlock();
 

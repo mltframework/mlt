@@ -193,21 +193,8 @@ static int render_to_format(
         placebo_render_unlock();
         return 1;
     }
-    struct pl_frame pl_src = {
-        .num_planes = 1,
-        .planes = {{
-            .texture = src,
-            .components = 4,
-            .component_mapping = {0, 1, 2, 3},
-        }},
-        .repr = pl_color_repr_rgb,
-        .color = color,
-    };
-    /* Stored samples are straight. The default background would composite
-       coverage onto black while quantizing a half-float texture. */
-    pl_src.repr.alpha = PL_ALPHA_INDEPENDENT;
-    struct pl_frame pl_dst = pl_src;
-    pl_dst.planes[0].texture = dst;
+    struct pl_frame pl_src = placebo_rgba_frame(src, &color);
+    struct pl_frame pl_dst = placebo_rgba_frame(dst, &color);
     struct pl_render_params params = pl_render_default_params;
     placebo_render_params_preserve_alpha(&params);
     int ok = placebo_render(PLACEBO_SITE_CONVERT, &pl_src, &pl_dst, &params);
@@ -382,17 +369,7 @@ static int download_vulkan(mlt_frame frame,
     }
 
     dst_color = placebo_color_space_retarget(&mapped.color, dst_transfer, output_transfer);
-    memset(&pl_dst, 0, sizeof(pl_dst));
-    pl_dst.num_planes = 1;
-    pl_dst.planes[0].texture = dst;
-    pl_dst.planes[0].components = 4;
-    pl_dst.planes[0].component_mapping[0] = 0;
-    pl_dst.planes[0].component_mapping[1] = 1;
-    pl_dst.planes[0].component_mapping[2] = 2;
-    pl_dst.planes[0].component_mapping[3] = 3;
-    pl_dst.repr = pl_color_repr_rgb;
-    pl_dst.repr.alpha = PL_ALPHA_INDEPENDENT;
-    pl_dst.color = dst_color;
+    pl_dst = placebo_rgba_frame(dst, &dst_color);
     params = placebo_render_params(frame);
     placebo_render_params_preserve_alpha(&params);
     ok = placebo_render(PLACEBO_SITE_CONVERT, &mapped, &pl_dst, &params);

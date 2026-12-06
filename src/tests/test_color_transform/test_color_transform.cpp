@@ -19,7 +19,10 @@
 #include <mlt++/Mlt.h>
 #include <QtTest>
 
+#include <atomic>
 #include <memory>
+#include <thread>
+#include <vector>
 
 using namespace Mlt;
 
@@ -185,6 +188,70 @@ private Q_SLOTS:
                                 .arg(linear.g)
                                 .arg(linear.b)));
         expect(sample("color:0x808080ff", true, true), {128, 128, 128, 255}, 3, "round trip");
+    }
+
+    // Multiple worker threads sharing one loader color_transform normalizer
+    // must each encode linear RGB back to bt709 before YUV conversion.
+    void ConcurrentLinearToYuv()
+    {
+        Producer producer(profile, "loader", "color:0x808080ff");
+        QVERIFY(producer.is_valid());
+
+        constexpr int kThreads = 4;
+        constexpr int kFramesPerThread = 24;
+        std::vector<std::vector<std::unique_ptr<Frame>>> batches(kThreads);
+        for (int t = 0; t < kThreads; t++) {
+            batches[t].reserve(kFramesPerThread);
+            for (int i = 0; i < kFramesPerThread; i++) {
+                std::unique_ptr<Frame> frame(producer.get_frame());
+                QVERIFY(frame && frame->is_valid());
+                frame->set("consumer.mlt_color_trc", "linear");
+                frame->set("consumer.color_trc", "bt709");
+                batches[t].push_back(std::move(frame));
+            }
+        }
+
+        std::atomic<int> badLuma{0};
+        std::atomic<int> firstBad{-1};
+        std::vector<std::thread> workers;
+        workers.reserve(kThreads);
+        for (int t = 0; t < kThreads; t++) {
+            workers.emplace_back([&, t]() {
+                for (auto &frame : batches[t]) {
+                    // First pull linear RGBA (like a CPU RGB filter), then pull
+                    // YUV422 (like a consumer) so convert_downloaded_linear() runs.
+                    mlt_image_format format = mlt_image_rgba;
+                    int width = 8;
+                    int height = 8;
+                    const uint8_t *rgba = frame->get_image(format, width, height, 0);
+                    if (!rgba || format != mlt_image_rgba) {
+                        badLuma.fetch_add(1);
+                        continue;
+                    }
+                    format = mlt_image_yuv422;
+                    const uint8_t *image = frame->get_image(format, width, height, 0);
+                    if (!image || format != mlt_image_yuv422 || width < 1 || height < 1) {
+                        badLuma.fetch_add(1);
+                        continue;
+                    }
+                    // Limited-range bt709 Y for mid-gray 0x80 is ~126; unencoded
+                    // linear RGB produces ~55-75.
+                    const int y = image[0];
+                    if (y < 105 || y > 145) {
+                        int expected = -1;
+                        firstBad.compare_exchange_strong(expected, y);
+                        badLuma.fetch_add(1);
+                    }
+                }
+            });
+        }
+        for (auto &w : workers)
+            w.join();
+
+        QVERIFY2(badLuma.load() == 0,
+                 qPrintable(QString("%1 frames produced wrong luma (first bad Y=%2)")
+                                .arg(badLuma.load())
+                                .arg(firstBad.load())));
     }
 };
 

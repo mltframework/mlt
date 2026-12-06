@@ -31,30 +31,6 @@
 extern const float placebo_transition_uv[4][2];
 
 /**
- * Create a single-plane RGBA frame view of a texture.
- *
- * The returned frame references \p texture and does not take ownership of it.
- *
- * \param texture the sampleable RGBA texture
- * \param color the color space associated with the texture
- * \return a libplacebo frame describing the texture
- */
-struct pl_frame placebo_transition_texture_frame(pl_tex texture, const struct pl_color_space *color);
-
-/**
- * Render a source frame into a target frame without compositing partial alpha.
- *
- * \pre The caller holds placebo_render_lock().
- * \param site which kind of call this is, to select a renderer
- * \param source the input frame
- * \param target the output frame
- * \return 0 on success; nonzero if rendering fails
- */
-int placebo_transition_render(enum placebo_renderer_site site,
-                              const struct pl_frame *source,
-                              const struct pl_frame *target);
-
-/**
  * Normalize a placebo or Vulkan image to the requested dimensions, format, and
  * color space.
  *

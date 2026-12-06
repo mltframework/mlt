@@ -319,7 +319,7 @@ static int init_vulkan(mlt_properties properties, AVCodecContext *codec_context)
 {
     const char *img_fmt = mlt_properties_get(properties, "mlt_image_format");
     int want_image = img_fmt && !strcmp(img_fmt, "vulkan");
-    AVBufferRef *adopted = avformat_vulkan_adopt_placebo(1);
+    AVBufferRef *adopted = avformat_vulkan_adopt_placebo(0, 1);
 
     if (adopted) {
         hw_device_ctx = adopted;

@@ -43,7 +43,7 @@
     (HAVE_VULKAN_HEADERS && (LIBAVUTIL_VERSION_INT >= ((56 << 16) + (39 << 8) + 100)))
 /* AVVulkanDeviceContext.qf, libavutil 59.34.100 (FFmpeg 7.1). */
 #define HAVE_FFMPEG_VULKAN_QF \
-    (HAVE_FFMPEG_VULKAN && (LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(59, 34, 100)))
+    (HAVE_FFMPEG_VULKAN && (LIBAVUTIL_VERSION_INT >= ((59 << 16) + (34 << 8) + 100)))
 
 int mlt_to_av_sample_format(mlt_audio_format format);
 int64_t mlt_to_av_channel_layout(mlt_channel_layout layout);

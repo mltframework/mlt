@@ -49,9 +49,6 @@
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
 #include <libavutil/hwcontext.h>
-#if HAVE_FFMPEG_VULKAN_QF
-#include "vulkan_video.h"
-#endif
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
@@ -157,9 +154,6 @@ struct producer_avformat_s
         AVFilterContext *filter_in;
         AVFilterContext *filter_out;
         int shared_device; // non-zero when device_ctx borrows placebo's VkDevice
-        void *lock_ctx;    // pl_vulkan, owned by the placebo GPU singleton
-        void (*lock_queue)(void *vk, uint32_t queue_family, uint32_t index);
-        void (*unlock_queue)(void *vk, uint32_t queue_family, uint32_t index);
     } hwaccel;
 };
 typedef struct producer_avformat_s *producer_avformat;
@@ -1779,9 +1773,6 @@ static void prepare_reopen(producer_avformat self)
     av_buffer_unref(&self->hwaccel.device_ctx);
     self->hwaccel.device_ctx = NULL;
     self->hwaccel.shared_device = 0;
-    self->hwaccel.lock_ctx = NULL;
-    self->hwaccel.lock_queue = NULL;
-    self->hwaccel.unlock_queue = NULL;
     if (self->seekable && self->audio_format)
         avformat_close_input(&self->audio_format);
     if (self->video_format)
@@ -3553,166 +3544,6 @@ static void apply_properties(void *obj, mlt_properties properties, int flags)
     }
 }
 
-#if HAVE_FFMPEG_VULKAN_QF
-#if FF_API_VULKAN_SYNC_QUEUES
-static void placebo_lock_queue(struct AVHWDeviceContext *dev_ctx,
-                               uint32_t queue_family,
-                               uint32_t index)
-{
-    producer_avformat self = dev_ctx->user_opaque;
-    if (self && self->hwaccel.lock_queue && self->hwaccel.lock_ctx)
-        self->hwaccel.lock_queue(self->hwaccel.lock_ctx, queue_family, index);
-}
-
-static void placebo_unlock_queue(struct AVHWDeviceContext *dev_ctx,
-                                 uint32_t queue_family,
-                                 uint32_t index)
-{
-    producer_avformat self = dev_ctx->user_opaque;
-    if (self && self->hwaccel.unlock_queue && self->hwaccel.lock_ctx)
-        self->hwaccel.unlock_queue(self->hwaccel.lock_ctx, queue_family, index);
-}
-#endif
-
-static void load_fn_ptr(void *ptr, void *dest, size_t size)
-{
-    if (!ptr || size != sizeof(ptr))
-        return;
-    memcpy(dest, &ptr, size);
-}
-
-/* Borrow the VkDevice published by placebo. FFmpeg must not destroy it:
-   av_hwdevice_ctx_alloc() leaves AVHWDeviceContext.free unset, unlike
-   av_hwdevice_ctx_create(). Returns non-zero when device_ctx is ready. */
-static int adopt_placebo_vulkan_device(producer_avformat self)
-{
-    mlt_properties published = mlt_properties_get_data(mlt_global_properties(),
-                                                       "placebo.vulkan",
-                                                       NULL);
-    int decode_index;
-    int decode_count;
-    void *instance;
-    void *phys_dev;
-    void *device;
-    void *features;
-    void *lock_ctx;
-    void (*lock_queue)(void *, uint32_t, uint32_t) = NULL;
-    void (*unlock_queue)(void *, uint32_t, uint32_t) = NULL;
-    PFN_vkGetInstanceProcAddr get_proc_addr = NULL;
-    AVBufferRef *ref;
-    AVHWDeviceContext *device_ctx;
-    AVVulkanDeviceContext *vk;
-    int nb_qf = 0;
-    int ret;
-
-    if (!published)
-        return 0;
-
-    decode_count = mlt_properties_get_int(published, "queue_decode_count");
-    decode_index = mlt_properties_get_int(published, "queue_decode_index");
-    if (decode_count <= 0 || decode_index < 0) {
-        mlt_log_warning(MLT_PRODUCER_SERVICE(self->parent),
-                        "hwaccel vulkan shared placebo device has no decode queue\n");
-        return 0;
-    }
-
-    instance = mlt_properties_get_data(published, "instance", NULL);
-    phys_dev = mlt_properties_get_data(published, "phys_dev", NULL);
-    device = mlt_properties_get_data(published, "device", NULL);
-    features = mlt_properties_get_data(published, "features", NULL);
-    lock_ctx = mlt_properties_get_data(published, "lock_ctx", NULL);
-    load_fn_ptr(mlt_properties_get_data(published, "lock_queue", NULL),
-                &lock_queue,
-                sizeof(lock_queue));
-    load_fn_ptr(mlt_properties_get_data(published, "unlock_queue", NULL),
-                &unlock_queue,
-                sizeof(unlock_queue));
-    load_fn_ptr(mlt_properties_get_data(published, "get_proc_addr", NULL),
-                &get_proc_addr,
-                sizeof(get_proc_addr));
-    if (!instance || !phys_dev || !device || !features || !lock_ctx || !lock_queue
-        || !unlock_queue) {
-        mlt_log_warning(MLT_PRODUCER_SERVICE(self->parent),
-                        "hwaccel vulkan shared placebo device is incomplete\n");
-        return 0;
-    }
-
-    ref = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_VULKAN);
-    if (!ref)
-        return 0;
-
-    device_ctx = (AVHWDeviceContext *) ref->data;
-    device_ctx->user_opaque = self;
-    self->hwaccel.lock_ctx = lock_ctx;
-    self->hwaccel.lock_queue = lock_queue;
-    self->hwaccel.unlock_queue = unlock_queue;
-
-    vk = device_ctx->hwctx;
-#if FF_API_VULKAN_SYNC_QUEUES
-#if defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#endif
-    vk->lock_queue = placebo_lock_queue;
-    vk->unlock_queue = placebo_unlock_queue;
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
-#endif
-    vk->get_proc_addr = get_proc_addr;
-    vk->inst = (VkInstance) instance;
-    vk->phys_dev = (VkPhysicalDevice) phys_dev;
-    vk->act_dev = (VkDevice) device;
-    vk->device_features = *(const VkPhysicalDeviceFeatures2 *) features;
-    vk->enabled_inst_extensions = mlt_properties_get_data(published, "inst_extensions", NULL);
-    vk->nb_enabled_inst_extensions = mlt_properties_get_int(published, "nb_inst_extensions");
-    vk->enabled_dev_extensions = mlt_properties_get_data(published, "dev_extensions", NULL);
-    vk->nb_enabled_dev_extensions = mlt_properties_get_int(published, "nb_dev_extensions");
-
-    vk->qf[nb_qf++] = (AVVulkanDeviceQueueFamily){
-        .idx = mlt_properties_get_int(published, "queue_graphics_index"),
-        .num = mlt_properties_get_int(published, "queue_graphics_count"),
-        .flags = VK_QUEUE_GRAPHICS_BIT,
-    };
-    vk->qf[nb_qf++] = (AVVulkanDeviceQueueFamily){
-        .idx = mlt_properties_get_int(published, "queue_transfer_index"),
-        .num = mlt_properties_get_int(published, "queue_transfer_count"),
-        .flags = VK_QUEUE_TRANSFER_BIT,
-    };
-    vk->qf[nb_qf++] = (AVVulkanDeviceQueueFamily){
-        .idx = mlt_properties_get_int(published, "queue_compute_index"),
-        .num = mlt_properties_get_int(published, "queue_compute_count"),
-        .flags = VK_QUEUE_COMPUTE_BIT,
-    };
-#ifdef VK_KHR_video_decode_queue
-    vk->qf[nb_qf++] = (AVVulkanDeviceQueueFamily){
-        .idx = decode_index,
-        .num = decode_count,
-        .flags = VK_QUEUE_VIDEO_DECODE_BIT_KHR,
-    };
-#endif
-    vk->nb_qf = nb_qf;
-
-    ret = av_hwdevice_ctx_init(ref);
-    if (ret < 0) {
-        mlt_log_warning(MLT_PRODUCER_SERVICE(self->parent),
-                        "hwaccel vulkan shared placebo device av_hwdevice_ctx_init() failed %d\n",
-                        ret);
-        av_buffer_unref(&ref);
-        self->hwaccel.lock_ctx = NULL;
-        self->hwaccel.lock_queue = NULL;
-        self->hwaccel.unlock_queue = NULL;
-        self->hwaccel.shared_device = 0;
-        return 0;
-    }
-
-    self->hwaccel.device_ctx = ref;
-    self->hwaccel.shared_device = 1;
-    mlt_log_info(MLT_PRODUCER_SERVICE(self->parent), "hwaccel vulkan using shared placebo device\n");
-    return 1;
-}
-#endif
-
 /** Initialize the video codec context.
  */
 
@@ -3800,12 +3631,14 @@ static int video_codec_init(producer_avformat self, int index, mlt_properties pr
             int adopted = 0;
             av_buffer_unref(&self->hwaccel.device_ctx);
             self->hwaccel.shared_device = 0;
-            self->hwaccel.lock_ctx = NULL;
-            self->hwaccel.lock_queue = NULL;
-            self->hwaccel.unlock_queue = NULL;
 #if HAVE_FFMPEG_VULKAN_QF
-            if (self->hwaccel.device_type == AV_HWDEVICE_TYPE_VULKAN)
-                adopted = adopt_placebo_vulkan_device(self);
+            if (self->hwaccel.device_type == AV_HWDEVICE_TYPE_VULKAN) {
+                self->hwaccel.device_ctx = avformat_vulkan_adopt_placebo(1, 0);
+                if (self->hwaccel.device_ctx) {
+                    self->hwaccel.shared_device = 1;
+                    adopted = 1;
+                }
+            }
 #endif
             /* MLT_AVFORMAT_HWACCEL_DEVICE is ignored when the shared device is adopted.
                A private device is not exported as a vulkan image: it is a different

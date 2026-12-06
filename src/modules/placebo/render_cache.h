@@ -44,6 +44,12 @@ int placebo_render(enum placebo_renderer_site site,
                    const struct pl_frame *dst,
                    const struct pl_render_params *params);
 
+/* Fast-preset render preserving straight alpha (used by transitions and
+   deinterlace). Needs the render lock. Returns 0 on success. */
+int placebo_render_fast(enum placebo_renderer_site site,
+                        const struct pl_frame *src,
+                        const struct pl_frame *dst);
+
 /* Destroy every cached renderer. Needs the render lock, and has to run before
    the GPU is released. */
 void placebo_render_cache_drain(void);

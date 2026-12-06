@@ -22,8 +22,13 @@
 
 #include <framework/mlt.h>
 
+#include <libavutil/pixfmt.h>
+
 struct AVFrame;
 struct AVBufferRef;
+struct AVFilter;
+struct AVFilterContext;
+struct AVFilterGraph;
 
 /* Fill an mlt_image_vulkan from video_frame and install it on frame.
    Returns 0 when the frame holds the texture. The timeline value is pulled
@@ -38,12 +43,13 @@ int avformat_export_vulkan_frame(mlt_producer producer,
                                  int rotation);
 
 /* Borrow the VkDevice published as "placebo.vulkan". The returned context
-   does not destroy that device. need_encode requires a video encode queue.
-   Returns NULL when the device is missing or unsuitable. */
-struct AVBufferRef *avformat_vulkan_adopt_placebo(int need_encode);
+   does not destroy that device. need_decode requires a video decode queue;
+   need_encode requires a video encode queue. Returns NULL when the device
+   is missing or unsuitable. */
+struct AVBufferRef *avformat_vulkan_adopt_placebo(int need_decode, int need_encode);
 
 /* GPU conversion of an mlt_vulkan_image into an encoder Vulkan frame.
-   The filter graph is rebuilt when the size, format, or chroma siting changes. */
+   The filter graph is rebuilt when the size, format, color, or chroma siting changes. */
 typedef struct avformat_vulkan_encoder_s avformat_vulkan_encoder;
 
 avformat_vulkan_encoder *avformat_vulkan_encoder_new(void);
@@ -76,9 +82,6 @@ int avformat_install_vulkan_frame(mlt_service service,
    The graph is rebuilt when the image description changes or force is set.
    init_filter sets options and initializes the filter. */
 typedef struct avformat_vulkan_avfilter_s avformat_vulkan_avfilter;
-struct AVFilter;
-struct AVFilterContext;
-struct AVFilterGraph;
 
 typedef int (*avformat_vulkan_avfilter_init_fn)(struct AVFilterContext *ctx, void *opaque);
 
@@ -86,8 +89,10 @@ avformat_vulkan_avfilter *avformat_vulkan_avfilter_new(void);
 void avformat_vulkan_avfilter_close(avformat_vulkan_avfilter *self);
 
 int avformat_vulkan_avfilter_configure(avformat_vulkan_avfilter *self,
+                                       struct AVBufferRef *device,
                                        const struct AVFilter *filter,
                                        mlt_vulkan_image *image,
+                                       int colorspace,
                                        int sar_num,
                                        int sar_den,
                                        int tb_num,
@@ -111,5 +116,48 @@ int avformat_vulkan_avfilter_frame(avformat_vulkan_avfilter *self,
                                    int interlaced,
                                    int top_field_first,
                                    struct AVFrame **out);
+
+/* Shared execution path for filter_avfilter and link_avfilter on Vulkan frames. */
+typedef struct
+{
+    mlt_service service;
+    const struct AVFilter *avfilter;
+    avformat_vulkan_avfilter **graph;
+    struct AVFilterGraph **avfilter_graph;
+    struct AVFilterContext **avfilter_ctx;
+    int *reset;
+    int64_t pts;
+    int (*init_filter)(struct AVFilterContext *ctx, double scale, void *opaque);
+    void (*send_commands)(double scale, void *opaque);
+    void *opaque;
+} avformat_vulkan_avfilter_call;
+
+int avformat_vulkan_avfilter_run(const avformat_vulkan_avfilter_call *call,
+                                 mlt_frame frame,
+                                 uint8_t **image,
+                                 mlt_image_format *format,
+                                 int *width,
+                                 int *height);
+
+/* Internal helpers shared between vulkan_image.c and vulkan_avfilter.c. */
+typedef struct vulkan_wrap_owner_s vulkan_wrap_owner;
+
+enum AVPixelFormat avformat_vulkan_sw_format(const mlt_vulkan_image *image);
+void avformat_vulkan_coded_size(const mlt_vulkan_image *image, int *coded_w, int *coded_h);
+int avformat_vulkan_colorspace_matrix(const mlt_vulkan_image *image, int dst_colorspace);
+int avformat_vulkan_alloc_input_frames(struct AVBufferRef *device,
+                                       const mlt_vulkan_image *image,
+                                       int coded_w,
+                                       int coded_h,
+                                       struct AVBufferRef **out);
+int avformat_vulkan_wrap_image(mlt_vulkan_image *image,
+                               struct AVBufferRef *in_frames,
+                               int colorspace,
+                               int src_full,
+                               struct AVFrame **frame_out,
+                               vulkan_wrap_owner **owner_out);
+void avformat_vulkan_release_input_frame(struct AVFrame *in,
+                                         vulkan_wrap_owner *owner,
+                                         mlt_vulkan_image *image);
 
 #endif

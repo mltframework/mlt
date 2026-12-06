@@ -22,48 +22,14 @@
 #include "color_space.h"
 #include "gpu_context.h"
 #include "gpu_frame.h"
-#include "render_params.h"
 #include "tex_pool.h"
 #include "vulkan_frame.h"
-
-#include <libplacebo/config.h>
 
 const float placebo_transition_uv[4][2] = {
     {0.f, 0.f},
     {1.f, 0.f},
     {0.f, 1.f},
     {1.f, 1.f},
-};
-
-struct pl_frame placebo_transition_texture_frame(pl_tex texture, const struct pl_color_space *color)
-{
-    struct pl_color_repr repr = pl_color_repr_rgb;
-    repr.alpha = PL_ALPHA_INDEPENDENT;
-    return (struct pl_frame){
-        .num_planes = 1,
-        .planes = {{
-            .texture = texture,
-            .components = 4,
-            .component_mapping = {0, 1, 2, 3},
-        }},
-        .repr = repr,
-        .color = *color,
-    };
-}
-
-int placebo_transition_render(enum placebo_renderer_site site,
-                              const struct pl_frame *source,
-                              const struct pl_frame *target)
-{
-    struct pl_render_params params = pl_render_fast_params;
-    params.dither_params = NULL;
-    params.deband_params = NULL;
-    /* Preserve partial alpha instead of compositing onto the background. */
-    placebo_render_params_preserve_alpha(&params);
-#if PL_API_VER >= 346
-    params.border = PL_CLEAR_SKIP;
-#endif
-    return placebo_render(site, source, target, &params) ? 0 : 1;
 };
 
 /**
@@ -103,7 +69,6 @@ int placebo_transition_normalize(pl_gpu gpu,
 {
     int is_tex = placebo_frame_is_tex(frame, format);
     int is_vulkan = placebo_frame_is_vulkan(frame, format);
-    struct pl_frame mapped = {0};
     struct pl_frame src = {0};
     struct pl_frame dst = {0};
     struct pl_color_space src_color = *dst_color;
@@ -126,24 +91,19 @@ int placebo_transition_normalize(pl_gpu gpu,
             *out_tex = tex;
             return 0;
         }
-        src = placebo_transition_texture_frame(tex, &src_color);
-    } else if (!placebo_map_vulkan_image(gpu, image, &mapped)) {
-        return 1;
-    } else {
-        mapped_vulkan = 1;
     }
+    if (!placebo_map_source(gpu, image, is_vulkan, &src_color, &src, &mapped_vulkan))
+        return 1;
 
     temp = placebo_tex_acquire_work(gpu, out_w, out_h, dst_fmt, PLACEBO_TEX_STORABLE);
     if (!temp) {
-        if (mapped_vulkan)
-            placebo_unmap_vulkan_image(gpu, &mapped);
+        placebo_unmap_source(gpu, &src, mapped_vulkan);
         return 1;
     }
 
-    dst = placebo_transition_texture_frame(temp, dst_color);
-    error = placebo_transition_render(PLACEBO_SITE_TRANSITION, mapped_vulkan ? &mapped : &src, &dst);
-    if (mapped_vulkan)
-        placebo_unmap_vulkan_image(gpu, &mapped);
+    dst = placebo_rgba_frame(temp, dst_color);
+    error = placebo_render_fast(PLACEBO_SITE_TRANSITION, &src, &dst);
+    placebo_unmap_source(gpu, &src, mapped_vulkan);
     if (error) {
         placebo_tex_recycle(gpu, &temp);
         return 1;

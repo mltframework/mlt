@@ -59,7 +59,6 @@ typedef struct
     int full_range;
     int reset;
     int vulkan;
-    double pending_scale;
     avformat_vulkan_avfilter *vulkan_graph;
 #if HAVE_FFMPEG_CH_LAYOUT
     AVChannelLayout ch_layout;
@@ -847,14 +846,26 @@ exit:
     return 0;
 }
 
-static int init_vulkan_user_filter(AVFilterContext *ctx, void *opaque)
+typedef struct
 {
-    mlt_filter filter = opaque;
-    private_data *pdata = filter->child;
+    mlt_filter filter;
+    mlt_frame frame;
+} vulkan_filter_ctx;
+
+static int init_vulkan_user_filter(AVFilterContext *ctx, double scale, void *opaque)
+{
+    vulkan_filter_ctx *v = opaque;
+    private_data *pdata = v->filter->child;
 
     pdata->avfilter_ctx = ctx;
-    set_avfilter_options(filter, pdata->pending_scale);
+    set_avfilter_options(v->filter, scale);
     return avfilter_init_str(ctx, NULL);
+}
+
+static void send_vulkan_user_commands(double scale, void *opaque)
+{
+    vulkan_filter_ctx *v = opaque;
+    send_avformat_commands(v->filter, v->frame, v->filter->child, scale);
 }
 
 static int filter_get_vulkan_image(mlt_filter filter,
@@ -865,98 +876,20 @@ static int filter_get_vulkan_image(mlt_filter filter,
                                    int *height)
 {
     private_data *pdata = filter->child;
-    mlt_profile profile = mlt_service_profile(MLT_FILTER_SERVICE(filter));
-    mlt_properties frame_properties = MLT_FRAME_PROPERTIES(frame);
-    AVRational sar = (AVRational){profile->sample_aspect_num, profile->sample_aspect_den};
-    AVRational timebase = (AVRational){profile->frame_rate_den, profile->frame_rate_num};
-    AVRational framerate = (AVRational){profile->frame_rate_num, profile->frame_rate_den};
-    mlt_vulkan_image *vulkan;
-    AVFrame *filtered = NULL;
-    int interlaced = 0;
-    int top_field_first = 0;
-    int threads = -1;
-    int ret;
-
-    *format = mlt_image_vulkan;
-    mlt_frame_get_image(frame, image, format, width, height, 0);
-    if (*format != mlt_image_vulkan || !image || !*image) {
-        mlt_log_error(MLT_FILTER_SERVICE(filter),
-                      "Vulkan filter %s requires an mlt_image_vulkan frame\n",
-                      pdata->avfilter->name);
-        return 0;
-    }
-
-    mlt_service_lock(MLT_FILTER_SERVICE(filter));
-    vulkan = (mlt_vulkan_image *) *image;
-    pdata->pending_scale = mlt_profile_scale_width(profile, *width);
-    if (pdata->avfilter->flags & AVFILTER_FLAG_SLICE_THREADS) {
-        threads = FFMAX(0, mlt_properties_get_int(MLT_FILTER_PROPERTIES(filter), "av.threads"));
-    }
-    if (!pdata->vulkan_graph)
-        pdata->vulkan_graph = avformat_vulkan_avfilter_new();
-    ret = avformat_vulkan_avfilter_configure(pdata->vulkan_graph,
-                                             pdata->avfilter,
-                                             vulkan,
-                                             sar.num,
-                                             sar.den,
-                                             timebase.num,
-                                             timebase.den,
-                                             framerate.num,
-                                             framerate.den,
-                                             threads,
-                                             pdata->reset,
-                                             init_vulkan_user_filter,
-                                             filter);
-    if (ret < 0) {
-        pdata->avfilter_graph = NULL;
-        pdata->avfilter_ctx = NULL;
-        mlt_log_error(MLT_FILTER_SERVICE(filter),
-                      "Cannot configure Vulkan filter graph: %s\n",
-                      av_err2str(ret));
-        mlt_service_unlock(MLT_FILTER_SERVICE(filter));
-        return 0;
-    }
-    pdata->reset = 0;
-    pdata->avfilter_graph = avformat_vulkan_avfilter_graph(pdata->vulkan_graph);
-    pdata->avfilter_ctx = avformat_vulkan_avfilter_ctx(pdata->vulkan_graph);
-    send_avformat_commands(filter, frame, pdata, pdata->pending_scale);
-
-    interlaced = !mlt_properties_get_int(frame_properties, "progressive");
-    top_field_first = mlt_properties_get_int(frame_properties, "top_field_first");
-    ret = avformat_vulkan_avfilter_frame(pdata->vulkan_graph,
-                                         vulkan,
-                                         get_position(filter, frame),
-                                         sar.num,
-                                         sar.den,
-                                         interlaced,
-                                         top_field_first,
-                                         &filtered);
-    if (ret < 0 || !filtered) {
-        mlt_log_error(MLT_FILTER_SERVICE(filter),
-                      "Vulkan filter %s failed: %s\n",
-                      pdata->avfilter->name,
-                      av_err2str(ret));
-        av_frame_free(&filtered);
-        mlt_service_unlock(MLT_FILTER_SERVICE(filter));
-        return 0;
-    }
-
-    int rotation = vulkan->rotation;
-    if (avformat_install_vulkan_frame(MLT_FILTER_SERVICE(filter), filtered, frame, image, format)) {
-        mlt_log_error(MLT_FILTER_SERVICE(filter), "Cannot install Vulkan filter output\n");
-    } else {
-        ((mlt_vulkan_image *) *image)->rotation = rotation;
-        if (rotation == 90 || rotation == 270) {
-            *width = filtered->height;
-            *height = filtered->width;
-        } else {
-            *width = filtered->width;
-            *height = filtered->height;
-        }
-    }
-    av_frame_free(&filtered);
-    mlt_service_unlock(MLT_FILTER_SERVICE(filter));
-    return 0;
+    vulkan_filter_ctx ctx = {.filter = filter, .frame = frame};
+    avformat_vulkan_avfilter_call call = {
+        .service = MLT_FILTER_SERVICE(filter),
+        .avfilter = pdata->avfilter,
+        .graph = &pdata->vulkan_graph,
+        .avfilter_graph = &pdata->avfilter_graph,
+        .avfilter_ctx = &pdata->avfilter_ctx,
+        .reset = &pdata->reset,
+        .pts = get_position(filter, frame),
+        .init_filter = init_vulkan_user_filter,
+        .send_commands = send_vulkan_user_commands,
+        .opaque = &ctx,
+    };
+    return avformat_vulkan_avfilter_run(&call, frame, image, format, width, height);
 }
 
 static int filter_get_image(mlt_frame frame,

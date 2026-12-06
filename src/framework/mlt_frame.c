@@ -1490,8 +1490,7 @@ mlt_frame mlt_frame_clone(mlt_frame self, int is_deep)
         size = 0;
         data = mlt_properties_get_data(properties, "image", &size);
         mlt_image_format format = mlt_properties_get_int(properties, "format");
-        if (data && format != mlt_image_movit && format != mlt_image_private
-            && format != mlt_image_vulkan) {
+        if (data && !mlt_image_format_is_gpu(format)) {
             int width = mlt_properties_get_int(properties, "width");
             int height = mlt_properties_get_int(properties, "height");
 
@@ -1631,8 +1630,7 @@ mlt_frame mlt_frame_clone_image(mlt_frame self, int is_deep)
     if (is_deep) {
         data = mlt_properties_get_data(properties, "image", &size);
         mlt_image_format format = mlt_properties_get_int(properties, "format");
-        if (data && format != mlt_image_movit && format != mlt_image_private
-            && format != mlt_image_vulkan) {
+        if (data && !mlt_image_format_is_gpu(format)) {
             int width = mlt_properties_get_int(properties, "width");
             int height = mlt_properties_get_int(properties, "height");
 

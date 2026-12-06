@@ -381,9 +381,9 @@ static int get_image(mlt_frame a_frame,
             mlt_log_error(service, "Failed to create luma output texture\n");
             goto fail_locked;
         }
-        struct pl_frame src = placebo_transition_texture_frame(mixed, &working_color);
-        struct pl_frame dst = placebo_transition_texture_frame(result, &output_color);
-        if (placebo_transition_render(PLACEBO_SITE_TRANSITION, &src, &dst)) {
+        struct pl_frame src = placebo_rgba_frame(mixed, &working_color);
+        struct pl_frame dst = placebo_rgba_frame(result, &output_color);
+        if (placebo_render_fast(PLACEBO_SITE_TRANSITION, &src, &dst)) {
             mlt_log_error(service, "Failed to encode luma output\n");
             goto fail_locked;
         }

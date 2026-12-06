@@ -23,8 +23,8 @@
 #include "convert.h"
 #include "gpu_context.h"
 #include "gpu_frame.h"
+#include "render_cache.h"
 #include "tex_pool.h"
-#include "transition_common.h"
 #include "vulkan_frame.h"
 
 #include <framework/mlt_image.h>
@@ -582,8 +582,8 @@ static int compose_output(mlt_service service,
         mlt_log_error(service, "Failed to allocate deinterlaced output\n");
         return 1;
     }
-    struct pl_frame dst = placebo_transition_texture_frame(*output, &color);
-    if (placebo_transition_render(PLACEBO_SITE_DEINTERLACE, &src, &dst)) {
+    struct pl_frame dst = placebo_rgba_frame(*output, &color);
+    if (placebo_render_fast(PLACEBO_SITE_DEINTERLACE, &src, &dst)) {
         mlt_log_error(service, "Failed to render deinterlaced output\n");
         return 1;
     }

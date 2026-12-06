@@ -23,11 +23,7 @@
 
 #if HAVE_FFMPEG_VULKAN_QF
 #include "vulkan_video.h"
-#include <libavfilter/avfilter.h>
-#include <libavfilter/buffersink.h>
-#include <libavfilter/buffersrc.h>
 #include <libavutil/hwcontext.h>
-#include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 
 #include <pthread.h>
@@ -246,27 +242,9 @@ typedef struct
     void (*unlock_queue)(void *, uint32_t, uint32_t);
 } vulkan_queue_lock;
 
-typedef struct
+struct vulkan_wrap_owner_s
 {
     mlt_vulkan_image *image;
-} vulkan_wrap_owner;
-
-struct avformat_vulkan_encoder_s
-{
-    AVFilterGraph *graph;
-    AVFilterContext *src;
-    AVFilterContext *sink;
-    AVBufferRef *in_frames;
-    int src_w;
-    int src_h;
-    enum AVPixelFormat src_sw;
-    int src_full;
-    int src_chroma;
-    int dst_w;
-    int dst_h;
-    enum AVPixelFormat dst_sw;
-    int dst_full;
-    int logged;
 };
 
 static void load_fn_ptr(void *ptr, void *dest, size_t size)
@@ -407,7 +385,7 @@ static const vulkan_export_sync *exported_sync(const mlt_vulkan_image *image)
 
 /* The software format of an image. An exported image states it. For any other
    image it is the first candidate whose per-plane VkFormats match. */
-static enum AVPixelFormat vulkan_sw_format(const mlt_vulkan_image *image)
+enum AVPixelFormat avformat_vulkan_sw_format(const mlt_vulkan_image *image)
 {
     static const enum AVPixelFormat candidates[] = {
         AV_PIX_FMT_RGBA,      AV_PIX_FMT_BGRA,      AV_PIX_FMT_RGB0,      AV_PIX_FMT_BGR0,
@@ -433,7 +411,7 @@ static enum AVPixelFormat vulkan_sw_format(const mlt_vulkan_image *image)
     return AV_PIX_FMT_NONE;
 }
 
-static void vulkan_coded_size(const mlt_vulkan_image *image, int *coded_w, int *coded_h)
+void avformat_vulkan_coded_size(const mlt_vulkan_image *image, int *coded_w, int *coded_h)
 {
     int w = image->planes[0].width > 0 ? image->planes[0].width
                                        : image->width + image->crop_left + image->crop_right;
@@ -448,7 +426,7 @@ static void vulkan_coded_size(const mlt_vulkan_image *image, int *coded_w, int *
     *coded_h = h;
 }
 
-static int colorspace_matrix(const mlt_vulkan_image *image, int dst_colorspace)
+int avformat_vulkan_colorspace_matrix(const mlt_vulkan_image *image, int dst_colorspace)
 {
     int matrix = dst_colorspace;
 
@@ -463,7 +441,9 @@ static int colorspace_matrix(const mlt_vulkan_image *image, int dst_colorspace)
     return matrix;
 }
 
-static void release_input_frame(AVFrame *in, vulkan_wrap_owner *owner, mlt_vulkan_image *image)
+void avformat_vulkan_release_input_frame(AVFrame *in,
+                                         vulkan_wrap_owner *owner,
+                                         mlt_vulkan_image *image)
 {
     if (in && in->data[0] && image)
         write_sync_back(image, (AVVkFrame *) in->data[0]);
@@ -472,7 +452,7 @@ static void release_input_frame(AVFrame *in, vulkan_wrap_owner *owner, mlt_vulka
     av_frame_free(&in);
 }
 
-static int alloc_input_frames(
+int avformat_vulkan_alloc_input_frames(
     AVBufferRef *device, const mlt_vulkan_image *image, int coded_w, int coded_h, AVBufferRef **out)
 {
     AVBufferRef *ref = av_hwframe_ctx_alloc(device);
@@ -487,7 +467,7 @@ static int alloc_input_frames(
     hwfc = (AVHWFramesContext *) ref->data;
     vkfc = hwfc->hwctx;
     hwfc->format = AV_PIX_FMT_VULKAN;
-    hwfc->sw_format = vulkan_sw_format(image);
+    hwfc->sw_format = avformat_vulkan_sw_format(image);
     hwfc->width = coded_w;
     hwfc->height = coded_h;
     vkfc->tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -513,193 +493,12 @@ static int alloc_input_frames(
     return 0;
 }
 
-static int configure_encoder_graph(avformat_vulkan_encoder *enc,
-                                   AVBufferRef *device,
-                                   const mlt_vulkan_image *image,
-                                   int src_w,
-                                   int src_h,
-                                   enum AVPixelFormat src_sw,
-                                   int src_full,
-                                   int dst_w,
-                                   int dst_h,
-                                   enum AVPixelFormat dst_sw,
-                                   int dst_full,
-                                   int colorspace)
-{
-    AVFilterGraph *graph;
-    AVFilterContext *src;
-    AVFilterContext *convert;
-    AVFilterContext *sink;
-    AVBufferSrcParameters *par;
-    AVBufferRef *in_frames = NULL;
-    enum AVPixelFormat pix_fmts[] = {AV_PIX_FMT_VULKAN, AV_PIX_FMT_NONE};
-    char args[512];
-    const char *dst_name;
-    const char *matrix_name;
-    const char *trc_name;
-    const char *pri_name;
-    int trc;
-    int pri;
-    int err;
-
-    avfilter_graph_free(&enc->graph);
-    av_buffer_unref(&enc->in_frames);
-    enc->src = NULL;
-    enc->sink = NULL;
-
-    err = alloc_input_frames(device, image, src_w, src_h, &in_frames);
-    if (err < 0) {
-        mlt_log_error(NULL, "Vulkan input frames init failed: %d\n", err);
-        return err;
-    }
-
-    graph = avfilter_graph_alloc();
-    if (!graph) {
-        av_buffer_unref(&in_frames);
-        return AVERROR(ENOMEM);
-    }
-
-    /* parameters_set must run before init. A hardware pix_fmt in the
-       create-filter args is rejected while hw_frames_ctx is still null. */
-    src = avfilter_graph_alloc_filter(graph, avfilter_get_by_name("buffer"), "mlt_vulkan_buffer");
-    if (!src) {
-        err = AVERROR_FILTER_NOT_FOUND;
-        goto fail;
-    }
-    par = av_buffersrc_parameters_alloc();
-    if (!par) {
-        err = AVERROR(ENOMEM);
-        goto fail;
-    }
-    par->format = AV_PIX_FMT_VULKAN;
-    par->width = image->width;
-    par->height = image->height;
-    par->time_base = (AVRational){1, 1};
-    par->sample_aspect_ratio = (AVRational){1, 1};
-    par->hw_frames_ctx = in_frames;
-    par->color_space = (enum AVColorSpace) colorspace;
-    par->color_range = src_full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
-#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
-    par->chroma_location = (enum AVChromaLocation) image->chroma_location;
-#endif
-    err = av_buffersrc_parameters_set(src, par);
-    av_free(par);
-    if (err < 0) {
-        mlt_log_error(NULL, "Vulkan buffer parameters failed: %d\n", err);
-        goto fail;
-    }
-    err = avfilter_init_dict(src, NULL);
-    if (err < 0) {
-        mlt_log_error(NULL, "Vulkan buffer source failed: %d\n", err);
-        goto fail;
-    }
-
-    /* scale_vulkan only converts RGB to YUV in its compute shader when both
-       dimensions change. A same-size change goes through swscale, which cannot
-       run this hardware conversion. libplacebo samples the Vulkan image and
-       writes the encoder format on the same device. */
-    dst_name = av_get_pix_fmt_name(dst_sw);
-    matrix_name = av_color_space_name(colorspace);
-    if (!matrix_name || !strcmp(matrix_name, "unknown") || !strcmp(matrix_name, "unspecified"))
-        matrix_name = "bt709";
-    trc = mlt_to_av_color_trc(image->color_trc);
-    if (trc == AVCOL_TRC_UNSPECIFIED)
-        trc = AVCOL_TRC_BT709;
-    trc_name = av_color_transfer_name(trc);
-    if (!trc_name || !strcmp(trc_name, "unknown") || !strcmp(trc_name, "unspecified"))
-        trc_name = "bt709";
-    pri = mlt_to_av_color_primaries(image->color_primaries);
-    if (pri == AVCOL_PRI_UNSPECIFIED)
-        pri = AVCOL_PRI_BT709;
-    pri_name = av_color_primaries_name(pri);
-    if (!pri_name || !strcmp(pri_name, "unknown") || !strcmp(pri_name, "unspecified"))
-        pri_name = "bt709";
-    snprintf(args,
-             sizeof(args),
-             "w=%d:h=%d:format=%s:colorspace=%s:color_trc=%s:color_primaries=%s:range=%s",
-             dst_w,
-             dst_h,
-             dst_name ? dst_name : "nv12",
-             matrix_name,
-             trc_name,
-             pri_name,
-             dst_full ? "pc" : "tv");
-    convert = avfilter_graph_alloc_filter(graph,
-                                          avfilter_get_by_name("libplacebo"),
-                                          "mlt_libplacebo");
-    if (!convert) {
-        mlt_log_error(NULL, "libplacebo filter is not available\n");
-        err = AVERROR_FILTER_NOT_FOUND;
-        goto fail;
-    }
-    convert->hw_device_ctx = av_buffer_ref(device);
-    err = avfilter_init_str(convert, args);
-    if (err < 0) {
-        mlt_log_error(NULL, "libplacebo init failed: %d\n", err);
-        goto fail;
-    }
-
-    sink = avfilter_graph_alloc_filter(graph, avfilter_get_by_name("buffersink"), "mlt_vulkan_sink");
-    if (!sink) {
-        err = AVERROR_FILTER_NOT_FOUND;
-        goto fail;
-    }
-#if LIBAVFILTER_VERSION_INT >= ((10 << 16) + (6 << 8) + 100)
-    err = av_opt_set_array(sink,
-                           "pixel_formats",
-                           AV_OPT_SEARCH_CHILDREN,
-                           0,
-                           1,
-                           AV_OPT_TYPE_PIXEL_FMT,
-                           pix_fmts);
-#else
-    err = av_opt_set_int_list(sink, "pix_fmts", pix_fmts, AV_PIX_FMT_NONE, AV_OPT_SEARCH_CHILDREN);
-#endif
-    if (err < 0)
-        goto fail;
-    err = avfilter_init_dict(sink, NULL);
-    if (err < 0)
-        goto fail;
-
-    err = avfilter_link(src, 0, convert, 0);
-    if (err < 0)
-        goto fail;
-    err = avfilter_link(convert, 0, sink, 0);
-    if (err < 0)
-        goto fail;
-    err = avfilter_graph_config(graph, NULL);
-    if (err < 0) {
-        mlt_log_error(NULL, "Vulkan conversion graph failed: %d\n", err);
-        goto fail;
-    }
-
-    enc->graph = graph;
-    enc->src = src;
-    enc->sink = sink;
-    enc->in_frames = in_frames;
-    enc->src_w = src_w;
-    enc->src_h = src_h;
-    enc->src_sw = src_sw;
-    enc->src_full = src_full;
-    enc->src_chroma = image->chroma_location;
-    enc->dst_w = dst_w;
-    enc->dst_h = dst_h;
-    enc->dst_sw = dst_sw;
-    enc->dst_full = dst_full;
-    return 0;
-
-fail:
-    avfilter_graph_free(&graph);
-    av_buffer_unref(&in_frames);
-    return err;
-}
-
-static int wrap_vulkan_image(mlt_vulkan_image *image,
-                             AVBufferRef *in_frames,
-                             int colorspace,
-                             int src_full,
-                             AVFrame **frame_out,
-                             vulkan_wrap_owner **owner_out)
+int avformat_vulkan_wrap_image(mlt_vulkan_image *image,
+                               AVBufferRef *in_frames,
+                               int colorspace,
+                               int src_full,
+                               AVFrame **frame_out,
+                               vulkan_wrap_owner **owner_out)
 {
     AVVkFrame *vkf;
     AVFrame *frame;
@@ -782,7 +581,7 @@ static int wrap_vulkan_image(mlt_vulkan_image *image,
     return 0;
 }
 
-AVBufferRef *avformat_vulkan_adopt_placebo(int need_encode)
+AVBufferRef *avformat_vulkan_adopt_placebo(int need_decode, int need_encode)
 {
     mlt_properties published = mlt_properties_get_data(mlt_global_properties(),
                                                        "placebo.vulkan",
@@ -800,10 +599,8 @@ AVBufferRef *avformat_vulkan_adopt_placebo(int need_encode)
     AVVulkanDeviceContext *vk;
     int encode_index = -1;
     int encode_count = 0;
-#ifdef VK_KHR_video_decode_queue
-    int decode_index;
-    int decode_count;
-#endif
+    int decode_index = -1;
+    int decode_count = 0;
     int nb_qf = 0;
     int ret;
 
@@ -822,6 +619,10 @@ AVBufferRef *avformat_vulkan_adopt_placebo(int need_encode)
     decode_count = mlt_properties_get_int(published, "queue_decode_count");
     decode_index = mlt_properties_get_int(published, "queue_decode_index");
 #endif
+    if (need_decode && (decode_count <= 0 || decode_index < 0)) {
+        mlt_log_warning(NULL, "hwaccel vulkan shared placebo device has no decode queue\n");
+        return NULL;
+    }
 
     instance = mlt_properties_get_data(published, "instance", NULL);
     phys_dev = mlt_properties_get_data(published, "phys_dev", NULL);
@@ -917,491 +718,7 @@ AVBufferRef *avformat_vulkan_adopt_placebo(int need_encode)
     mlt_log_info(NULL, "hwaccel vulkan using shared placebo device\n");
     return ref;
 }
-
-avformat_vulkan_encoder *avformat_vulkan_encoder_new(void)
-{
-    return calloc(1, sizeof(avformat_vulkan_encoder));
-}
-
-void avformat_vulkan_encoder_close(avformat_vulkan_encoder *enc)
-{
-    if (!enc)
-        return;
-    avfilter_graph_free(&enc->graph);
-    av_buffer_unref(&enc->in_frames);
-    free(enc);
-}
-
-int avformat_vulkan_encoder_frame(avformat_vulkan_encoder *enc,
-                                  AVBufferRef *device,
-                                  int dst_w,
-                                  int dst_h,
-                                  int dst_sw_fmt,
-                                  int dst_full_range,
-                                  int dst_colorspace,
-                                  mlt_vulkan_image *image,
-                                  AVFrame **out)
-{
-    enum AVPixelFormat src_sw;
-    enum AVPixelFormat dst_sw = (enum AVPixelFormat) dst_sw_fmt;
-    int src_full;
-    int colorspace;
-    int coded_w;
-    int coded_h;
-    int err;
-    AVFrame *in = NULL;
-    AVFrame *filtered = NULL;
-    vulkan_wrap_owner *owner = NULL;
-
-    if (out)
-        *out = NULL;
-    if (!enc || !device || !image || !out || image->nb_planes < 1 || !image->planes[0].image)
-        return AVERROR(EINVAL);
-    if (image->rotation) {
-        mlt_log_error(NULL,
-                      "Vulkan encoder cannot encode unapplied rotation (%d degrees)\n",
-                      image->rotation);
-        return AVERROR(ENOTSUP);
-    }
-
-    src_sw = vulkan_sw_format(image);
-    if (src_sw == AV_PIX_FMT_NONE) {
-        mlt_log_error(NULL,
-                      "Vulkan image VkFormat %d has no software format\n",
-                      image->planes[0].format);
-        return AVERROR(EINVAL);
-    }
-    src_full = image->full_range || image->rgb;
-    colorspace = colorspace_matrix(image, dst_colorspace);
-    vulkan_coded_size(image, &coded_w, &coded_h);
-
-    if (!enc->graph || enc->src_w != coded_w || enc->src_h != coded_h || enc->src_sw != src_sw
-        || enc->src_full != src_full || enc->src_chroma != image->chroma_location
-        || enc->dst_w != dst_w || enc->dst_h != dst_h || enc->dst_sw != dst_sw
-        || enc->dst_full != dst_full_range) {
-        err = configure_encoder_graph(enc,
-                                      device,
-                                      image,
-                                      coded_w,
-                                      coded_h,
-                                      src_sw,
-                                      src_full,
-                                      dst_w,
-                                      dst_h,
-                                      dst_sw,
-                                      dst_full_range,
-                                      colorspace);
-        if (err < 0)
-            return err;
-    }
-
-    err = wrap_vulkan_image(image, enc->in_frames, colorspace, src_full, &in, &owner);
-    if (err < 0)
-        return err;
-    err = av_buffersrc_add_frame_flags(enc->src, in, AV_BUFFERSRC_FLAG_KEEP_REF);
-    if (err >= 0) {
-        filtered = av_frame_alloc();
-        if (!filtered)
-            err = AVERROR(ENOMEM);
-        else
-            err = av_buffersink_get_frame(enc->sink, filtered);
-    }
-    release_input_frame(in, owner, image);
-    if (err < 0) {
-        mlt_log_error(NULL, "Vulkan image conversion failed: %d\n", err);
-        av_frame_free(&filtered);
-        return err;
-    }
-    if (!enc->logged) {
-        enc->logged = 1;
-        mlt_log_info(NULL,
-                     "encoding Vulkan image %dx%d as %s\n",
-                     image->width,
-                     image->height,
-                     av_get_pix_fmt_name(dst_sw));
-    }
-    *out = filtered;
-    return 0;
-}
-
-struct avformat_vulkan_avfilter_s
-{
-    AVFilterGraph *graph;
-    AVFilterContext *src;
-    AVFilterContext *filter;
-    AVFilterContext *sink;
-    AVBufferRef *device;
-    AVBufferRef *in_frames;
-    int width;
-    int height;
-    int coded_w;
-    int coded_h;
-    enum AVPixelFormat sw;
-    int full;
-    int colorspace;
-    int sar_num;
-    int sar_den;
-    int tb_num;
-    int tb_den;
-    int fps_num;
-    int fps_den;
-    int chroma;
-    int logged;
-};
-
-avformat_vulkan_avfilter *avformat_vulkan_avfilter_new(void)
-{
-    return calloc(1, sizeof(avformat_vulkan_avfilter));
-}
-
-void avformat_vulkan_avfilter_close(avformat_vulkan_avfilter *self)
-{
-    if (!self)
-        return;
-    avfilter_graph_free(&self->graph);
-    av_buffer_unref(&self->in_frames);
-    av_buffer_unref(&self->device);
-    free(self);
-}
-
-AVFilterGraph *avformat_vulkan_avfilter_graph(avformat_vulkan_avfilter *self)
-{
-    return self ? self->graph : NULL;
-}
-
-AVFilterContext *avformat_vulkan_avfilter_ctx(avformat_vulkan_avfilter *self)
-{
-    return self ? self->filter : NULL;
-}
-
-static int configure_user_filter(avformat_vulkan_avfilter *self,
-                                 const AVFilter *filter,
-                                 const mlt_vulkan_image *image,
-                                 int sar_num,
-                                 int sar_den,
-                                 int tb_num,
-                                 int tb_den,
-                                 int fps_num,
-                                 int fps_den,
-                                 int threads,
-                                 avformat_vulkan_avfilter_init_fn init_filter,
-                                 void *opaque)
-{
-    AVFilterGraph *graph = NULL;
-    AVFilterContext *src = NULL;
-    AVFilterContext *user = NULL;
-    AVFilterContext *sink = NULL;
-    AVBufferSrcParameters *par = NULL;
-    AVBufferRef *in_frames = NULL;
-    enum AVPixelFormat pix_fmts[] = {AV_PIX_FMT_VULKAN, AV_PIX_FMT_NONE};
-    int coded_w = 0;
-    int coded_h = 0;
-    int full;
-    int colorspace;
-    int err;
-
-    if (sar_den == 0) {
-        sar_num = 1;
-        sar_den = 1;
-    }
-    if (tb_den == 0) {
-        tb_num = 1;
-        tb_den = 1;
-    }
-    if (fps_den == 0) {
-        fps_num = 0;
-        fps_den = 1;
-    }
-
-    full = image->full_range || image->rgb;
-    colorspace = colorspace_matrix(image, mlt_to_av_colorspace(image->colorspace, image->height));
-    vulkan_coded_size(image, &coded_w, &coded_h);
-
-    if (!self->device) {
-        self->device = avformat_vulkan_adopt_placebo(0);
-        if (!self->device)
-            return AVERROR(ENODEV);
-    }
-
-    err = alloc_input_frames(self->device, image, coded_w, coded_h, &in_frames);
-    if (err < 0) {
-        mlt_log_error(NULL, "Vulkan avfilter input frames init failed: %d\n", err);
-        return err;
-    }
-
-    graph = avfilter_graph_alloc();
-    if (!graph) {
-        av_buffer_unref(&in_frames);
-        return AVERROR(ENOMEM);
-    }
-    if (threads >= 0)
-        av_opt_set_int(graph, "threads", threads, 0);
-
-    src = avfilter_graph_alloc_filter(graph, avfilter_get_by_name("buffer"), "in");
-    if (!src) {
-        err = AVERROR_FILTER_NOT_FOUND;
-        goto fail;
-    }
-    par = av_buffersrc_parameters_alloc();
-    if (!par) {
-        err = AVERROR(ENOMEM);
-        goto fail;
-    }
-    par->format = AV_PIX_FMT_VULKAN;
-    par->width = image->width;
-    par->height = image->height;
-    par->time_base = (AVRational){tb_num, tb_den};
-    par->frame_rate = (AVRational){fps_num, fps_den};
-    par->sample_aspect_ratio = (AVRational){sar_num, sar_den};
-    par->hw_frames_ctx = in_frames;
-    par->color_space = (enum AVColorSpace) colorspace;
-    par->color_range = full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
-#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
-    par->chroma_location = (enum AVChromaLocation) image->chroma_location;
 #endif
-    err = av_buffersrc_parameters_set(src, par);
-    av_free(par);
-    par = NULL;
-    if (err < 0) {
-        mlt_log_error(NULL, "Vulkan avfilter buffer parameters failed: %d\n", err);
-        goto fail;
-    }
-    err = avfilter_init_dict(src, NULL);
-    if (err < 0) {
-        mlt_log_error(NULL, "Vulkan avfilter buffer source failed: %d\n", err);
-        goto fail;
-    }
-
-    user = avfilter_graph_alloc_filter(graph, filter, filter->name);
-    if (!user) {
-        err = AVERROR_FILTER_NOT_FOUND;
-        goto fail;
-    }
-    user->hw_device_ctx = av_buffer_ref(self->device);
-    if (!user->hw_device_ctx) {
-        err = AVERROR(ENOMEM);
-        goto fail;
-    }
-    user->extra_hw_frames = 4;
-    if (!init_filter) {
-        err = AVERROR(EINVAL);
-        goto fail;
-    }
-    err = init_filter(user, opaque);
-    if (err < 0) {
-        mlt_log_error(NULL, "Vulkan avfilter %s init failed: %d\n", filter->name, err);
-        goto fail;
-    }
-
-    sink = avfilter_graph_alloc_filter(graph, avfilter_get_by_name("buffersink"), "out");
-    if (!sink) {
-        err = AVERROR_FILTER_NOT_FOUND;
-        goto fail;
-    }
-#if LIBAVFILTER_VERSION_INT >= ((10 << 16) + (6 << 8) + 100)
-    err = av_opt_set_array(sink,
-                           "pixel_formats",
-                           AV_OPT_SEARCH_CHILDREN,
-                           0,
-                           1,
-                           AV_OPT_TYPE_PIXEL_FMT,
-                           pix_fmts);
-#else
-    err = av_opt_set_int_list(sink, "pix_fmts", pix_fmts, AV_PIX_FMT_NONE, AV_OPT_SEARCH_CHILDREN);
-#endif
-    if (err < 0)
-        goto fail;
-    err = avfilter_init_dict(sink, NULL);
-    if (err < 0)
-        goto fail;
-
-    err = avfilter_link(src, 0, user, 0);
-    if (err < 0)
-        goto fail;
-    err = avfilter_link(user, 0, sink, 0);
-    if (err < 0)
-        goto fail;
-    err = avfilter_graph_config(graph, NULL);
-    if (err < 0) {
-        mlt_log_error(NULL, "Vulkan avfilter graph failed: %d\n", err);
-        goto fail;
-    }
-
-    avfilter_graph_free(&self->graph);
-    av_buffer_unref(&self->in_frames);
-    self->graph = graph;
-    self->src = src;
-    self->filter = user;
-    self->sink = sink;
-    self->in_frames = in_frames;
-    self->width = image->width;
-    self->height = image->height;
-    self->coded_w = coded_w;
-    self->coded_h = coded_h;
-    self->sw = vulkan_sw_format(image);
-    self->full = full;
-    self->colorspace = colorspace;
-    self->sar_num = sar_num;
-    self->sar_den = sar_den;
-    self->tb_num = tb_num;
-    self->tb_den = tb_den;
-    self->fps_num = fps_num;
-    self->fps_den = fps_den;
-    self->chroma = image->chroma_location;
-    if (!self->logged) {
-        self->logged = 1;
-        mlt_log_info(NULL, "Vulkan avfilter %s %dx%d\n", filter->name, image->width, image->height);
-    }
-    return 0;
-
-fail:
-    avfilter_graph_free(&graph);
-    av_buffer_unref(&in_frames);
-    return err;
-}
-
-int avformat_vulkan_avfilter_configure(avformat_vulkan_avfilter *self,
-                                       const AVFilter *filter,
-                                       mlt_vulkan_image *image,
-                                       int sar_num,
-                                       int sar_den,
-                                       int tb_num,
-                                       int tb_den,
-                                       int fps_num,
-                                       int fps_den,
-                                       int threads,
-                                       int force,
-                                       avformat_vulkan_avfilter_init_fn init_filter,
-                                       void *opaque)
-{
-    enum AVPixelFormat sw;
-    int coded_w = 0;
-    int coded_h = 0;
-    int full;
-    int colorspace;
-
-    if (!self || !filter || !image || image->nb_planes < 1 || !image->planes[0].image)
-        return AVERROR(EINVAL);
-    sw = vulkan_sw_format(image);
-    if (sw == AV_PIX_FMT_NONE) {
-        mlt_log_error(NULL,
-                      "Vulkan image VkFormat %d has no software format\n",
-                      image->planes[0].format);
-        return AVERROR(EINVAL);
-    }
-    full = image->full_range || image->rgb;
-    colorspace = colorspace_matrix(image, mlt_to_av_colorspace(image->colorspace, image->height));
-    vulkan_coded_size(image, &coded_w, &coded_h);
-    if (sar_den == 0) {
-        sar_num = 1;
-        sar_den = 1;
-    }
-    if (tb_den == 0) {
-        tb_num = 1;
-        tb_den = 1;
-    }
-    if (fps_den == 0) {
-        fps_num = 0;
-        fps_den = 1;
-    }
-    if (!force && self->graph && self->width == image->width && self->height == image->height
-        && self->coded_w == coded_w && self->coded_h == coded_h && self->sw == sw
-        && self->full == full && self->colorspace == colorspace && self->sar_num == sar_num
-        && self->sar_den == sar_den && self->tb_num == tb_num && self->tb_den == tb_den
-        && self->fps_num == fps_num && self->fps_den == fps_den
-        && self->chroma == image->chroma_location)
-        return 0;
-    return configure_user_filter(self,
-                                 filter,
-                                 image,
-                                 sar_num,
-                                 sar_den,
-                                 tb_num,
-                                 tb_den,
-                                 fps_num,
-                                 fps_den,
-                                 threads,
-                                 init_filter,
-                                 opaque);
-}
-
-int avformat_vulkan_avfilter_frame(avformat_vulkan_avfilter *self,
-                                   mlt_vulkan_image *image,
-                                   int64_t pts,
-                                   int sar_num,
-                                   int sar_den,
-                                   int interlaced,
-                                   int top_field_first,
-                                   AVFrame **out)
-{
-    AVFrame *in = NULL;
-    AVFrame *filtered = NULL;
-    vulkan_wrap_owner *owner = NULL;
-    int err;
-
-    if (out)
-        *out = NULL;
-    if (!self || !self->graph || !self->src || !self->sink || !image || !out)
-        return AVERROR(EINVAL);
-    if (sar_den == 0) {
-        sar_num = 1;
-        sar_den = 1;
-    }
-
-    err = wrap_vulkan_image(image, self->in_frames, self->colorspace, self->full, &in, &owner);
-    if (err < 0)
-        return err;
-    in->pts = pts;
-    in->sample_aspect_ratio = (AVRational){sar_num, sar_den};
-#if LIBAVUTIL_VERSION_INT >= ((58 << 16) + (7 << 8) + 100)
-    if (interlaced)
-        in->flags |= AV_FRAME_FLAG_INTERLACED;
-    else
-        in->flags &= ~AV_FRAME_FLAG_INTERLACED;
-    if (top_field_first)
-        in->flags |= AV_FRAME_FLAG_TOP_FIELD_FIRST;
-    else
-        in->flags &= ~AV_FRAME_FLAG_TOP_FIELD_FIRST;
-#else
-    in->interlaced_frame = interlaced;
-    in->top_field_first = top_field_first;
-#endif
-    err = av_buffersrc_add_frame_flags(self->src, in, AV_BUFFERSRC_FLAG_KEEP_REF);
-    if (err >= 0) {
-        filtered = av_frame_alloc();
-        if (!filtered)
-            err = AVERROR(ENOMEM);
-        else
-            err = av_buffersink_get_frame(self->sink, filtered);
-    }
-    release_input_frame(in, owner, image);
-    if (err < 0) {
-        mlt_log_error(NULL,
-                      "Vulkan avfilter %s failed: %d\n",
-                      self->filter ? self->filter->name : "filter",
-                      err);
-        av_frame_free(&filtered);
-        return err;
-    }
-    *out = filtered;
-    return 0;
-}
-#endif
-
-int avformat_avfilter_is_vulkan(const char *name)
-{
-#if !HAVE_FFMPEG_VULKAN_QF
-    (void) name;
-    return 0;
-#else
-    size_t len;
-
-    if (!name)
-        return 0;
-    len = strlen(name);
-    return len > 7 && strcmp(name + len - 7, "_vulkan") == 0;
-#endif
-}
 
 /* Copy the decoded VkImages into an mlt_image_vulkan. The AVFrame stays alive
    so the pool images and timeline semaphores do. This does not use
@@ -1547,115 +864,10 @@ int avformat_export_vulkan_frame(mlt_producer producer,
 }
 
 #if !HAVE_FFMPEG_VULKAN_QF
-struct AVBufferRef *avformat_vulkan_adopt_placebo(int need_encode)
+struct AVBufferRef *avformat_vulkan_adopt_placebo(int need_decode, int need_encode)
 {
+    (void) need_decode;
     (void) need_encode;
     return NULL;
-}
-
-avformat_vulkan_encoder *avformat_vulkan_encoder_new(void)
-{
-    return NULL;
-}
-
-void avformat_vulkan_encoder_close(avformat_vulkan_encoder *enc)
-{
-    (void) enc;
-}
-
-int avformat_vulkan_encoder_frame(avformat_vulkan_encoder *enc,
-                                  struct AVBufferRef *device,
-                                  int dst_w,
-                                  int dst_h,
-                                  int dst_sw_fmt,
-                                  int dst_full_range,
-                                  int dst_colorspace,
-                                  mlt_vulkan_image *image,
-                                  struct AVFrame **out)
-{
-    (void) enc;
-    (void) device;
-    (void) dst_w;
-    (void) dst_h;
-    (void) dst_sw_fmt;
-    (void) dst_full_range;
-    (void) dst_colorspace;
-    (void) image;
-    if (out)
-        *out = NULL;
-    return -1;
-}
-
-avformat_vulkan_avfilter *avformat_vulkan_avfilter_new(void)
-{
-    return NULL;
-}
-
-void avformat_vulkan_avfilter_close(avformat_vulkan_avfilter *self)
-{
-    (void) self;
-}
-
-int avformat_vulkan_avfilter_configure(avformat_vulkan_avfilter *self,
-                                       const struct AVFilter *filter,
-                                       mlt_vulkan_image *image,
-                                       int sar_num,
-                                       int sar_den,
-                                       int tb_num,
-                                       int tb_den,
-                                       int fps_num,
-                                       int fps_den,
-                                       int threads,
-                                       int force,
-                                       avformat_vulkan_avfilter_init_fn init_filter,
-                                       void *opaque)
-{
-    (void) self;
-    (void) filter;
-    (void) image;
-    (void) sar_num;
-    (void) sar_den;
-    (void) tb_num;
-    (void) tb_den;
-    (void) fps_num;
-    (void) fps_den;
-    (void) threads;
-    (void) force;
-    (void) init_filter;
-    (void) opaque;
-    return -1;
-}
-
-struct AVFilterGraph *avformat_vulkan_avfilter_graph(avformat_vulkan_avfilter *self)
-{
-    (void) self;
-    return NULL;
-}
-
-struct AVFilterContext *avformat_vulkan_avfilter_ctx(avformat_vulkan_avfilter *self)
-{
-    (void) self;
-    return NULL;
-}
-
-int avformat_vulkan_avfilter_frame(avformat_vulkan_avfilter *self,
-                                   mlt_vulkan_image *image,
-                                   int64_t pts,
-                                   int sar_num,
-                                   int sar_den,
-                                   int interlaced,
-                                   int top_field_first,
-                                   struct AVFrame **out)
-{
-    (void) self;
-    (void) image;
-    (void) pts;
-    (void) sar_num;
-    (void) sar_den;
-    (void) interlaced;
-    (void) top_field_first;
-    if (out)
-        *out = NULL;
-    return -1;
 }
 #endif
