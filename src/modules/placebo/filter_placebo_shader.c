@@ -1,6 +1,7 @@
 /*
  * filter_placebo_shader.c -- custom .hook shader loader via libplacebo
  * Copyright (C) 2025-2026 D-Ogi
+ * Copyright (C) 2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -17,16 +18,26 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include "color_space.h"
 #include "convert.h"
 #include "gpu_context.h"
+#include "gpu_frame.h"
+#include "render_cache.h"
+#include "render_params.h"
+#include "tex_pool.h"
+#include "vulkan_frame.h"
 
+#include <framework/mlt_factory.h>
 #include <framework/mlt_filter.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_log.h>
+#include <framework/mlt_profile.h>
 
 #include <libplacebo/gpu.h>
 #include <libplacebo/renderer.h>
 #include <libplacebo/shaders/custom.h>
+
+#include "mltplacebo_export.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -166,18 +177,70 @@ static time_t file_mtime(const char *path)
  * (par->data->f / .i / .u) that can be written before every render call.
  *
  * The NLE (Kdenlive) stores user values as MLT animated properties with
- * the prefix "shader_param." — e.g. "shader_param.color_r".  Animated
+ * the prefix "param." — e.g. "param.color_r".  Animated
  * properties use MLT's keyframe string format ("0=200;50=100"), so we
  * must resolve them at the current frame position via the anim_get API.
  * Using plain atof() would parse only the frame number before '=' and
  * return the wrong value.
  *
- * Parameters that the user has not touched are absent from MLT properties;
- * those keep the defaults baked into the //!PARAM block by libplacebo. */
-static void apply_shader_params(mlt_filter filter,
-                                mlt_frame frame,
-                                mlt_properties props,
-                                const struct pl_hook *hook)
+ * Parameters that the user has not touched are absent from MLT properties.
+ * A float listed in resolution_scale.yml is then the hook's initial value.
+ * Listed floats are assigned (never multiplied in place) as that value times
+ * the frame width over the profile width times the file's extra factor.
+ * A missing map entry reads back as 0 and is left unscaled, matching avfilter.
+ * Integer parameters are written only when the MLT property is set.
+ */
+
+/* value is the MLT property, or the hook initial when the property is absent.
+ * *scaled is set when resolution_scale.yml lists name with a non-zero factor.
+ * The product includes a profile scale of 1 so a later full-width frame
+ * replaces the value a smaller frame stored in par->data. The render path
+ * calls this; tests call it only when no GPU parsed the hook. */
+MLTPLACEBO_EXPORT float mltplacebo_shader_scaled_float(
+    mlt_filter filter, const char *name, double value, int width, int *scaled)
+{
+    int did_scale = 0;
+    if (filter && name) {
+        mlt_properties scale_map = mlt_properties_get_data(MLT_FILTER_PROPERTIES(filter),
+                                                           "_resolution_scale",
+                                                           NULL);
+        double scale2 = mlt_properties_get_double(scale_map, name);
+        if (scale2 != 0.0) {
+            double resolution_scale
+                = mlt_profile_scale_width(mlt_service_profile(MLT_FILTER_SERVICE(filter)), width);
+            value *= resolution_scale * scale2;
+            did_scale = 1;
+        }
+    }
+    if (scaled)
+        *scaled = did_scale;
+    return (float) value;
+}
+
+/* Radius (or any float) stored on the parsed hook after apply_shader_params. */
+MLTPLACEBO_EXPORT int mltplacebo_shader_param_float(mlt_filter filter, const char *name, float *out)
+{
+    if (!filter || !name || !out)
+        return 1;
+    shader_private *priv = mlt_properties_get_data(MLT_FILTER_PROPERTIES(filter),
+                                                   "_shader_priv",
+                                                   NULL);
+    if (!priv || priv->num_hooks < 1 || !priv->hooks[0])
+        return 1;
+
+    const struct pl_hook *hook = priv->hooks[0];
+    for (int j = 0; j < hook->num_parameters; j++) {
+        const struct pl_hook_par *par = &hook->parameters[j];
+        if (par->name && par->data && par->type == PL_VAR_FLOAT && !strcmp(par->name, name)) {
+            *out = par->data->f;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void apply_shader_params(
+    mlt_filter filter, mlt_frame frame, mlt_properties props, const struct pl_hook *hook, int width)
 {
     if (!hook || hook->num_parameters <= 0)
         return;
@@ -185,32 +248,33 @@ static void apply_shader_params(mlt_filter filter,
     mlt_position position = mlt_filter_get_position(filter, frame);
     mlt_position length = mlt_filter_get_length2(filter, frame);
 
-    int n = mlt_properties_count(props);
-    for (int i = 0; i < n; i++) {
-        const char *key = mlt_properties_get_name(props, i);
-        if (!key || strncmp(key, "shader_param.", 13) != 0)
+    for (int j = 0; j < hook->num_parameters; j++) {
+        const struct pl_hook_par *par = &hook->parameters[j];
+        if (!par->name || !par->data)
             continue;
 
-        const char *param_name = key + 13; /* bare name after prefix */
+        /* par->data is mutable even though the hook is const. libplacebo
+         * documents it as "may be updated at any time by the user". */
+        char key[128];
+        int kn = snprintf(key, sizeof(key), "param.%s", par->name);
+        if (kn < 0 || kn >= (int) sizeof(key))
+            continue;
+        int isset = mlt_properties_get(props, key) != NULL;
 
-        /* Match against the hook's exported parameters by name */
-        for (int j = 0; j < hook->num_parameters; j++) {
-            const struct pl_hook_par *par = &hook->parameters[j];
-            if (strcmp(par->name, param_name) == 0 && par->data) {
-                /* par->data is explicitly mutable (pl_var_data *) even
-                 * though the hook itself is const — libplacebo documents
-                 * it as "may be updated at any time by the user". */
-                if (par->type == PL_VAR_FLOAT) {
-                    par->data->f
-                        = (float) mlt_properties_anim_get_double(props, key, position, length);
-                } else if (par->type == PL_VAR_SINT) {
-                    par->data->i = mlt_properties_anim_get_int(props, key, position, length);
-                } else if (par->type == PL_VAR_UINT) {
-                    par->data->u
-                        = (unsigned) mlt_properties_anim_get_int(props, key, position, length);
-                }
-                break;
-            }
+        if (par->type == PL_VAR_FLOAT) {
+            double x = isset ? mlt_properties_anim_get_double(props, key, position, length)
+                             : (double) par->initial.f;
+            int did_scale = 0;
+            float stored = mltplacebo_shader_scaled_float(filter, par->name, x, width, &did_scale);
+            /* Listed names are stored every frame. par->data otherwise keeps
+             * the previous frame, so a full-width frame would stay at the
+             * half-width radius. Unlisted and absent keeps the parsed initial. */
+            if (isset || did_scale)
+                par->data->f = stored;
+        } else if (isset && par->type == PL_VAR_SINT) {
+            par->data->i = mlt_properties_anim_get_int(props, key, position, length);
+        } else if (isset && par->type == PL_VAR_UINT) {
+            par->data->u = (unsigned) mlt_properties_anim_get_int(props, key, position, length);
         }
     }
 }
@@ -219,7 +283,7 @@ static void apply_shader_params(mlt_filter filter,
 static int ensure_shader(mlt_filter filter, shader_private *priv, pl_gpu gpu)
 {
     mlt_properties props = MLT_FILTER_PROPERTIES(filter);
-    const char *shader_path = mlt_properties_get(props, "shader_path");
+    const char *shader_path = mlt_properties_get(props, "resource");
     const char *shader_text = mlt_properties_get(props, "shader_text");
 
     /* Check if we need to reload from file */
@@ -327,8 +391,7 @@ static int filter_get_image(mlt_frame frame,
     mlt_properties filter_props = MLT_FILTER_PROPERTIES(filter);
 
     pl_gpu gpu = placebo_gpu_get();
-    pl_renderer renderer = placebo_renderer_get();
-    if (!gpu || !renderer) {
+    if (!gpu) {
         mlt_log_warning(MLT_FILTER_SERVICE(filter), "GPU not available, passing frame through\n");
         return mlt_frame_get_image(frame, image, format, width, height, writable);
     }
@@ -347,18 +410,17 @@ static int filter_get_image(mlt_frame frame,
 
     /* Fast path: skip the GPU pipeline entirely when no shader is configured.
      * Property reads are safe here; we only mutate priv under placebo_render_lock. */
-    const char *shader_path = mlt_properties_get(filter_props, "shader_path");
+    const char *shader_path = mlt_properties_get(filter_props, "resource");
     const char *shader_text = mlt_properties_get(filter_props, "shader_text");
     if ((!shader_path || !*shader_path) && (!shader_text || !*shader_text))
         return mlt_frame_get_image(frame, image, format, width, height, writable);
 
     /* Fetch the upstream image before acquiring the render lock so the
      * potentially-expensive upstream pipeline runs concurrently with other
-     * frames that are already inside the lock. */
-    placebo_frame_set_requested_tex(frame, 1);
-    *format = mlt_image_private;
-    int error = mlt_frame_get_image(frame, image, format, width, height, 1);
-    placebo_frame_set_requested_tex(frame, 0);
+     * frames that are already inside the lock. requested is the caller's
+     * format; rgba64 is rendered to rgba16 instead of rgba8. */
+    mlt_image_format requested = *format;
+    int error = placebo_frame_get_gpu_image(frame, image, format, width, height, 1);
     if (error || !*image)
         return error;
 
@@ -366,17 +428,27 @@ static int filter_get_image(mlt_frame frame,
 
     int w = *width;
     int h = *height;
-
-    if (!placebo_frame_is_tex(frame, *format)) {
+    int is_tex = placebo_frame_is_tex(frame, *format);
+    int is_vulkan = placebo_frame_is_vulkan(frame, *format);
+    if (!is_tex && !is_vulkan) {
         mlt_log_error(MLT_FILTER_SERVICE(filter),
-                      "Expected placebo private input, got %s (%s)\n",
+                      "Expected a placebo texture or Vulkan texture, got %s (%s)\n",
                       mlt_image_format_name(*format),
                       mlt_properties_get(MLT_FRAME_PROPERTIES(frame), MLT_PLACEBO_IMAGE_PRIVATE));
         return 1;
     }
-    pl_tex src_tex = placebo_image_get_tex(*image);
-    if (!src_tex)
+    if (is_tex && !placebo_image_get_tex(*image))
         return 1;
+
+    /* A linear texture stays linear so the shader runs in linear light.
+       Any other known transfer is kept, so linearize() matches the samples.
+       rgba64 is rgba16; a private linear frame stays half-float. */
+    struct pl_color_space dst_color = pl_color_space_srgb;
+    pl_fmt dst_fmt = rgba_fmt;
+    pl_fmt encoded = NULL;
+    placebo_output_format(gpu, frame, requested, &dst_color, &encoded);
+    if (encoded)
+        dst_fmt = encoded;
 
     /* Hold the render lock for the entire shader-reload + render sequence.
      * Without this, concurrent worker threads can race on priv->hooks:
@@ -384,78 +456,67 @@ static int filter_get_image(mlt_frame frame,
      * still using it in pl_render_image (use-after-free / double-destroy). */
     placebo_render_lock();
 
-    /* Reload shader if path/text/mtime changed; returns 0 if unavailable. */
+    /* Reload shader if path/text/mtime changed; returns 0 if unavailable.
+       The upstream image, including a Vulkan texture, stays on the frame. */
     if (!ensure_shader(filter, priv, gpu)) {
         placebo_render_unlock();
-        /* src_tex is already attached to the frame; pass it through. */
         return 0;
     }
 
     /* sampleable is needed so a subsequent placebo filter can bind this
      * texture as its source without re-uploading from RAM. */
-    pl_tex dst_tex = pl_tex_create(gpu,
-                                   pl_tex_params(.w = w,
-                                                 .h = h,
-                                                 .format = rgba_fmt,
-                                                 .sampleable = true,
-                                                 .renderable = true,
-                                                 .host_readable = true, ));
+    pl_tex dst_tex = placebo_acquire_output(gpu, w, h, dst_fmt, requested, PLACEBO_TEX_BLIT_DST);
     if (!dst_tex) {
         mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to create dest texture\n");
         placebo_render_unlock();
         return 1;
     }
 
-    /* Build pl_frames */
-    struct pl_frame pl_src = {
-        .num_planes = 1,
-        .planes = {{
-            .texture = src_tex,
-            .components = 4,
-            .component_mapping = {0, 1, 2, 3},
-        }},
-        .repr = pl_color_repr_rgb,
-        .color = pl_color_space_srgb,
-    };
+    /* A Vulkan texture stays mapped only for this render. Unmap before
+       publish replaces the image. The mapped frame keeps its YUV color;
+       a placebo texture is rgba. */
+    struct pl_frame src = {0};
+    int mapped_vulkan = 0;
+    if (!placebo_map_source(gpu, *image, is_vulkan, &dst_color, &src, &mapped_vulkan)) {
+        mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map GPU source frame\n");
+        placebo_tex_recycle(gpu, &dst_tex);
+        placebo_render_unlock();
+        return 1;
+    }
 
-    struct pl_frame pl_dst = {
-        .num_planes = 1,
-        .planes = {{
-            .texture = dst_tex,
-            .components = 4,
-            .component_mapping = {0, 1, 2, 3},
-        }},
-        .repr = pl_color_repr_rgb,
-        .color = pl_color_space_srgb,
-    };
+    struct pl_frame pl_dst = placebo_rgba_frame(dst_tex, &dst_color);
 
     /* Override DYNAMIC shader parameters with values from MLT properties.
      * Must happen after textures are set up but before pl_render_image,
      * because the render call reads par->data to build the shader. */
     if (priv->num_hooks > 0 && priv->hooks[0]) {
-        apply_shader_params(filter, frame, filter_props, priv->hooks[0]);
+        apply_shader_params(filter, frame, filter_props, priv->hooks[0], w);
     }
 
-    /* Render with shader hooks */
-    struct pl_render_params params = pl_render_default_params;
+    /* Render with shader hooks. HOOK MAIN runs after YUV to RGB. */
+    struct pl_render_params params = placebo_render_params(frame);
+    placebo_render_params_preserve_alpha(&params);
     params.hooks = priv->hooks;
     params.num_hooks = priv->num_hooks;
 
-    if (!pl_render_image(renderer, &pl_src, &pl_dst, &params)) {
+    if (!placebo_render(PLACEBO_SITE_SHADER, &src, &pl_dst, &params)) {
         mlt_log_warning(MLT_FILTER_SERVICE(filter), "pl_render_image with shader hook failed\n");
+        placebo_unmap_source(gpu, &src, mapped_vulkan);
+        placebo_tex_recycle(gpu, &dst_tex);
+        placebo_render_unlock();
+        return 1;
     }
+    placebo_unmap_source(gpu, &src, mapped_vulkan);
 
     placebo_render_unlock();
 
-    *format = mlt_image_private;
-    *image = (uint8_t *) dst_tex;
-    if (placebo_frame_set_tex(frame, dst_tex)) {
-        placebo_render_lock();
-        pl_tex_destroy(gpu, &dst_tex);
-        placebo_render_unlock();
-        *image = NULL;
+    if (placebo_frame_publish_tex(frame,
+                                  dst_tex,
+                                  requested,
+                                  image,
+                                  format,
+                                  placebo_frame_color_trc(frame, *image, *format)))
         return 1;
-    }
 
     return 0;
 }
@@ -477,14 +538,29 @@ mlt_filter filter_placebo_shader_init(mlt_profile profile,
     if (filter) {
         filter->process = filter_process;
         mlt_properties props = MLT_FILTER_PROPERTIES(filter);
-        mlt_properties_set(props, "shader_path", arg ? arg : "");
-        mlt_properties_set(props, "shader_text", "");
+        mlt_properties_set(props, "resource", arg ? arg : NULL);
+        if (id) {
+            const char *key = id;
+            mlt_properties scale_map = mlt_properties_get_data(mlt_global_properties(),
+                                                               "placebo.resolution_scale",
+                                                               NULL);
+            if (!strncmp(key, "placebo.", 8))
+                key += 8;
+            if (scale_map)
+                scale_map = mlt_properties_get_data(scale_map, key, NULL);
+            if (scale_map)
+                mlt_properties_set_data(props, "_resolution_scale", scale_map, 0, NULL, NULL);
+        }
         shader_private *priv = calloc(1, sizeof(shader_private));
         if (!priv) {
             mlt_filter_close(filter);
             return NULL;
         }
         mlt_properties_set_data(props, "_shader_priv", priv, 0, shader_private_destroy, NULL);
+        /* Create the GPU before the loader opens a producer. video_codec_init()
+           adopts a device published here; publishing from get_image is too late. */
+        if (placebo_gpu_get())
+            placebo_vulkan_publish();
     }
     return filter;
 }

@@ -9,6 +9,10 @@ add_library(mltavformat MODULE
   producer_avformat.c
   conceal.c
   conceal.h
+  vulkan_avfilter.c
+  vulkan_image.c
+  vulkan_image.h
+  vulkan_video.h
   consumer_avformat.c
   # avfilter
   filter_avfilter.c

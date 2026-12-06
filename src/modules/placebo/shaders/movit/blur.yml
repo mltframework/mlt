@@ -1,0 +1,32 @@
+schema_version: 7.3
+type: filter
+identifier: placebo.movit.blur
+title: Blur (libplacebo)
+version: 1
+copyright: Meltytech, LLC
+creator: Meltytech, LLC
+license: LGPLv2.1
+language: en
+tags:
+  - Video
+description: >
+  Separable blur in linear light, following Movit's blur. The kernel is a
+  logistic distribution with the same variance as a Gaussian of this radius,
+  packed into 16 bilinear taps per pass. A wider radius is prefiltered by
+  repeated 2x box downscales, then the vertical pass draws back at the
+  original size. radius is in profile pixels, matching movit.blur.
+
+image_formats:
+  - private
+
+parameters:
+  - identifier: param.radius
+    title: Radius
+    type: float
+    description: >
+      Blur radius in profile pixels. This is the sigma of the logistic kernel.
+    minimum: 0
+    default: 3
+    animation: yes
+    mutable: yes
+    readonly: no

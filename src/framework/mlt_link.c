@@ -210,6 +210,8 @@ mlt_link mlt_link_filter_init(mlt_profile profile, mlt_service_type type, const 
         // Callback registration
         self->close = link_filter_close;
         self->configure = link_filter_configure;
+        if (mlt_properties_get_int(MLT_FILTER_PROPERTIES(filter), "_loader_no_resize"))
+            mlt_properties_set_int(MLT_LINK_PROPERTIES(self), "_loader_no_resize", 1);
         self->get_frame = link_filter_get_frame;
     } else {
         mlt_link_close(self);
