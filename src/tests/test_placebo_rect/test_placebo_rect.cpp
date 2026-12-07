@@ -73,6 +73,7 @@ class TestPlaceboRect : public QObject
 {
     Q_OBJECT
     Profile profile;
+    bool gpuAvailable = false;
 
 private Q_SLOTS:
     void initTestCase()
@@ -90,6 +91,11 @@ private Q_SLOTS:
         profile.set_sample_aspect(1, 1);
         profile.set_display_aspect(1, 1);
         profile.set_explicit(1);
+
+        Filter probe(profile, "placebo.rect");
+        QVERIFY(probe.is_valid());
+        Filter scale(profile, "placebo.scale");
+        gpuAvailable = scale.is_valid();
     }
 
     void MetadataContract()
@@ -107,6 +113,9 @@ private Q_SLOTS:
 
     void StandalonePositionAndTransparentBorder()
     {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
         Filter rect(profile, "placebo.rect", "16 16 32 32");
         QVERIFY(rect.is_valid());
 
@@ -138,6 +147,9 @@ private Q_SLOTS:
 
     void PreservesSourceAlpha()
     {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
         Filter rect(profile, "placebo.rect", "16 16 32 32");
         QVERIFY(rect.is_valid());
 
@@ -161,6 +173,9 @@ private Q_SLOTS:
 
     void AspectPreservationAndDistort()
     {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
         // 32x16 (2:1) source placed into 32x32 rect at (0, 0)
         // With distort=0, content should be 32x16 at y in [0, 16) (valign=top)
         {
@@ -206,6 +221,9 @@ private Q_SLOTS:
 
     void FillAndAlignment()
     {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
         // 16x16 source into 64x64 rect with fill=0, halign=right, valign=bottom
         // Content is constrained to 16x16 and aligned to [48, 64) x [48, 64).
         Filter rect(profile, "placebo.rect", "0 0 64 64");
@@ -232,6 +250,9 @@ private Q_SLOTS:
 
     void PercentCoordsAndAnimation()
     {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
         Filter rect(profile, "placebo.rect", "0=0% 0% 25% 25%;10=50% 50% 25% 25%");
         QVERIFY(rect.is_valid());
 
@@ -268,6 +289,9 @@ private Q_SLOTS:
 
     void PreviewScaling()
     {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
         // Profile is 64x64, rect is "16 16 32 32". At half resolution (32x32),
         // content should occupy [8, 24) x [8, 24).
         Filter rect(profile, "placebo.rect", "16 16 32 32");
@@ -310,6 +334,9 @@ private Q_SLOTS:
 
     void NestedRectsCompose()
     {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
         // Inner rect places solid green in top-left 32x32; outer rect shifts the
         // whole 64x64 frame down-right by (16, 16) at 1:1 scale -> green lands in
         // [16, 48) x [16, 48).
@@ -336,6 +363,9 @@ private Q_SLOTS:
 
     void PartiallyOffscreenRect()
     {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
         // Rect extends from x=-16..16, y=-16..16 -> visible quadrant [0, 16) x [0, 16)
         Filter rect(profile, "placebo.rect", "-16 -16 32 32");
         auto frame = makeSolidFrame(64, 64, 0, 0, 255, 255);
@@ -355,6 +385,9 @@ private Q_SLOTS:
 
     void OffscreenRect()
     {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
         // Completely off-screen rect should produce a clean transparent frame
         Filter rect(profile, "placebo.rect", "100 100 32 32");
         auto frame = makeSolidFrame(64, 64, 255, 0, 0, 255);
@@ -374,6 +407,9 @@ private Q_SLOTS:
 
     void CooperatesWithPlaceboScale()
     {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
         // placebo.rect publishes GPU context; placebo.scale can then init.
         Filter rect(profile, "placebo.rect", "16 16 32 32");
         QVERIFY(rect.is_valid());
