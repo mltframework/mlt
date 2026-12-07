@@ -7,8 +7,10 @@
 // into bilinear samples. Wider radii are reduced by 2x box passes until the
 // adjusted radius fits those taps, which is the mipmap step in blur_effect.cpp.
 //
-// Placebo frames are straight alpha. The blur runs on premultiplied linear
-// samples and writes straight alpha again.
+// MAIN is already premultiplied in the encoded transfer, and the renderer
+// divides by alpha once on the way out. This hook unpremultiplies, linearizes,
+// premultiplies in linear light, blurs, then writes encoded premultiplied
+// samples.
 
 //!PARAM radius
 //!DESC Blur radius (sigma of the logistic kernel)
@@ -22,7 +24,12 @@
 //!DESC movit blur linearize
 
 vec4 hook() {
-    vec4 c = linearize(textureLod(HOOKED_raw, HOOKED_pos, 0.0) * HOOKED_mul);
+    vec4 c = textureLod(HOOKED_raw, HOOKED_pos, 0.0) * HOOKED_mul;
+    if (c.a > 1e-6)
+        c.rgb /= c.a;
+    else
+        c.rgb = vec3(0.0);
+    c = linearize(c);
     c.rgb *= c.a;
     return c;
 }
@@ -361,9 +368,11 @@ vec4 hook() {
             acc += vec4(w1 + w2) * pair;
         }
     }
-    if (acc.a < 1e-4)
-        acc.rgb = vec3(0.0);
-    else
+    if (acc.a > 1e-6)
         acc.rgb /= acc.a;
-    return delinearize(acc);
+    else
+        acc.rgb = vec3(0.0);
+    acc = delinearize(acc);
+    acc.rgb *= acc.a;
+    return acc;
 }

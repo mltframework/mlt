@@ -4,7 +4,7 @@ identifier: placebo.movit.blur
 title: Blur (libplacebo)
 version: 1
 copyright: Meltytech, LLC
-creator: Meltytech, LLC
+creator: Steinar H. Gunderson
 license: LGPLv2.1
 language: en
 tags:
