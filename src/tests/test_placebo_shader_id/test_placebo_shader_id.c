@@ -74,6 +74,7 @@ int main(void)
                        "/data/placebo/shaders/movit/saturation.yml",
                        "placebo.movit.saturation");
     errors += check_id(root, "/data/placebo/shaders/movit/sharpen.yml", "placebo.movit.sharpen");
+    errors += check_id(root, "/data/placebo/shaders/movit/vignette.yml", "placebo.movit.vignette");
     errors += check_id(root,
                        "/data/placebo/shaders/a/b/unsharp_mask.yml",
                        "placebo.a.b.unsharp_mask");

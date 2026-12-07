@@ -1,0 +1,82 @@
+// Copyright (C) 2026 Meltytech, LLC
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// Circular vignette with cos^2 falloff following Movit's VignetteEffect
+// (movit.vignette), extended with an RGBA channel mask.
+//
+// MAIN is already premultiplied in the encoded transfer, and the renderer
+// divides by alpha once on the way out. This hook unpremultiplies, linearizes,
+// scales the selected straight linear channels by the vignette falloff,
+// delinearizes, and re-premultiplies.
+
+//!PARAM radius
+//!DESC Outer Radius
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+//!MAXIMUM 1.0
+0.3
+
+//!PARAM inner_radius
+//!DESC Inner Radius
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+//!MAXIMUM 1.0
+0.3
+
+//!PARAM channels
+//!DESC Channels Mask
+//!TYPE DYNAMIC int
+//!MINIMUM 0
+//!MAXIMUM 15
+7
+
+//!HOOK MAIN
+//!BIND HOOKED
+//!DESC movit vignette
+
+vec4 hook() {
+    vec4 c = HOOKED_tex(HOOKED_pos);
+    int mask = channels & 15;
+    if (mask == 0)
+        return c;
+
+    const float pihalf = 1.5707963267948966;
+    vec2 aspect_correction = HOOKED_size / max(min(HOOKED_size.x, HOOKED_size.y), 1.0);
+    vec2 normalized_pos = (HOOKED_pos - vec2(0.5)) * aspect_correction;
+    float d = length(normalized_pos) - inner_radius;
+
+    float falloff;
+    if (radius <= 1e-6) {
+        falloff = d > 0.0 ? 0.0 : 1.0;
+    } else {
+        float linear_falloff = clamp(d * (pihalf / radius), 0.0, pihalf);
+        float cf = cos(linear_falloff);
+        falloff = cf * cf;
+    }
+
+    if (falloff >= 1.0)
+        return c;
+
+    if (c.a <= 1e-6)
+        return vec4(0.0, 0.0, 0.0, (mask & 8) != 0 ? c.a * falloff : c.a);
+
+    if (mask == 8)
+        return c * falloff;
+
+    c.rgb /= c.a;
+    c = linearize(c);
+
+    if ((mask & 1) != 0)
+        c.r *= falloff;
+    if ((mask & 2) != 0)
+        c.g *= falloff;
+    if ((mask & 4) != 0)
+        c.b *= falloff;
+    if ((mask & 8) != 0)
+        c.a *= falloff;
+
+    c.rgb = clamp(c.rgb, vec3(-65504.0), vec3(65504.0));
+    c = delinearize(c);
+    c.rgb *= c.a;
+    return c;
+}

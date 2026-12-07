@@ -63,6 +63,7 @@ private Q_SLOTS:
         QTest::newRow("movit opacity") << QString("movit.opacity") << 2;
         QTest::newRow("movit saturation") << QString("movit.saturation") << 1;
         QTest::newRow("movit sharpen") << QString("movit.sharpen") << 5;
+        QTest::newRow("movit vignette") << QString("movit.vignette") << 3;
     }
 
     void PlaceboShaders()

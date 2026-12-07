@@ -32,8 +32,8 @@ Modules
   - Added `placebo.movit.blur`, `placebo.movit.diffusion`, `placebo.movit.glow`,
     `placebo.movit.lift_gamma_gain`, `placebo.movit.opacity`,
     `placebo.movit.saturation`, `placebo.movit.sharpen`,
-    `placebo.garamond13.gaussian_blur`, and `placebo.garamond13.unsharp_mask`
-    hook shader filters.
+    `placebo.movit.vignette`, `placebo.garamond13.gaussian_blur`, and
+    `placebo.garamond13.unsharp_mask` hook shader filters.
   - Added `placebo.scale`, `placebo.color_transform`, `placebo.blend`,
     `placebo.blend_mode`, `placebo.luma_mix`, and `placebo.deinterlace`
     (filter and link).
