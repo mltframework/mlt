@@ -1,0 +1,95 @@
+// Copyright (C) 2026 Meltytech, LLC
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// Lift, gamma, and gain color grading following Movit's LiftGammaGainEffect.
+// Formula in straight linear light:
+//   y = max(0, pow(max(0, x), 1/2.2) + lift * (1 - pow(max(0, x), 1/2.2)))
+//   out = pow(y * pow(max(0, gain), 1/2.2), 2.2 / max(gamma, 1e-6))
+//
+// MAIN is already premultiplied in the encoded transfer, and the renderer
+// divides by alpha once on the way out. This hook unpremultiplies, linearizes,
+// grades in straight linear light, delinearizes, and re-premultiplies.
+
+//!PARAM lift_r
+//!DESC Lift Red
+//!TYPE DYNAMIC float
+//!MINIMUM -1.0
+0.0
+
+//!PARAM lift_g
+//!DESC Lift Green
+//!TYPE DYNAMIC float
+//!MINIMUM -1.0
+0.0
+
+//!PARAM lift_b
+//!DESC Lift Blue
+//!TYPE DYNAMIC float
+//!MINIMUM -1.0
+0.0
+
+//!PARAM gamma_r
+//!DESC Gamma Red
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+1.0
+
+//!PARAM gamma_g
+//!DESC Gamma Green
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+1.0
+
+//!PARAM gamma_b
+//!DESC Gamma Blue
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+1.0
+
+//!PARAM gain_r
+//!DESC Gain Red
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+1.0
+
+//!PARAM gain_g
+//!DESC Gain Green
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+1.0
+
+//!PARAM gain_b
+//!DESC Gain Blue
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+1.0
+
+//!HOOK MAIN
+//!BIND HOOKED
+//!DESC movit lift_gamma_gain
+
+vec4 hook() {
+    vec4 c = HOOKED_tex(HOOKED_pos);
+    if (c.a <= 1e-6)
+        return vec4(0.0, 0.0, 0.0, c.a);
+
+    c.rgb /= c.a;
+    c = linearize(c);
+
+    vec3 lift = vec3(lift_r, lift_g, lift_b);
+    vec3 gamma = max(vec3(gamma_r, gamma_g, gamma_b), vec3(1e-6));
+    vec3 gain = max(vec3(gain_r, gain_g, gain_b), vec3(0.0));
+    vec3 inv_gamma = max(vec3(2.2) / gamma, vec3(1e-6));
+
+    vec3 x = max(c.rgb, vec3(0.0));
+    x = pow(x, vec3(1.0 / 2.2));
+    x += lift * (vec3(1.0) - x);
+    x = max(x, vec3(0.0));
+    x = pow(x * pow(gain, vec3(1.0 / 2.2)), inv_gamma);
+    x = min(x, vec3(65504.0));
+
+    c.rgb = x;
+    c = delinearize(c);
+    c.rgb *= c.a;
+    return c;
+}

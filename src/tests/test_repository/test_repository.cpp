@@ -59,6 +59,7 @@ private Q_SLOTS:
         QTest::newRow("movit blur") << QString("movit.blur") << 1;
         QTest::newRow("movit diffusion") << QString("movit.diffusion") << 2;
         QTest::newRow("movit glow") << QString("movit.glow") << 3;
+        QTest::newRow("movit lift_gamma_gain") << QString("movit.lift_gamma_gain") << 9;
         QTest::newRow("movit sharpen") << QString("movit.sharpen") << 5;
     }
 
