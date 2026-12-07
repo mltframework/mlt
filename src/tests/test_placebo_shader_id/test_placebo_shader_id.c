@@ -76,6 +76,9 @@ int main(void)
     errors += check_id(root, "/data/placebo/shaders/movit/sharpen.yml", "placebo.movit.sharpen");
     errors += check_id(root, "/data/placebo/shaders/movit/vignette.yml", "placebo.movit.vignette");
     errors += check_id(root,
+                       "/data/placebo/shaders/movit/white_balance.yml",
+                       "placebo.movit.white_balance");
+    errors += check_id(root,
                        "/data/placebo/shaders/a/b/unsharp_mask.yml",
                        "placebo.a.b.unsharp_mask");
     errors += check_rejected(root, "/tmp/not-shaders/gaussian_blur.yml");

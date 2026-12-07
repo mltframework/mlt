@@ -1,0 +1,121 @@
+// Copyright (C) 2026 Meltytech, LLC
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// White balance in LMS color space following Movit's WhiteBalanceEffect
+// (movit.white_balance). Neutralizes the selected sRGB reference color to D65
+// gray while preserving its luminance Y, then shifts the white point to the
+// requested correlated color temperature (normalized so 6500 K is a no-op).
+//
+// MAIN is already premultiplied in the encoded transfer, and the renderer
+// divides by alpha once on the way out. This hook unpremultiplies, linearizes,
+// applies the LMS chromatic adaptation in straight linear light, delinearizes,
+// and re-premultiplies.
+
+//!PARAM neutral_color
+//!DESC Neutral Color (packed 0xRRGGBBAA sRGB)
+//!TYPE DYNAMIC uint
+2139062016
+
+//!PARAM color_temperature
+//!DESC Color Temperature (Kelvin)
+//!TYPE DYNAMIC float
+//!MINIMUM 1000.0
+//!MAXIMUM 15000.0
+6500.0
+
+//!HOOK MAIN
+//!BIND HOOKED
+//!DESC movit white_balance
+
+vec3 wb_srgb_to_linear(vec3 c) {
+    vec3 lo = c / 12.92;
+    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(hi, lo, lessThan(c, vec3(0.04045)));
+}
+
+// Planckian locus approximation (1000 K to 15000 K) returning CIE xyz.
+vec3 wb_temp_to_xyz(float T) {
+    float t = clamp(T, 1000.0, 15000.0);
+    float k = 1000.0 / t;
+    float x;
+    if (t <= 4000.0) {
+        x = ((-0.2661239 * k - 0.2343589) * k + 0.8776956) * k + 0.179910;
+    } else {
+        x = ((-3.0258469 * k + 2.1070379) * k + 0.2226347) * k + 0.240390;
+    }
+
+    float y;
+    if (t <= 2222.0) {
+        y = ((-1.1063814 * x - 1.34811020) * x + 2.18555832) * x - 0.20219683;
+    } else if (t <= 4000.0) {
+        y = ((-0.9549476 * x - 1.37418593) * x + 2.09137015) * x - 0.16748867;
+    } else {
+        y = ((3.0817580 * x - 5.87338670) * x + 3.75112997) * x - 0.37001483;
+    }
+
+    return vec3(x, y, 1.0 - x - y);
+}
+
+// CAT02 XYZ-to-LMS matrix (column-major, matching Movit's xyz_to_lms_matrix).
+const mat3 WB_XYZ_TO_LMS = mat3(
+     0.7328, -0.7036,  0.0030,
+     0.4296,  1.6975,  0.0136,
+    -0.1624,  0.0061,  0.9834
+);
+
+// sRGB-to-XYZ (row-wise: [0.4124 0.3576 0.1805; 0.2126 0.7152 0.0722; 0.0193 0.1192 0.9505])
+// concatenated with WB_XYZ_TO_LMS, and its inverse (column-major).
+const mat3 WB_RGB_TO_LMS = mat3(
+    0.39040536, 0.07084159, 0.02310818,
+    0.54994112, 0.96317176, 0.12802080,
+    0.00892632, 0.00135775, 0.93624512
+);
+
+const mat3 WB_LMS_TO_RGB = mat3(
+     2.85846767, -0.21018227, -0.04181200,
+    -1.62878773,  1.15820086, -0.11816935,
+    -0.02489104,  0.00032428,  1.06866637
+);
+
+// WB_XYZ_TO_LMS * vec3(0.3127 / 0.3290, 1.0, 0.3583 / 0.3290)
+const vec3 WB_D65_LMS = vec3(0.94923112, 1.03540246, 1.08743076);
+
+vec3 wb_lms_scale_xyz(vec3 ref_xyz) {
+    vec3 ref_lms = WB_XYZ_TO_LMS * ref_xyz;
+    vec3 d65_lms = ref_xyz.y * WB_D65_LMS;
+    return d65_lms / max(ref_lms, vec3(1e-6));
+}
+
+vec4 hook() {
+    vec4 c = HOOKED_tex(HOOKED_pos);
+    if (c.a <= 1e-6)
+        return vec4(0.0, 0.0, 0.0, c.a);
+
+    c.rgb /= c.a;
+    c = linearize(c);
+
+    vec3 neutral_srgb = vec3(
+        float((neutral_color >> 24u) & 0xffu),
+        float((neutral_color >> 16u) & 0xffu),
+        float((neutral_color >>  8u) & 0xffu)
+    ) / 255.0;
+    vec3 neutral_rgb = wb_srgb_to_linear(neutral_srgb);
+
+    vec3 lms_scale = vec3(1.0);
+    float neutral_y = dot(neutral_rgb, vec3(0.2126, 0.7152, 0.0722));
+    if (neutral_y > 1e-6) {
+        vec3 neutral_lms = WB_RGB_TO_LMS * neutral_rgb;
+        lms_scale = (neutral_y * WB_D65_LMS) / max(neutral_lms, vec3(1e-6));
+    }
+
+    vec3 lms_scale_white = wb_lms_scale_xyz(wb_temp_to_xyz(color_temperature));
+    vec3 lms_scale_ref = wb_lms_scale_xyz(wb_temp_to_xyz(6500.0));
+    lms_scale *= lms_scale_ref / max(lms_scale_white, vec3(1e-6));
+
+    c.rgb = WB_LMS_TO_RGB * (lms_scale * (WB_RGB_TO_LMS * c.rgb));
+    c.rgb = clamp(c.rgb, vec3(-65504.0), vec3(65504.0));
+
+    c = delinearize(c);
+    c.rgb *= c.a;
+    return c;
+}
