@@ -25,6 +25,8 @@ Framework
     `Mlt::Animation::set_loop()`/`get_loop()`.
 
 Modules
+  - Added `placebo.rect` filter (Position and Size) cooperating with
+    `placebo.scale`.
   - Added `placebo.crop` filter and link integrated with loader and
     chain normalizers.
   - Added `placebo.movit.blur`, `placebo.movit.diffusion`, `placebo.movit.glow`,

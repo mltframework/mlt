@@ -1,0 +1,410 @@
+/*
+ * Copyright (C) 2026 Meltytech, LLC
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License as
+ * published by the Free Software Foundation; either version 2.1 of the License,
+ * or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ * FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this library; if not, write to the Free Software Foundation, Inc.,
+ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+ */
+
+#include <framework/mlt.h>
+#include <mlt++/Mlt.h>
+#include <QtTest>
+
+#include <cmath>
+#include <cstring>
+#include <memory>
+
+using namespace Mlt;
+
+namespace {
+
+std::unique_ptr<Frame> makeSolidFrame(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255)
+{
+    const int size = mlt_image_format_size(mlt_image_rgba, w, h, nullptr);
+    auto *pixels = static_cast<uint8_t *>(mlt_pool_alloc(size));
+    if (!pixels)
+        return nullptr;
+    for (int i = 0; i < w * h; i++) {
+        pixels[i * 4 + 0] = r;
+        pixels[i * 4 + 1] = g;
+        pixels[i * 4 + 2] = b;
+        pixels[i * 4 + 3] = a;
+    }
+    mlt_frame raw = mlt_frame_init(nullptr);
+    if (!raw) {
+        mlt_pool_release(pixels);
+        return nullptr;
+    }
+    auto frame = std::make_unique<Frame>(raw);
+    mlt_frame_close(raw);
+    if (mlt_frame_set_image(frame->get_frame(), pixels, size, mlt_pool_release)) {
+        mlt_pool_release(pixels);
+        return nullptr;
+    }
+    frame->set("format", int(mlt_image_rgba));
+    frame->set("width", w);
+    frame->set("height", h);
+    frame->set("meta.media.width", w);
+    frame->set("meta.media.height", h);
+    frame->set("aspect_ratio", 1.0);
+    frame->set("colorspace", 709);
+    frame->set("color_trc", int(mlt_color_trc_bt709));
+    return frame;
+}
+
+const uint8_t *pixelAt(const uint8_t *img, int strideW, int x, int y)
+{
+    return img + (y * strideW + x) * 4;
+}
+
+} // namespace
+
+class TestPlaceboRect : public QObject
+{
+    Q_OBJECT
+    Profile profile;
+
+private Q_SLOTS:
+    void initTestCase()
+    {
+        Repository *repo = Factory::init();
+        QVERIFY(repo);
+        mlt_properties filters = mlt_repository_filters(mlt_factory_repository());
+        if (!mlt_properties_exists(filters, "placebo.rect"))
+            QSKIP("placebo.rect is unavailable");
+
+        profile.set_width(64);
+        profile.set_height(64);
+        profile.set_progressive(1);
+        profile.set_colorspace(709);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(1, 1);
+        profile.set_explicit(1);
+    }
+
+    void MetadataContract()
+    {
+        mlt_properties meta = mlt_repository_metadata(mlt_factory_repository(),
+                                                      mlt_service_filter_type,
+                                                      "placebo.rect");
+        QVERIFY(meta);
+        QCOMPARE(QString::fromUtf8(mlt_properties_get(meta, "identifier")), QString("placebo.rect"));
+        mlt_properties params = static_cast<mlt_properties>(
+            mlt_properties_get_data(meta, "parameters", nullptr));
+        QVERIFY(params);
+        QCOMPARE(mlt_properties_count(params), 5);
+    }
+
+    void StandalonePositionAndTransparentBorder()
+    {
+        Filter rect(profile, "placebo.rect", "16 16 32 32");
+        QVERIFY(rect.is_valid());
+
+        auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+        QVERIFY(frame);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QCOMPARE(w, 64);
+        QCOMPARE(h, 64);
+        // Outside the rect: transparent black
+        const uint8_t *outside = pixelAt(img, w, 4, 4);
+        QCOMPARE(int(outside[0]), 0);
+        QCOMPARE(int(outside[1]), 0);
+        QCOMPARE(int(outside[2]), 0);
+        QCOMPARE(int(outside[3]), 0);
+
+        // Inside the rect [16, 48) x [16, 48): opaque green
+        const uint8_t *inside = pixelAt(img, w, 32, 32);
+        QVERIFY(inside[1] > 240);
+        QCOMPARE(int(inside[3]), 255);
+    }
+
+    void PreservesSourceAlpha()
+    {
+        Filter rect(profile, "placebo.rect", "16 16 32 32");
+        QVERIFY(rect.is_valid());
+
+        auto frame = makeSolidFrame(64, 64, 255, 0, 0, 128);
+        QVERIFY(frame);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        const uint8_t *outside = pixelAt(img, w, 2, 2);
+        QCOMPARE(int(outside[3]), 0);
+
+        const uint8_t *inside = pixelAt(img, w, 32, 32);
+        QVERIFY(std::abs(int(inside[3]) - 128) <= 2);
+    }
+
+    void AspectPreservationAndDistort()
+    {
+        // 32x16 (2:1) source placed into 32x32 rect at (0, 0)
+        // With distort=0, content should be 32x16 at y in [0, 16) (valign=top)
+        {
+            Filter rect(profile, "placebo.rect", "0 0 32 32");
+            rect.set("distort", 0);
+            rect.set("halign", "left");
+            rect.set("valign", "top");
+            auto frame = makeSolidFrame(32, 16, 0, 0, 255, 255);
+            frame->set("consumer.rescale", "nearest");
+            rect.process(*frame);
+
+            mlt_image_format fmt = mlt_image_rgba;
+            int w = 64, h = 64;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img || fmt != mlt_image_rgba)
+                QSKIP("GPU rendering unavailable");
+
+            // Top half of 32x32 rect has blue
+            QVERIFY(pixelAt(img, w, 16, 8)[2] > 240);
+            QCOMPARE(int(pixelAt(img, w, 16, 8)[3]), 255);
+            // Bottom half of 32x32 rect is transparent
+            QCOMPARE(int(pixelAt(img, w, 16, 24)[3]), 0);
+        }
+
+        // With distort=1, content stretches to full 32x32
+        {
+            Filter rect(profile, "placebo.rect", "0 0 32 32");
+            rect.set("distort", 1);
+            auto frame = makeSolidFrame(32, 16, 0, 0, 255, 255);
+            frame->set("consumer.rescale", "nearest");
+            rect.process(*frame);
+
+            mlt_image_format fmt = mlt_image_rgba;
+            int w = 64, h = 64;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img || fmt != mlt_image_rgba)
+                QSKIP("GPU rendering unavailable");
+
+            QVERIFY(pixelAt(img, w, 16, 24)[2] > 240);
+            QCOMPARE(int(pixelAt(img, w, 16, 24)[3]), 255);
+        }
+    }
+
+    void FillAndAlignment()
+    {
+        // 16x16 source into 64x64 rect with fill=0, halign=right, valign=bottom
+        // Content is constrained to 16x16 and aligned to [48, 64) x [48, 64).
+        Filter rect(profile, "placebo.rect", "0 0 64 64");
+        rect.set("fill", 0);
+        rect.set("distort", 0);
+        rect.set("halign", "right");
+        rect.set("valign", "bottom");
+
+        auto frame = makeSolidFrame(16, 16, 255, 255, 0, 255);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QCOMPARE(int(pixelAt(img, w, 8, 8)[3]), 0);
+        QCOMPARE(int(pixelAt(img, w, 32, 32)[3]), 0);
+        QVERIFY(pixelAt(img, w, 56, 56)[0] > 240);
+        QCOMPARE(int(pixelAt(img, w, 56, 56)[3]), 255);
+    }
+
+    void PercentCoordsAndAnimation()
+    {
+        Filter rect(profile, "placebo.rect", "0=0% 0% 25% 25%;10=50% 50% 25% 25%");
+        QVERIFY(rect.is_valid());
+
+        // At frame 0: [0, 16) x [0, 16)
+        {
+            auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+            mlt_frame_set_position(frame->get_frame(), 0);
+            frame->set("consumer.rescale", "nearest");
+            rect.process(*frame);
+            mlt_image_format fmt = mlt_image_rgba;
+            int w = 64, h = 64;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img || fmt != mlt_image_rgba)
+                QSKIP("GPU rendering unavailable");
+            QCOMPARE(int(pixelAt(img, w, 8, 8)[3]), 255);
+            QCOMPARE(int(pixelAt(img, w, 40, 40)[3]), 0);
+        }
+
+        // At frame 10: [32, 48) x [32, 48)
+        {
+            auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+            mlt_frame_set_position(frame->get_frame(), 10);
+            frame->set("consumer.rescale", "nearest");
+            rect.process(*frame);
+            mlt_image_format fmt = mlt_image_rgba;
+            int w = 64, h = 64;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img || fmt != mlt_image_rgba)
+                QSKIP("GPU rendering unavailable");
+            QCOMPARE(int(pixelAt(img, w, 8, 8)[3]), 0);
+            QCOMPARE(int(pixelAt(img, w, 40, 40)[3]), 255);
+        }
+    }
+
+    void PreviewScaling()
+    {
+        // Profile is 64x64, rect is "16 16 32 32". At half resolution (32x32),
+        // content should occupy [8, 24) x [8, 24).
+        Filter rect(profile, "placebo.rect", "16 16 32 32");
+        auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 32, h = 32;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QCOMPARE(w, 32);
+        QCOMPARE(h, 32);
+        QCOMPARE(int(pixelAt(img, w, 4, 4)[3]), 0);
+        QCOMPARE(int(pixelAt(img, w, 16, 16)[3]), 255);
+        QCOMPARE(int(pixelAt(img, w, 28, 28)[3]), 0);
+
+        // fill=0 at half preview resolution on a track-like frame that still
+        // carries a clip's meta.media.* (64x64) while delivered at 32x32:
+        // should stay 32x32, not double-scale down to 16x16.
+        {
+            Filter rectNoFill(profile, "placebo.rect", "0 0 64 64");
+            rectNoFill.set("fill", 0);
+            auto trackFrame = makeSolidFrame(32, 32, 0, 255, 0, 255);
+            trackFrame->set("meta.media.width", 64);
+            trackFrame->set("meta.media.height", 64);
+            trackFrame->set("consumer.rescale", "nearest");
+            rectNoFill.process(*trackFrame);
+
+            mlt_image_format tfmt = mlt_image_rgba;
+            int tw = 32, th = 32;
+            uint8_t *timg = trackFrame->get_image(tfmt, tw, th);
+            if (!timg || tfmt != mlt_image_rgba)
+                QSKIP("GPU rendering unavailable");
+            QCOMPARE(int(pixelAt(timg, tw, 24, 24)[3]), 255);
+        }
+    }
+
+    void NestedRectsCompose()
+    {
+        // Inner rect places solid green in top-left 32x32; outer rect shifts the
+        // whole 64x64 frame down-right by (16, 16) at 1:1 scale -> green lands in
+        // [16, 48) x [16, 48).
+        Filter inner(profile, "placebo.rect", "0 0 32 32");
+        Filter outer(profile, "placebo.rect", "16 16 64 64");
+        QVERIFY(inner.is_valid() && outer.is_valid());
+
+        auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+        frame->set("consumer.rescale", "nearest");
+        inner.process(*frame);
+        outer.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QCOMPARE(int(pixelAt(img, w, 8, 8)[3]), 0);
+        QVERIFY(pixelAt(img, w, 32, 32)[1] > 240);
+        QCOMPARE(int(pixelAt(img, w, 32, 32)[3]), 255);
+        QCOMPARE(int(pixelAt(img, w, 56, 56)[3]), 0);
+    }
+
+    void PartiallyOffscreenRect()
+    {
+        // Rect extends from x=-16..16, y=-16..16 -> visible quadrant [0, 16) x [0, 16)
+        Filter rect(profile, "placebo.rect", "-16 -16 32 32");
+        auto frame = makeSolidFrame(64, 64, 0, 0, 255, 255);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QVERIFY(pixelAt(img, w, 8, 8)[2] > 240);
+        QCOMPARE(int(pixelAt(img, w, 8, 8)[3]), 255);
+        QCOMPARE(int(pixelAt(img, w, 24, 24)[3]), 0);
+    }
+
+    void OffscreenRect()
+    {
+        // Completely off-screen rect should produce a clean transparent frame
+        Filter rect(profile, "placebo.rect", "100 100 32 32");
+        auto frame = makeSolidFrame(64, 64, 255, 0, 0, 255);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QCOMPARE(int(pixelAt(img, w, 0, 0)[3]), 0);
+        QCOMPARE(int(pixelAt(img, w, 32, 32)[3]), 0);
+        QCOMPARE(int(pixelAt(img, w, 63, 63)[3]), 0);
+    }
+
+    void CooperatesWithPlaceboScale()
+    {
+        // placebo.rect publishes GPU context; placebo.scale can then init.
+        Filter rect(profile, "placebo.rect", "16 16 32 32");
+        QVERIFY(rect.is_valid());
+        Filter scale(profile, "placebo.scale");
+        if (!scale.is_valid())
+            QSKIP("placebo.scale unavailable (no published GPU)");
+
+        // 128x64 (2:1) source processed by placebo.scale then placebo.rect.
+        // placebo.scale should handle resize.rect in a single pass with transparent
+        // borders and set _placebo_rect_handled = 1.
+        auto frame = makeSolidFrame(128, 64, 0, 255, 0, 255);
+        frame->set("consumer.rescale", "nearest");
+        scale.process(*frame);
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QCOMPARE(frame->get_int("_placebo_rect_handled"), 1);
+        // Outside rect is transparent (not opaque black letterbox)
+        QCOMPARE(int(pixelAt(img, w, 4, 4)[3]), 0);
+        // 2:1 image inside 32x32 rect at (16,16) with valign=top -> [16,48) x [16,32)
+        QVERIFY(pixelAt(img, w, 32, 24)[1] > 240);
+        QCOMPARE(int(pixelAt(img, w, 32, 24)[3]), 255);
+        QCOMPARE(int(pixelAt(img, w, 32, 40)[3]), 0);
+    }
+};
+
+QTEST_APPLESS_MAIN(TestPlaceboRect)
+
+#include "test_placebo_rect.moc"

@@ -14,6 +14,7 @@ add_library(mltplacebo MODULE
   filter_placebo_color_transform.c
   filter_placebo_crop.c
   filter_placebo_deinterlace.c
+  filter_placebo_rect.c
   filter_placebo_render.c
   filter_placebo_scale.c
   filter_placebo_shader.c
@@ -23,6 +24,7 @@ add_library(mltplacebo MODULE
   transition_common.c transition_common.h
   gpu_context.c gpu_context.h
   gpu_frame.c gpu_frame.h
+  rect_geom.c rect_geom.h
   render_cache.c render_cache.h
   render_params.c render_params.h
   shader_service_id.c shader_service_id.h
@@ -82,6 +84,7 @@ set(PLACEBO_YML
   filter_placebo_color_transform.yml
   filter_placebo_crop.yml
   filter_placebo_deinterlace.yml
+  filter_placebo_rect.yml
   filter_placebo_render.yml
   filter_placebo_scale.yml
   filter_placebo_shader.yml

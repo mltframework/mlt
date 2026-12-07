@@ -51,5 +51,8 @@ void placebo_render_params_skip_background(struct pl_render_params *params)
 void placebo_render_params_preserve_alpha(struct pl_render_params *params)
 {
     placebo_render_params_skip_background(params);
+#if PL_API_VER >= 346
+    params->border = PL_CLEAR_SKIP;
+#endif
     params->background_transparency = 1.f;
 }
