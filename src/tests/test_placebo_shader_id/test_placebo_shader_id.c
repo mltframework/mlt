@@ -69,6 +69,7 @@ int main(void)
     errors += check_id(root,
                        "/data/placebo/shaders/movit/lift_gamma_gain.yml",
                        "placebo.movit.lift_gamma_gain");
+    errors += check_id(root, "/data/placebo/shaders/movit/opacity.yml", "placebo.movit.opacity");
     errors += check_id(root, "/data/placebo/shaders/movit/sharpen.yml", "placebo.movit.sharpen");
     errors += check_id(root,
                        "/data/placebo/shaders/a/b/unsharp_mask.yml",

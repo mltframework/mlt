@@ -1,0 +1,62 @@
+// Copyright (C) 2026 Meltytech, LLC
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// Opacity following Movit's MultiplyEffect, as wired by movit.opacity.
+// opacity scales the linear premultiplied RGB. When alpha is negative, it
+// scales alpha by the same amount. When alpha is at least 0, that value
+// scales alpha on its own (1 fades toward black as opacity drops).
+//
+// A uniform scale is applied to the encoded premultiplied sample. That
+// matches scaling linear premultiplied RGB and A by the same factor, and it
+// skips a linearize/delinearize round trip. Independent factors are applied
+// in linear premultiplied light.
+//
+// MAIN is already premultiplied in the encoded transfer, and the renderer
+// divides by alpha once on the way out. An alpha factor of 0 therefore
+// clears the color: a non-zero premultiplied residue at zero alpha cannot
+// survive that divide. Straight linear values are clamped to the half-float
+// finite limit before delinearize.
+
+//!PARAM opacity
+//!DESC Opacity
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+1.0
+
+//!PARAM alpha
+//!DESC Alpha
+//!TYPE DYNAMIC float
+//!MINIMUM -1.0
+//!MAXIMUM 1.0
+-1.0
+
+//!HOOK MAIN
+//!BIND HOOKED
+//!DESC movit opacity
+
+vec4 hook() {
+    vec4 c = textureLod(HOOKED_raw, HOOKED_pos, 0.0) * HOOKED_mul;
+    float rgb_factor = opacity;
+    float a_factor = alpha >= 0.0 ? alpha : opacity;
+
+    if (abs(rgb_factor - a_factor) < 1e-6)
+        return c * rgb_factor;
+
+    if (c.a > 1e-6)
+        c.rgb /= c.a;
+    else
+        c.rgb = vec3(0.0);
+
+    c = linearize(c);
+    c.rgb *= c.a * rgb_factor;
+    c.a *= a_factor;
+
+    if (c.a > 1e-6)
+        c.rgb /= c.a;
+    else
+        c.rgb = vec3(0.0);
+    c.rgb = min(c.rgb, vec3(65504.0));
+    c = delinearize(c);
+    c.rgb *= c.a;
+    return c;
+}

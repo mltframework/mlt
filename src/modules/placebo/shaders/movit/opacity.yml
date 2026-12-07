@@ -1,0 +1,46 @@
+schema_version: 7.3
+type: filter
+identifier: placebo.movit.opacity
+title: Opacity (libplacebo)
+version: 1
+copyright: Meltytech, LLC
+creator: Steinar H. Gunderson
+license: LGPLv2.1
+language: en
+tags:
+  - Video
+description: >
+  Scale image opacity, following Movit's multiply effect (movit.opacity).
+notes: >
+  opacity multiplies the linear premultiplied color. When alpha is less than
+  zero, alpha is multiplied by opacity as well, which fades an overlay while
+  keeping an existing alpha channel. When alpha is at least zero, that value
+  multiplies alpha on its own. alpha 1 with a lower opacity fades toward
+  black. A uniform scale is applied in the encoded premultiplied sample,
+  which matches the linear result. Independent factors are applied in linear
+  light. An alpha factor of 0 clears the color.
+image_formats:
+  - private
+parameters:
+  - identifier: param.opacity
+    title: Opacity
+    type: float
+    description: >
+      Amount by which the linear premultiplied color is multiplied.
+    minimum: 0
+    default: 1
+    mutable: yes
+    animation: yes
+
+  - identifier: param.alpha
+    title: Alpha
+    type: float
+    description: >
+      When this is less than zero, alpha is multiplied by opacity. Otherwise
+      this value multiplies alpha on its own. Set this to 1 to fade to and
+      from black with opacity.
+    minimum: -1
+    maximum: 1
+    default: -1
+    mutable: yes
+    animation: yes
