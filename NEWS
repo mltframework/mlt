@@ -27,7 +27,7 @@ Framework
 Modules
   - Added `placebo.crop` filter and link integrated with loader and
     chain normalizers.
-  - Added `placebo.movit.blur`, `placebo.movit.diffusion`,
+  - Added `placebo.movit.blur`, `placebo.movit.diffusion`, `placebo.movit.glow`,
     `placebo.movit.sharpen`, `placebo.garamond13.gaussian_blur`, and
     `placebo.garamond13.unsharp_mask` hook shader filters.
   - Added `placebo.scale`, `placebo.color_transform`, `placebo.blend`,

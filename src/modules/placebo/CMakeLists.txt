@@ -107,6 +107,12 @@ add_custom_target(placebo_movit_diffusion_hook ALL
   COMMAND ${CMAKE_COMMAND} -DHOOK_KIND=diffusion -P ${CMAKE_CURRENT_SOURCE_DIR}/shaders/movit/gen_blur_hook.cmake
   COMMENT "Generating placebo movit diffusion hook"
   VERBATIM)
+# glow.hook repeats the same prefilter. Another ALL target runs the script
+# again and does not relink mltplacebo.
+add_custom_target(placebo_movit_glow_hook ALL
+  COMMAND ${CMAKE_COMMAND} -DHOOK_KIND=glow -P ${CMAKE_CURRENT_SOURCE_DIR}/shaders/movit/gen_blur_hook.cmake
+  COMMENT "Generating placebo movit glow hook"
+  VERBATIM)
 
 install(FILES ${PLACEBO_YML} DESTINATION ${MLT_INSTALL_DATA_DIR}/placebo)
 install(DIRECTORY shaders/ DESTINATION ${MLT_INSTALL_DATA_DIR}/placebo/shaders

@@ -239,6 +239,94 @@ private Q_SLOTS:
             QCOMPARE(storedGaussian, expectGaussian[i]);
         }
     }
+
+    void HalfWidthGlow_data()
+    {
+        QTest::addColumn<bool>("setRadius");
+        QTest::addColumn<double>("radius");
+        QTest::addColumn<float>("halfExpected");
+        QTest::addColumn<float>("fullExpected");
+        // Half of an explicit radius, then the same radius at the profile width.
+        // The default row is the shipped hook initial 20, then that initial again.
+        QTest::newRow("explicit") << true << 10.0 << 5.0f << 10.0f;
+        QTest::newRow("default") << false << 20.0 << 10.0f << 20.0f;
+    }
+
+    void HalfWidthGlow()
+    {
+        QFETCH(bool, setRadius);
+        QFETCH(double, radius);
+        QFETCH(float, halfExpected);
+        QFETCH(float, fullExpected);
+
+        mlt_properties filters = mlt_repository_filters(mlt_factory_repository());
+        if (!mlt_properties_exists(filters, "placebo.movit.glow"))
+            QSKIP("placebo.movit.glow is unavailable");
+
+        Profile profile;
+        profile.set_width(160);
+        profile.set_height(90);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(16, 9);
+        profile.set_progressive(1);
+        profile.set_frame_rate(25, 1);
+        profile.set_colorspace(709);
+        profile.set_explicit(1);
+        QCOMPARE(profile.width(), 160);
+
+        Producer producer(profile, "color:red");
+        QVERIFY(producer.is_valid());
+        producer.set("length", 2);
+        producer.set_in_and_out(0, 1);
+
+        Filter glow(profile, "placebo.movit.glow");
+        QVERIFY(glow.is_valid());
+        if (setRadius) {
+            glow.set("param.radius", radius);
+            QVERIFY(glow.property_exists("param.radius"));
+        } else {
+            QVERIFY(!glow.property_exists("param.radius"));
+        }
+        QCOMPARE(producer.attach(glow), 0);
+
+        const int widths[] = {profile.width() / 2, profile.width()};
+        const float expected[] = {halfExpected, fullExpected};
+        for (int i = 0; i < 2; i++) {
+            producer.seek(0);
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame);
+            QVERIFY(frame->is_valid());
+            mlt_image_format format = mlt_image_rgba;
+            int width = widths[i];
+            int height = profile.height();
+            frame->get_image(format, width, height);
+            QCOMPARE(width, widths[i]);
+
+            float stored = 0.0f;
+            const bool haveHook = m_paramFloat(glow.get_filter(), "radius", &stored) == 0;
+            if (!haveHook) {
+                int scaled = 0;
+                stored = m_scaledFloat(glow.get_filter(), "radius", radius, width, &scaled);
+                QVERIFY(scaled);
+            }
+            std::fprintf(stdout,
+                         "glow-scale %s %s width %d %f\n",
+                         QTest::currentDataTag(),
+                         haveHook ? "hook" : "scaled_float",
+                         widths[i],
+                         stored);
+            std::fflush(stdout);
+            QCOMPARE(stored, expected[i]);
+            if (haveHook) {
+                float blurMix = -1.0f;
+                float cutoff = -1.0f;
+                QCOMPARE(m_paramFloat(glow.get_filter(), "blur_mix", &blurMix), 0);
+                QCOMPARE(m_paramFloat(glow.get_filter(), "highlight_cutoff", &cutoff), 0);
+                QCOMPARE(blurMix, 1.0f);
+                QCOMPARE(cutoff, 0.2f);
+            }
+        }
+    }
 };
 
 QTEST_APPLESS_MAIN(TestPlaceboMovitBlur)

@@ -65,6 +65,7 @@ int main(void)
                        "placebo.garamond13.unsharp_mask");
     errors += check_id(root, "/data/placebo/shaders/movit/blur.yml", "placebo.movit.blur");
     errors += check_id(root, "/data/placebo/shaders/movit/diffusion.yml", "placebo.movit.diffusion");
+    errors += check_id(root, "/data/placebo/shaders/movit/glow.yml", "placebo.movit.glow");
     errors += check_id(root, "/data/placebo/shaders/movit/sharpen.yml", "placebo.movit.sharpen");
     errors += check_id(root,
                        "/data/placebo/shaders/a/b/unsharp_mask.yml",
