@@ -12,6 +12,7 @@ add_library(mltplacebo MODULE
   factory.c
   filter_placebo_blend_mode.c
   filter_placebo_color_transform.c
+  filter_placebo_crop.c
   filter_placebo_deinterlace.c
   filter_placebo_render.c
   filter_placebo_scale.c
@@ -79,6 +80,7 @@ install(TARGETS mltplacebo LIBRARY DESTINATION ${MLT_INSTALL_MODULE_DIR})
 set(PLACEBO_YML
   filter_placebo_blend_mode.yml
   filter_placebo_color_transform.yml
+  filter_placebo_crop.yml
   filter_placebo_deinterlace.yml
   filter_placebo_render.yml
   filter_placebo_scale.yml

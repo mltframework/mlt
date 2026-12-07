@@ -31,6 +31,7 @@ enum placebo_renderer_site {
     PLACEBO_SITE_SHADER,
     PLACEBO_SITE_TRANSITION,
     PLACEBO_SITE_DEINTERLACE,
+    PLACEBO_SITE_CROP,
 };
 
 /* pl_render_image on a renderer reserved for calls like this one. Needs the
