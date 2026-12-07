@@ -1,0 +1,76 @@
+schema_version: 7.3
+type: filter
+identifier: placebo.movit.sharpen
+title: Deconvolution Sharpen (libplacebo)
+version: 1
+copyright: Meltytech, LLC
+creator: Steinar H. Gunderson
+license: LGPLv2.1
+language: en
+tags:
+  - Video
+description: >
+  Sharpen by inverting an assumed blur with a FIR Wiener filter, following
+  Movit's deconvolution sharpen (movit.sharpen). The blur is a circular disk
+  plus a Gaussian. correlation is the input autocorrelation, and noise keeps
+  the inverse from amplifying grain. matrix_size (N) is the kernel radius, up
+  to 25; the footprint is (2N+1) by (2N+1). circle_radius and gaussian_radius
+  are in profile pixels, matching movit.sharpen. Larger radii are GPU-heavy
+  and need tuning to limit ringing.
+
+image_formats:
+  - private
+
+parameters:
+  - identifier: param.matrix_size
+    title: Matrix Size
+    type: integer
+    description: >
+      Radius of the deconvolution kernel. The filter is (2N+1) by (2N+1).
+    minimum: 0
+    maximum: 25
+    default: 5
+    animation: yes
+    mutable: yes
+
+  - identifier: param.circle_radius
+    title: Circle Radius
+    type: float
+    description: >
+      Radius, in profile pixels, of the circular part of the assumed blur.
+    minimum: 0
+    default: 2
+    animation: yes
+    mutable: yes
+
+  - identifier: param.gaussian_radius
+    title: Gaussian Radius
+    type: float
+    description: >
+      Sigma, in profile pixels, of the Gaussian part of the assumed blur.
+      Zero leaves only the circular disk.
+    minimum: 0
+    default: 0
+    animation: yes
+    mutable: yes
+
+  - identifier: param.correlation
+    title: Correlation
+    type: float
+    description: >
+      Autocorrelation coefficient of the modelled input. Lower values invert
+      the blur more aggressively.
+    minimum: 0
+    default: 0.95
+    animation: yes
+    mutable: yes
+
+  - identifier: param.noise
+    title: Noise Level
+    type: float
+    description: >
+      Uncorrelated noise added at the center of the output autocorrelation.
+    minimum: 0
+    default: 0.01
+    animation: yes
+    mutable: yes

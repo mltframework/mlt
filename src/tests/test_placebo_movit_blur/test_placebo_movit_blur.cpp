@@ -135,6 +135,110 @@ private Q_SLOTS:
             QCOMPARE(stored, expected[i]);
         }
     }
+
+    void HalfWidthSharpen_data()
+    {
+        QTest::addColumn<bool>("setRadii");
+        QTest::addColumn<double>("circle");
+        QTest::addColumn<double>("gaussian");
+        QTest::addColumn<float>("halfCircle");
+        QTest::addColumn<float>("fullCircle");
+        QTest::addColumn<float>("halfGaussian");
+        QTest::addColumn<float>("fullGaussian");
+        // Half of explicit radii, then the same radii at the profile width.
+        // The default row is the shipped hook initials 2 and 0.
+        QTest::newRow("explicit") << true << 4.0 << 6.0 << 2.0f << 4.0f << 3.0f << 6.0f;
+        QTest::newRow("default") << false << 2.0 << 0.0 << 1.0f << 2.0f << 0.0f << 0.0f;
+    }
+
+    void HalfWidthSharpen()
+    {
+        QFETCH(bool, setRadii);
+        QFETCH(double, circle);
+        QFETCH(double, gaussian);
+        QFETCH(float, halfCircle);
+        QFETCH(float, fullCircle);
+        QFETCH(float, halfGaussian);
+        QFETCH(float, fullGaussian);
+
+        mlt_properties filters = mlt_repository_filters(mlt_factory_repository());
+        if (!mlt_properties_exists(filters, "placebo.movit.sharpen"))
+            QSKIP("placebo.movit.sharpen is unavailable");
+
+        Profile profile;
+        profile.set_width(160);
+        profile.set_height(90);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(16, 9);
+        profile.set_progressive(1);
+        profile.set_frame_rate(25, 1);
+        profile.set_colorspace(709);
+        profile.set_explicit(1);
+        QCOMPARE(profile.width(), 160);
+
+        Producer producer(profile, "color:red");
+        QVERIFY(producer.is_valid());
+        producer.set("length", 2);
+        producer.set_in_and_out(0, 1);
+
+        Filter sharpen(profile, "placebo.movit.sharpen");
+        QVERIFY(sharpen.is_valid());
+        if (setRadii) {
+            sharpen.set("param.circle_radius", circle);
+            sharpen.set("param.gaussian_radius", gaussian);
+            QVERIFY(sharpen.property_exists("param.circle_radius"));
+            QVERIFY(sharpen.property_exists("param.gaussian_radius"));
+        } else {
+            QVERIFY(!sharpen.property_exists("param.circle_radius"));
+            QVERIFY(!sharpen.property_exists("param.gaussian_radius"));
+        }
+        QCOMPARE(producer.attach(sharpen), 0);
+
+        const int widths[] = {profile.width() / 2, profile.width()};
+        const float expectCircle[] = {halfCircle, fullCircle};
+        const float expectGaussian[] = {halfGaussian, fullGaussian};
+        for (int i = 0; i < 2; i++) {
+            producer.seek(0);
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame);
+            QVERIFY(frame->is_valid());
+            mlt_image_format format = mlt_image_rgba;
+            int width = widths[i];
+            int height = profile.height();
+            frame->get_image(format, width, height);
+            QCOMPARE(width, widths[i]);
+
+            float storedCircle = 0.0f;
+            float storedGaussian = 0.0f;
+            const bool haveCircle
+                = m_paramFloat(sharpen.get_filter(), "circle_radius", &storedCircle) == 0;
+            const bool haveGaussian
+                = m_paramFloat(sharpen.get_filter(), "gaussian_radius", &storedGaussian) == 0;
+            QCOMPARE(haveCircle, haveGaussian);
+            if (!haveCircle) {
+                int scaled = 0;
+                storedCircle
+                    = m_scaledFloat(sharpen.get_filter(), "circle_radius", circle, width, &scaled);
+                QVERIFY(scaled);
+                storedGaussian = m_scaledFloat(sharpen.get_filter(),
+                                               "gaussian_radius",
+                                               gaussian,
+                                               width,
+                                               &scaled);
+                QVERIFY(scaled);
+            }
+            std::fprintf(stdout,
+                         "sharpen-scale %s %s width %d circle %f gaussian %f\n",
+                         QTest::currentDataTag(),
+                         (haveCircle && haveGaussian) ? "hook" : "scaled_float",
+                         widths[i],
+                         storedCircle,
+                         storedGaussian);
+            std::fflush(stdout);
+            QCOMPARE(storedCircle, expectCircle[i]);
+            QCOMPARE(storedGaussian, expectGaussian[i]);
+        }
+    }
 };
 
 QTEST_APPLESS_MAIN(TestPlaceboMovitBlur)

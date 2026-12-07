@@ -1,0 +1,489 @@
+// Copyright (C) 2026 Meltytech, LLC
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// FIR Wiener deconvolution, the same filter as movit.sharpen
+// (DeconvolutionSharpenEffect). A circular disk and a Gaussian are combined
+// into an assumed blur, a radial autocorrelation is built from `correlation`,
+// `noise` is added at the origin, and the folded normal equations are solved
+// with Cholesky. The resulting quadrant is applied with the same four-way
+// symmetry as the Movit fragment shader.
+//
+// The solve runs in one 128-thread compute workgroup into a storage buffer,
+// then a fragment pass samples it. matrix_size is a uniform, so one shader
+// covers every size up to the Refocus limit of 25. Sizes below 1 use a 1x1
+// kernel. This is float32 and is not the Eigen factorization, so the picture
+// is not pixel-identical to Movit. Samples are integer texel offsets through
+// clamp-to-edge bilinear (exact at texel centers); there is no sub-texel
+// quantization. MAIN is already premultiplied in the encoded transfer, and
+// the renderer divides by alpha once on the way out. This hook unpremultiplies,
+// linearizes, premultiplies in linear light, convolves, then writes encoded
+// premultiplied samples. A per-channel FIR commutes with a linear primary mix,
+// so there is no sRGB primary round-trip.
+
+//!PARAM matrix_size
+//!DESC Deconvolution matrix radius (kernel is 2N+1)
+//!TYPE DYNAMIC int
+//!MINIMUM 0
+//!MAXIMUM 25
+5
+
+//!PARAM circle_radius
+//!DESC Radius of the circular part of the assumed blur
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+2.0
+
+//!PARAM gaussian_radius
+//!DESC Sigma of the Gaussian part of the assumed blur
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+0.0
+
+//!PARAM correlation
+//!DESC Autocorrelation of the modelled input
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+0.95
+
+//!PARAM noise
+//!DESC Uncorrelated noise added to the center of the output autocorrelation
+//!TYPE DYNAMIC float
+//!MINIMUM 0
+0.01
+
+//!BUFFER kern
+//!STORAGE
+//!VAR uint k_magic0
+//!VAR uint k_magic1
+//!VAR int k_R
+//!VAR float k_circle
+//!VAR float k_gauss_r
+//!VAR float k_corr
+//!VAR float k_noise
+//!VAR float k_w[676]
+//!VAR float k_h[2601]
+//!VAR float k_gauss[10201]
+//!VAR float k_hh[10201]
+//!VAR float k_rvv[10201]
+//!VAR float k_ruu[40401]
+//!VAR float k_ruv[2601]
+//!VAR float k_rhs[676]
+//!VAR float k_m[456976]
+
+//!HOOK MAIN
+//!BIND HOOKED
+//!SAVE SRC
+//!DESC movit sharpen linearize
+
+vec4 hook() {
+    vec4 c = HOOKED_tex(HOOKED_pos);
+    if (c.a > 1e-6)
+        c.rgb /= c.a;
+    else
+        c.rgb = vec3(0.0);
+    c = linearize(c);
+    c.rgb *= c.a;
+    return c;
+}
+
+//!HOOK MAIN
+//!BIND kern
+//!SAVE KPASS
+//!DESC movit sharpen kernel
+//!WIDTH 16
+//!HEIGHT 8
+//!COMPUTE 16 8
+
+const float PI = 3.141592653589793;
+const uint KERN_MAGIC0 = 0x53485250u;
+const uint KERN_MAGIC1 = 0x4b45524eu;
+
+float circle_integral(float a, float r) {
+    if (a <= 0.0)
+        return 0.0;
+    if (a >= r)
+        return 0.25 * PI * r * r;
+    return 0.5 * (a * sqrt(max(r * r - a * a, 0.0)) + r * r * asin(clamp(a / r, -1.0, 1.0)));
+}
+
+// Fraction of the pixel square (ix, iy) covered by a disk of radius r.
+float circle_coverage(int ix, int iy, float r) {
+    if (r < 1e-3)
+        return (ix == 0 && iy == 0) ? 1.0 : 0.0;
+
+    float minx;
+    float maxx;
+    float miny;
+    float maxy;
+    if (ix == 0) {
+        minx = 0.0;
+        maxx = 0.5;
+    } else {
+        minx = abs(ix) - 0.5;
+        maxx = abs(ix) + 0.5;
+    }
+    if (iy == 0) {
+        miny = 0.0;
+        maxy = 0.5;
+    } else {
+        miny = abs(iy) - 0.5;
+        maxy = abs(iy) + 0.5;
+    }
+
+    if (minx * minx + miny * miny > r * r)
+        return 0.0;
+    if (maxx * maxx + maxy * maxy < r * r)
+        return 1.0;
+
+    float mid1 = (maxy >= r) ? minx : sqrt(max(r * r - maxy * maxy, 0.0));
+    float mid2 = sqrt(max(r * r - miny * miny, 0.0));
+    mid1 = clamp(mid1, minx, maxx);
+    mid2 = clamp(mid2, mid1, maxx);
+
+    float covered = (maxy - miny) * (mid1 - minx);
+    covered += circle_integral(mid2, r) - circle_integral(mid1, r);
+    covered -= miny * (mid2 - mid1);
+    return covered / ((maxx - minx) * (maxy - miny));
+}
+
+float corr_at(int x, int y) {
+    float d = length(vec2(float(x), float(y)));
+    if (d == 0.0)
+        return 1.0;
+    if (correlation <= 0.0)
+        return 0.0;
+    return pow(correlation, d);
+}
+
+// ids: 0 h, 1 gauss, 2 hh, 3 ruu, 4 rvv, 5 ruv
+float ld(int id, int i) {
+    if (id == 0) return k_h[i];
+    if (id == 1) return k_gauss[i];
+    if (id == 2) return k_hh[i];
+    if (id == 3) return k_ruu[i];
+    if (id == 4) return k_rvv[i];
+    return k_ruv[i];
+}
+
+void st(int id, int i, float v) {
+    if (id == 0) k_h[i] = v;
+    else if (id == 1) k_gauss[i] = v;
+    else if (id == 2) k_hh[i] = v;
+    else if (id == 3) k_ruu[i] = v;
+    else if (id == 4) k_rvv[i] = v;
+    else k_ruv[i] = v;
+}
+
+// 'Valid' correlation. Every matrix here is symmetric, so correlation and
+// convolution match. arows/acols are the tight strides of each buffer.
+void central_conv(int srcA, int srcB, int dst, int arows, int acols, int brows, int bcols,
+                  int tid, int nt) {
+    int orows = arows - brows + 1;
+    int ocols = acols - bcols + 1;
+    int nout = orows * ocols;
+    for (int i = tid; i < nout; i += nt) {
+        int oy = i / ocols;
+        int ox = i - oy * ocols;
+        int yr = oy + brows - 1;
+        int xr = ox + bcols - 1;
+        float s = 0.0;
+        for (int ya = yr - brows + 1; ya <= yr; ya++) {
+            for (int xa = xr - bcols + 1; xa <= xr; xa++) {
+                s += ld(srcA, ya * acols + xa) * ld(srcB, (yr - ya) * bcols + (xr - xa));
+            }
+        }
+        st(dst, oy * ocols + ox, s);
+    }
+}
+
+void full_conv(int srcA, int srcB, int dst, int arows, int acols, int brows, int bcols,
+               int tid, int nt) {
+    int orows = arows + brows - 1;
+    int ocols = acols + bcols - 1;
+    int nout = orows * ocols;
+    for (int i = tid; i < nout; i += nt) {
+        int yr = i / ocols;
+        int xr = i - yr * ocols;
+        int ya0 = max(yr - brows + 1, 0);
+        int ya1 = min(yr, arows - 1);
+        int xa0 = max(xr - bcols + 1, 0);
+        int xa1 = min(xr, acols - 1);
+        float s = 0.0;
+        for (int ya = ya0; ya <= ya1; ya++) {
+            for (int xa = xa0; xa <= xa1; xa++) {
+                s += ld(srcA, ya * acols + xa) * ld(srcB, (yr - ya) * bcols + (xr - xa));
+            }
+        }
+        st(dst, yr * ocols + xr, s);
+    }
+}
+
+void cholesky(int n, int tid, int nt) {
+    for (int j = 0; j < n; j++) {
+        if (tid == 0) {
+            float s = k_m[j * n + j];
+            for (int k = 0; k < j; k++) {
+                float l = k_m[j * n + k];
+                s -= l * l;
+            }
+            k_m[j * n + j] = sqrt(max(s, 1e-20));
+        }
+        memoryBarrierBuffer();
+        barrier();
+        for (int i = j + 1 + tid; i < n; i += nt) {
+            float s = k_m[i * n + j];
+            for (int k = 0; k < j; k++)
+                s -= k_m[i * n + k] * k_m[j * n + k];
+            k_m[i * n + j] = s / k_m[j * n + j];
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
+}
+
+void build_inputs(int R, int tid, int nt) {
+    int H = 2 * R + 1;
+    int G = 4 * R + 1;
+    int U = 8 * R + 1;
+
+    int nh = H * H;
+    for (int i = tid; i < nh; i += nt) {
+        int y = i / H;
+        int x = i - y * H;
+        k_h[i] = circle_coverage(x - R, y - R, circle_radius);
+    }
+
+    int ng = G * G;
+    for (int i = tid; i < ng; i += nt) {
+        int y = i / G;
+        int x = i - y * G;
+        int dx = x - 2 * R;
+        int dy = y - 2 * R;
+        float val;
+        if (gaussian_radius < 1e-3)
+            val = (dx == 0 && dy == 0) ? 1.0 : 0.0;
+        else
+            val = exp(-(float(dx * dx + dy * dy)) / (2.0 * gaussian_radius * gaussian_radius));
+        k_gauss[i] = val;
+    }
+
+    int nu = U * U;
+    for (int i = tid; i < nu; i += nt) {
+        int y = i / U;
+        int x = i - y * U;
+        k_ruu[i] = corr_at(x - 4 * R, y - 4 * R);
+    }
+}
+
+void normalize_h(int H) {
+    int n = H * H;
+    float s = 0.0;
+    for (int i = 0; i < n; i++)
+        s += k_h[i];
+    float inv = (abs(s) > 1e-20) ? (1.0 / s) : 0.0;
+    for (int i = 0; i < n; i++)
+        k_h[i] *= inv;
+}
+
+void copy_center_and_noise(int R) {
+    int G = 4 * R + 1;
+    int U = 8 * R + 1;
+    int off = 2 * R;
+    k_rvv[off * G + off] += noise;
+    for (int y = 0; y < G; y++) {
+        for (int x = 0; x < G; x++)
+            k_gauss[y * G + x] = k_ruu[(off + y) * U + (off + x)];
+    }
+}
+
+void fill_system(int R, int tid, int nt) {
+    int stride = R + 1;
+    int n = stride * stride;
+    int H = 2 * R + 1;
+    int G = 4 * R + 1;
+
+    for (int row = tid; row < n; row += nt) {
+        int foi = row / stride;
+        int foj = row - foi * stride;
+        int row_off = row * n;
+        for (int col = 0; col < n; col++)
+            k_m[row_off + col] = 0.0;
+
+        int oi_count = (foi == 0) ? 1 : 2;
+        int oj_count = (foj == 0) ? 1 : 2;
+        float rhs = 0.0;
+        for (int ai = 0; ai < oi_count; ai++) {
+            int oi = (ai == 0) ? (R - foi) : (R + foi);
+            for (int aj = 0; aj < oj_count; aj++) {
+                int oj = (aj == 0) ? (R - foj) : (R + foj);
+                for (int ii = 0; ii < H; ii++) {
+                    int fii = abs(ii - R);
+                    int dy = ii - oi + 2 * R;
+                    for (int ij = 0; ij < H; ij++) {
+                        int fij = abs(ij - R);
+                        int col = fii * stride + fij;
+                        int dx = ij - oj + 2 * R;
+                        k_m[row_off + col] += k_rvv[dy * G + dx];
+                    }
+                }
+                rhs += k_ruv[oi * H + oj];
+            }
+        }
+        k_rhs[row] = rhs;
+    }
+}
+
+void solve_and_store(int R) {
+    int stride = R + 1;
+    int n = stride * stride;
+    for (int i = 0; i < n; i++) {
+        float s = k_rhs[i];
+        for (int k = 0; k < i; k++)
+            s -= k_m[i * n + k] * k_rhs[k];
+        k_rhs[i] = s / k_m[i * n + i];
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        float s = k_rhs[i];
+        for (int k = i + 1; k < n; k++)
+            s -= k_m[k * n + i] * k_rhs[k];
+        k_rhs[i] = s / k_m[i * n + i];
+    }
+
+    float sum = 0.0;
+    for (int y = 0; y <= R; y++) {
+        for (int x = 0; x <= R; x++) {
+            float g = k_rhs[y * stride + x];
+            if (y == 0 && x == 0)
+                sum += g;
+            else if (y == 0 || x == 0)
+                sum += 2.0 * g;
+            else
+                sum += 4.0 * g;
+        }
+    }
+    float inv = (abs(sum) > 1e-20) ? (1.0 / sum) : 0.0;
+    for (int i = 0; i < n; i++)
+        k_w[i] = k_rhs[i] * inv;
+}
+
+void hook() {
+    int tid = int(gl_LocalInvocationIndex);
+    int nt = int(gl_WorkGroupSize.x * gl_WorkGroupSize.y);
+    int R = clamp(matrix_size, 0, 25);
+    int H = 2 * R + 1;
+    int G = 4 * R + 1;
+    int U = 8 * R + 1;
+
+    bool cached = (k_magic0 == KERN_MAGIC0 && k_magic1 == KERN_MAGIC1
+                   && k_R == R
+                   && k_circle == circle_radius
+                   && k_gauss_r == gaussian_radius
+                   && k_corr == correlation
+                   && k_noise == noise);
+    barrier();
+    if (cached) {
+        imageStore(out_image, ivec2(gl_GlobalInvocationID.xy), vec4(0.0));
+        return;
+    }
+
+    build_inputs(R, tid, nt);
+    memoryBarrierBuffer();
+    barrier();
+
+    // Blur impulse: gaussian (G) convolved with the disk (H) -> H.
+    central_conv(1, 0, 5, G, G, H, H, tid, nt);
+    memoryBarrierBuffer();
+    barrier();
+
+    if (tid == 0) {
+        for (int i = 0; i < H * H; i++)
+            k_h[i] = k_ruv[i];
+        normalize_h(H);
+    }
+    memoryBarrierBuffer();
+    barrier();
+
+    full_conv(0, 0, 2, H, H, H, H, tid, nt);
+    memoryBarrierBuffer();
+    barrier();
+
+    // r_vv is (U) with (G) -> G. r_uv is the center window of r_uu with h.
+    central_conv(3, 2, 4, U, U, G, G, tid, nt);
+    memoryBarrierBuffer();
+    barrier();
+
+    if (tid == 0)
+        copy_center_and_noise(R);
+    memoryBarrierBuffer();
+    barrier();
+
+    central_conv(1, 0, 5, G, G, H, H, tid, nt);
+    memoryBarrierBuffer();
+    barrier();
+
+    fill_system(R, tid, nt);
+    memoryBarrierBuffer();
+    barrier();
+
+    cholesky((R + 1) * (R + 1), tid, nt);
+
+    if (tid == 0) {
+        solve_and_store(R);
+        k_R = R;
+        k_circle = circle_radius;
+        k_gauss_r = gaussian_radius;
+        k_corr = correlation;
+        k_noise = noise;
+        k_magic0 = KERN_MAGIC0;
+        k_magic1 = KERN_MAGIC1;
+    }
+    memoryBarrierBuffer();
+    barrier();
+
+    imageStore(out_image, ivec2(gl_GlobalInvocationID.xy), vec4(0.0));
+}
+
+//!HOOK MAIN
+//!BIND SRC
+//!BIND kern
+//!DESC movit sharpen
+
+vec4 hook() {
+    int R = clamp(matrix_size, 0, 25);
+    int stride = R + 1;
+    vec4 sum = k_w[0] * SRC_texOff(vec2(0.0));
+
+    for (int x = 1; x <= 25; x++) {
+        if (x > R)
+            break;
+        float w = k_w[x];
+        sum += w * (SRC_texOff(vec2(float(-x), 0.0)) + SRC_texOff(vec2(float(x), 0.0)));
+    }
+    for (int y = 1; y <= 25; y++) {
+        if (y > R)
+            break;
+        float w = k_w[y * stride];
+        sum += w * (SRC_texOff(vec2(0.0, float(-y))) + SRC_texOff(vec2(0.0, float(y))));
+    }
+    for (int y = 1; y <= 25; y++) {
+        if (y > R)
+            break;
+        for (int x = 1; x <= 25; x++) {
+            if (x > R)
+                break;
+            float w = k_w[y * stride + x];
+            sum += w * (SRC_texOff(vec2(float(-x), float(-y))) + SRC_texOff(vec2(float(x), float(-y)))
+                        + SRC_texOff(vec2(float(-x), float(y))) + SRC_texOff(vec2(float(x), float(y))));
+        }
+    }
+
+    if (sum.a > 1e-6) {
+        sum.rgb /= sum.a;
+        sum = delinearize(sum);
+        sum.a = clamp(sum.a, 0.0, 1.0);
+        sum.rgb *= sum.a;
+    } else {
+        sum = vec4(0.0);
+    }
+    return sum;
+}
