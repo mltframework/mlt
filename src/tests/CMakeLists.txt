@@ -105,7 +105,8 @@ if(MOD_PLACEBO)
     add_qt_test(TEST_NAME placebo_movit_blur)
     add_qt_test(TEST_NAME placebo_crop)
     add_qt_test(TEST_NAME placebo_rect)
-    foreach(_test placebo placebo_deinterlace placebo_luma_mix placebo_movit_blur placebo_crop placebo_rect)
+    add_qt_test(TEST_NAME placebo_lut3d)
+    foreach(_test placebo placebo_deinterlace placebo_luma_mix placebo_movit_blur placebo_crop placebo_rect placebo_lut3d)
       add_dependencies(test_${_test} mltplacebo mltcore)
     endforeach()
     if(TARGET placebo_movit_blur_hook)
@@ -114,6 +115,7 @@ if(MOD_PLACEBO)
     set_property(
       TEST "QtTest:placebo" "QtTest:placebo_deinterlace" "QtTest:placebo_luma_mix"
            "QtTest:placebo_movit_blur" "QtTest:placebo_crop" "QtTest:placebo_rect"
+           "QtTest:placebo_lut3d"
       APPEND PROPERTY ENVIRONMENT
         "MLT_REPOSITORY=${MLT_MODULE_OUTPUT_DIRECTORY}"
         "MLT_DATA=${MLT_DATA_OUTPUT_DIRECTORY}"
@@ -124,6 +126,7 @@ if(MOD_PLACEBO)
       set_property(
         TEST "QtTest:placebo" "QtTest:placebo_deinterlace" "QtTest:placebo_luma_mix"
               "QtTest:placebo_movit_blur" "QtTest:placebo_crop" "QtTest:placebo_rect"
+              "QtTest:placebo_lut3d"
         APPEND PROPERTY ENVIRONMENT_MODIFICATION
           "LD_LIBRARY_PATH=path_list_prepend:${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
       )
