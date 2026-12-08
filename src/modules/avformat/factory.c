@@ -44,6 +44,7 @@ extern mlt_link link_swresample_init(mlt_profile profile, mlt_service_type, cons
 
 // ffmpeg Header files
 #include "mltavformat_export.h"
+#include "vulkan_image.h"
 #include <libavcodec/avcodec.h>
 #ifdef USE_AVDEVICE
 #include <libavdevice/avdevice.h>
@@ -362,7 +363,7 @@ static mlt_properties avfilter_metadata(mlt_service_type type, const char *id, v
         return NULL;
 
     mlt_properties metadata = mlt_properties_new();
-    mlt_properties_set_double(metadata, "schema_version", 7.2);
+    mlt_properties_set_double(metadata, "schema_version", 7.3);
     mlt_properties_set(metadata, "title", f->name);
     mlt_properties_set(metadata, "version", LIBAVFILTER_IDENT);
     mlt_properties_set(metadata, "identifier", id);
@@ -398,6 +399,19 @@ static mlt_properties avfilter_metadata(mlt_service_type type, const char *id, v
             copy_list_property(metadata,
                                "image_formats",
                                mlt_properties_get_data(info, "image_formats", NULL));
+        }
+    }
+    if (!mlt_properties_get_data(metadata, "image_formats", NULL)
+        && avformat_avfilter_is_vulkan(f->name)) {
+        mlt_properties formats = mlt_properties_new();
+        if (formats) {
+            mlt_properties_set(formats, "0", "vulkan");
+            mlt_properties_set_data(metadata,
+                                    "image_formats",
+                                    formats,
+                                    0,
+                                    (mlt_destructor) mlt_properties_close,
+                                    NULL);
         }
     }
     if (f->priv_class) {

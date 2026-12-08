@@ -249,7 +249,7 @@ FFMPEG_TO_MLT_MAPPINGS = {
         "vaapi": "none",
         "vdpau": "none",
         "videotoolbox": "none",
-        "vulkan": "none",
+        "vulkan": "vulkan",
         "vuya": "none",
         "vuyx": "none",
         "vyu444": "none",
@@ -1024,7 +1024,7 @@ def map_formats(ffmpeg_enums, mapping):
 # =========================================================================
 def is_likely_hardware_filter(filter_name):
     """Heuristic: check if filter name suggests hardware acceleration."""
-    hw_patterns = ['_qsv', '_vaapi', '_videotoolbox', '_cuda', '_opencl', '_vulkan', 'coreimage']
+    hw_patterns = ['_qsv', '_vaapi', '_videotoolbox', '_cuda', '_opencl', 'coreimage']
     return any(pattern in filter_name for pattern in hw_patterns)
 
 
@@ -1063,7 +1063,10 @@ def main():
             # Could not find source file - check if it's likely hardware-accelerated
             # based on naming pattern
             entry = {'metadata_only': False, 'format_agnostic': False, 'hardware_only': False}
-            if is_likely_hardware_filter(name):
+            if name.endswith('_vulkan'):
+                entry['image_formats'] = ['vulkan']
+                stats['static_pix'] += 1
+            elif is_likely_hardware_filter(name):
                 entry['hardware_only'] = True
                 stats['hardware_only'] += 1
             else:
@@ -1083,8 +1086,12 @@ def main():
             # If both audio and video format enums are None (not empty lists, but None),
             # it means the filter accepts all formats dynamically - mark as format_agnostic
             if pix_enums is None and samp_enums is None:
-                entry['format_agnostic'] = True
-                stats['format_agnostic'] += 1
+                if name.endswith('_vulkan'):
+                    entry['image_formats'] = ['vulkan']
+                    stats['static_pix'] += 1
+                else:
+                    entry['format_agnostic'] = True
+                    stats['format_agnostic'] += 1
             else:
                 # Try to map the extracted formats
                 mlt_img = map_formats(pix_enums, video_map) if pix_enums is not None else []
