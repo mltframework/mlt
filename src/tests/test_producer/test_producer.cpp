@@ -99,6 +99,23 @@ private Q_SLOTS:
             std::unique_ptr<Frame> frame(producer.get_frame());
         }
     }
+
+    void SeekClearsFractionalSpeed()
+    {
+        Profile profile("dv_pal");
+        Producer producer(profile, "noise");
+        QVERIFY(producer.is_valid());
+        producer.set_speed(0.5);
+        std::unique_ptr<Frame> frame(producer.get_frame());
+        QCOMPARE(int(producer.position()), 0);
+        // Seeking away and back must start the playback over, as a fresh 0.5x playback would.
+        producer.seek(10);
+        producer.seek(0);
+        for (int expected : {0, 0, 1, 1, 2}) {
+            QCOMPARE(int(producer.position()), expected);
+            frame.reset(producer.get_frame());
+        }
+    }
 };
 
 QTEST_APPLESS_MAIN(TestProducer)

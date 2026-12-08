@@ -339,6 +339,10 @@ mlt_properties mlt_producer_properties(mlt_producer self)
 
 int mlt_producer_seek(mlt_producer self, mlt_position position)
 {
+    // A seek starts the playback over: drop the fraction kept by mlt_producer_prepare_next(),
+    // which sets it again after its own seek.
+    mlt_properties_clear(MLT_PRODUCER_PROPERTIES(self), "_fraction");
+
     if (self->seek) {
         return self->seek(self, position);
     }
@@ -627,8 +631,8 @@ void mlt_producer_prepare_next(mlt_producer self)
         return;
     }
     // Keep the fractional part of the position, otherwise speeds like 1.5 or 0.5
-    // are truncated to whole frames (1.5 plays at 1, 0.5 never moves). The fraction is only kept
-    // while nobody else moved the producer.
+    // are truncated to whole frames (1.5 plays at 1, 0.5 never moves). Any other seek clears the
+    // fraction.
     mlt_properties properties = MLT_PRODUCER_PROPERTIES(self);
     double position = mlt_producer_position(self);
     if (mlt_properties_get_position(properties, "_fraction_position") == mlt_producer_position(self))
