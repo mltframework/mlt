@@ -86,12 +86,14 @@ static void property_changed(mlt_service owner, mlt_link self, mlt_event_data ev
             const AVOption *opt
                 = av_opt_find(pdata->avfilter_ctx->priv, name + PARAM_PREFIX_LEN, 0, 0, 0);
 #if LIBAVUTIL_VERSION_INT >= ((56 << 16) + (35 << 8) + 101)
-            pdata->reset = opt
-                           && !(animatable_avoption(opt)
-                                && mlt_properties_is_anim(MLT_LINK_PROPERTIES(self), name));
+            pdata->reset |= opt
+                            && !(animatable_avoption(opt)
+                                 && mlt_properties_is_anim(MLT_LINK_PROPERTIES(self), name));
 #else
-            pdata->reset = opt && !mlt_properties_is_anim(MLT_LINK_PROPERTIES(self), name);
+            pdata->reset |= opt && !mlt_properties_is_anim(MLT_LINK_PROPERTIES(self), name);
 #endif
+        } else {
+            pdata->reset = 1;
         }
         mlt_service_unlock(MLT_LINK_SERVICE(self));
     }
@@ -407,6 +409,14 @@ static void init_audio_filtergraph(mlt_link self,
         mlt_log_error(self, "Cannot init filter\n");
         goto fail;
     }
+    if (pdata->avfilter_ctx->nb_inputs != 1 || pdata->avfilter_ctx->nb_outputs != 1) {
+        mlt_log_error(self,
+                      "Filter %s requires 1 input and 1 output (got %u in, %u out)\n",
+                      pdata->avfilter->name,
+                      pdata->avfilter_ctx->nb_inputs,
+                      pdata->avfilter_ctx->nb_outputs);
+        goto fail;
+    }
 
     // Connect the filters
     ret = avfilter_link(pdata->avbuffsrc_ctx, 0, pdata->avfilter_ctx, 0);
@@ -431,6 +441,9 @@ static void init_audio_filtergraph(mlt_link self,
 
 fail:
     avfilter_graph_free(&pdata->avfilter_graph);
+    pdata->avbuffsrc_ctx = NULL;
+    pdata->avbuffsink_ctx = NULL;
+    pdata->avfilter_ctx = NULL;
 }
 
 static void init_image_filtergraph(mlt_link self,
@@ -610,6 +623,14 @@ static void init_image_filtergraph(mlt_link self,
         mlt_log_error(self, "Cannot init scale filter: %s\n", av_err2str(ret));
         goto fail;
     }
+    if (pdata->avfilter_ctx->nb_inputs != 1 || pdata->avfilter_ctx->nb_outputs != 1) {
+        mlt_log_error(self,
+                      "Filter %s requires 1 input and 1 output (got %u in, %u out)\n",
+                      pdata->avfilter->name,
+                      pdata->avfilter_ctx->nb_inputs,
+                      pdata->avfilter_ctx->nb_outputs);
+        goto fail;
+    }
 
     // Initialize the scale filter context
     pdata->scale_ctx = avfilter_graph_alloc_filter(pdata->avfilter_graph, scale, "scale");
@@ -732,6 +753,11 @@ static void init_image_filtergraph(mlt_link self,
 fail:
     mlt_properties_close(p);
     avfilter_graph_free(&pdata->avfilter_graph);
+    pdata->avbuffsrc_ctx = NULL;
+    pdata->avbuffsink_ctx = NULL;
+    pdata->avfilter_ctx = NULL;
+    pdata->scale_ctx = NULL;
+    pdata->pad_ctx = NULL;
 }
 
 static mlt_position get_position(mlt_link self, mlt_frame frame)
@@ -1204,10 +1230,13 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
     }
 
     private_data *pdata = (private_data *) self->child;
-    if (avfilter_pad_get_type(pdata->avfilter->inputs, 0) == AVMEDIA_TYPE_VIDEO) {
+    enum AVMediaType media_type = pdata->avfilter->outputs
+                                      ? avfilter_pad_get_type(pdata->avfilter->outputs, 0)
+                                      : AVMEDIA_TYPE_UNKNOWN;
+    if (media_type == AVMEDIA_TYPE_VIDEO) {
         mlt_frame_push_service(*frame, self);
         mlt_frame_push_get_image(*frame, link_get_image);
-    } else if (avfilter_pad_get_type(pdata->avfilter->inputs, 0) == AVMEDIA_TYPE_AUDIO) {
+    } else if (media_type == AVMEDIA_TYPE_AUDIO) {
         mlt_frame_push_audio(*frame, self);
         mlt_frame_push_audio(*frame, link_get_audio);
     }

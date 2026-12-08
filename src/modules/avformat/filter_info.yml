@@ -274,7 +274,9 @@ avgblur:
     - rgba64
     - rgba
 avgblur_opencl: ""  # hardware only
-avgblur_vulkan: ""  # hardware only
+avgblur_vulkan:
+  image_formats:
+    - vulkan
 axcorrelate:
   audio_formats:
     - f32le
@@ -351,7 +353,9 @@ blackdetect:
     - yuv420p10
     - rgb
     - rgba64
-blackdetect_vulkan: ""  # hardware only
+blackdetect_vulkan:
+  image_formats:
+    - vulkan
 blackframe: ""  # metadata only
 blend:
   image_formats:
@@ -363,7 +367,9 @@ blend:
     - yuv420p10
     - yuv422p16
     - rgba64
-blend_vulkan: ""  # hardware only
+blend_vulkan:
+  image_formats:
+    - vulkan
 blockdetect: ""  # metadata only
 blurdetect: ""  # metadata only
 bm3d:
@@ -395,7 +401,9 @@ bwdif:
     - rgba64
     - rgba
 bwdif_cuda: ""  # hardware only
-bwdif_vulkan: ""  # hardware only
+bwdif_vulkan:
+  image_formats:
+    - vulkan
 cas:
   image_formats:
     - rgb
@@ -412,7 +420,9 @@ channelsplit: ""  # format agnostic
 chorus:
   audio_formats:
     - f32le
-chromaber_vulkan: ""  # hardware only
+chromaber_vulkan:
+  image_formats:
+    - vulkan
 chromahold:
   image_formats:
     - yuv420p
@@ -895,7 +905,9 @@ firequalizer:
 flanger:
   audio_formats:
     - f32le
-flip_vulkan: ""  # hardware only
+flip_vulkan:
+  image_formats:
+    - vulkan
 floodfill:
   image_formats:
     - rgb
@@ -944,7 +956,9 @@ gblur:
     - rgb
     - rgba64
     - rgba
-gblur_vulkan: ""  # hardware only
+gblur_vulkan:
+  image_formats:
+    - vulkan
 geq:
   image_formats:
     - yuv444p10
@@ -996,7 +1010,9 @@ headphone:
   audio_formats:
     - f32le
 hflip: ""  # format agnostic
-hflip_vulkan: ""  # hardware only
+hflip_vulkan:
+  image_formats:
+    - vulkan
 highpass:
   audio_formats:
     - s16
@@ -1106,7 +1122,9 @@ interlace:
     - yuv420p10
     - yuv422p16
     - rgb
-interlace_vulkan: ""  # hardware only
+interlace_vulkan:
+  image_formats:
+    - vulkan
 interleave: ""  # format agnostic
 join: ""  # format agnostic
 kerndeint:
@@ -1418,7 +1436,9 @@ nlmeans_opencl:
     - yuv420p
     - yuv444p10
     - rgb
-nlmeans_vulkan: ""  # hardware only
+nlmeans_vulkan:
+  image_formats:
+    - vulkan
 nnedi:
   image_formats:
     - rgb
@@ -1463,7 +1483,9 @@ overlay_qsv:
     - yuv420p10
     - yuv422
 overlay_vaapi: ""  # hardware only
-overlay_vulkan: ""  # hardware only
+overlay_vulkan:
+  image_formats:
+    - vulkan
 owdenoise:
   image_formats:
     - yuv444p10
@@ -1669,9 +1691,13 @@ scale_npp:
 scale_qsv: ""  # hardware only
 scale_vaapi: ""  # format agnostic
 scale_vt: ""  # hardware only
-scale_vulkan: ""  # hardware only
+scale_vulkan:
+  image_formats:
+    - vulkan
 scdet: ""  # metadata only
-scdet_vulkan: ""  # hardware only
+scdet_vulkan:
+  image_formats:
+    - vulkan
 scharr:
   image_formats:
     - yuv444p10
@@ -1958,7 +1984,9 @@ transpose_npp:
 transpose_opencl: ""  # hardware only
 transpose_vaapi: ""  # format agnostic
 transpose_vt: ""  # hardware only
-transpose_vulkan: ""  # hardware only
+transpose_vulkan:
+  image_formats:
+    - vulkan
 treble:
   audio_formats:
     - s16
@@ -1998,6 +2026,9 @@ v360:
     - rgb
     - rgba64
     - rgba
+v360_vulkan:
+  image_formats:
+    - vulkan
 vaguedenoiser:
   image_formats:
     - rgb
@@ -2029,7 +2060,9 @@ vectorscope:
     - yuv420p10
     - yuv422p16
 vflip: ""  # format agnostic
-vflip_vulkan: ""  # hardware only
+vflip_vulkan:
+  image_formats:
+    - vulkan
 vfrdet: ""  # metadata only
 vibrance:
   image_formats:
@@ -2116,7 +2149,9 @@ xfade:
     - rgba
     - rgba64
 xfade_opencl: ""  # hardware only
-xfade_vulkan: ""  # hardware only
+xfade_vulkan:
+  image_formats:
+    - vulkan
 xmedian:
   image_formats:
     - rgb

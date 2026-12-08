@@ -719,6 +719,131 @@ private Q_SLOTS:
         QVERIFY(decoded.is_valid());
         QCOMPARE(centerColor(decoded, 0), 0);
     }
+
+    void V360VulkanSingleInput()
+    {
+        Profile profile;
+        profile.set_width(256);
+        profile.set_height(128);
+        profile.set_frame_rate(25, 1);
+        profile.set_progressive(1);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(2, 1);
+        profile.set_colorspace(709);
+        profile.set_explicit(1);
+
+        Filter v360(profile, "avfilter.v360_vulkan");
+        if (!v360.is_valid())
+            QSKIP("avfilter.v360_vulkan is unavailable");
+
+        mlt_properties meta = mlt_repository_metadata(mlt_factory_repository(),
+                                                      mlt_service_filter_type,
+                                                      "avfilter.v360_vulkan");
+        QVERIFY(meta != nullptr);
+        mlt_properties tags = static_cast<mlt_properties>(
+            mlt_properties_get_data(meta, "tags", nullptr));
+        QVERIFY(tags != nullptr);
+        QCOMPARE(QString::fromUtf8(mlt_properties_get(tags, "0")), QStringLiteral("Video"));
+        mlt_properties imageFormats = static_cast<mlt_properties>(
+            mlt_properties_get_data(meta, "image_formats", nullptr));
+        QVERIFY(imageFormats != nullptr);
+        QCOMPARE(QString::fromUtf8(mlt_properties_get(imageFormats, "0")), QStringLiteral("vulkan"));
+
+        Link v360Link("avfilter.v360_vulkan");
+        QVERIFY(v360Link.is_valid());
+        mlt_properties linkMeta = mlt_repository_metadata(mlt_factory_repository(),
+                                                          mlt_service_link_type,
+                                                          "avfilter.v360_vulkan");
+        QVERIFY(linkMeta != nullptr);
+        mlt_properties linkTags = static_cast<mlt_properties>(
+            mlt_properties_get_data(linkMeta, "tags", nullptr));
+        QVERIFY(linkTags != nullptr);
+        QCOMPARE(QString::fromUtf8(mlt_properties_get(linkTags, "0")), QStringLiteral("Video"));
+
+        Filter publisher(profile, "placebo.render");
+        if (!publisher.is_valid())
+            QSKIP("placebo.render is unavailable");
+
+        Producer red(profile, "color", "red");
+        QVERIFY(red.is_valid());
+        QCOMPARE(red.attach(publisher), 0);
+        v360.set("av.input", "equirect");
+        v360.set("av.output", "flat");
+        v360.set("av.w", 128);
+        v360.set("av.h", 64);
+        QCOMPARE(red.attach(v360), 0);
+
+        // Single-input usage succeeds and outputs the requested projection size.
+        {
+            QScopedPointer<Frame> frame(red.get_frame());
+            QVERIFY(frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 256;
+            int height = 128;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image != nullptr);
+            QCOMPARE(format, mlt_image_vulkan);
+            QCOMPARE(width, 128);
+            QCOMPARE(height, 64);
+        }
+
+        // Multi-input mode (gopromax) is rejected cleanly without crashing.
+        v360.set("av.input", "gopromax");
+        {
+            QScopedPointer<Frame> frame(red.get_frame());
+            QVERIFY(frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 256;
+            int height = 128;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image != nullptr);
+            QCOMPARE(format, mlt_image_vulkan);
+            QCOMPARE(width, 256);
+            QCOMPARE(height, 128);
+        }
+
+        // Switching back to single-input mode recovers cleanly.
+        v360.set("av.input", "equirect");
+        {
+            QScopedPointer<Frame> frame(red.get_frame());
+            QVERIFY(frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 256;
+            int height = 128;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image != nullptr);
+            QCOMPARE(format, mlt_image_vulkan);
+            QCOMPARE(width, 128);
+            QCOMPARE(height, 64);
+        }
+
+        // Also exercise the avfilter link path on a chain.
+        Producer linkSrc(profile, "color", "blue");
+        QVERIFY(linkSrc.is_valid());
+        Filter linkPublisher(profile, "placebo.render");
+        QVERIFY(linkPublisher.is_valid());
+        QCOMPARE(linkSrc.attach(linkPublisher), 0);
+        Chain chain(profile);
+        QVERIFY(chain.is_valid());
+        chain.set_source(linkSrc);
+        v360Link.set("av.input", "equirect");
+        v360Link.set("av.output", "flat");
+        v360Link.set("av.w", 128);
+        v360Link.set("av.h", 64);
+        QCOMPARE(chain.attach(v360Link), 0);
+        {
+            QScopedPointer<Frame> frame(chain.get_frame());
+            QVERIFY(frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 256;
+            int height = 128;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image != nullptr);
+            QCOMPARE(format, mlt_image_vulkan);
+            QCOMPARE(width, 128);
+            QCOMPARE(height, 64);
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(TestModAvformat)

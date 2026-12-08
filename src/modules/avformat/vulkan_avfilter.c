@@ -220,6 +220,15 @@ static int configure_graph(avformat_vulkan_avfilter *self,
         mlt_log_error(NULL, "Vulkan avfilter %s init failed: %d\n", filter->name, err);
         goto fail;
     }
+    if (user->nb_inputs != 1 || user->nb_outputs != 1) {
+        mlt_log_error(NULL,
+                      "Vulkan avfilter %s requires 1 input and 1 output (got %u in, %u out)\n",
+                      filter->name,
+                      user->nb_inputs,
+                      user->nb_outputs);
+        err = AVERROR(EINVAL);
+        goto fail;
+    }
 
     sink = avfilter_graph_alloc_filter(graph, avfilter_get_by_name("buffersink"), "out");
     if (!sink) {
