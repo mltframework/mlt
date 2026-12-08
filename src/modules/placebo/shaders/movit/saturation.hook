@@ -1,0 +1,38 @@
+// Copyright (C) 2026 Meltytech, LLC
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// Saturation adjustment following Movit's SaturationEffect (movit.saturation).
+// Uses Rec. 709 luminance weights in linear light and linearly interpolates
+// (or extrapolates for saturation > 1) between grayscale and the input color.
+//
+// MAIN is already premultiplied in the encoded transfer, and the renderer
+// divides by alpha once on the way out. This hook unpremultiplies, linearizes,
+// adjusts saturation in straight linear light, delinearizes, and re-premultiplies.
+
+//!PARAM saturation
+//!DESC Saturation
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+1.0
+
+//!HOOK MAIN
+//!BIND HOOKED
+//!DESC movit saturation
+
+vec4 hook() {
+    vec4 c = HOOKED_tex(HOOKED_pos);
+    if (c.a <= 1e-6)
+        return vec4(0.0, 0.0, 0.0, c.a);
+
+    c.rgb /= c.a;
+    c = linearize(c);
+
+    float luminance = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float sat = max(saturation, 0.0);
+    c.rgb = mix(vec3(luminance), c.rgb, sat);
+    c.rgb = clamp(c.rgb, vec3(-65504.0), vec3(65504.0));
+
+    c = delinearize(c);
+    c.rgb *= c.a;
+    return c;
+}

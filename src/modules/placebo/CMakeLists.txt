@@ -12,7 +12,10 @@ add_library(mltplacebo MODULE
   factory.c
   filter_placebo_blend_mode.c
   filter_placebo_color_transform.c
+  filter_placebo_crop.c
   filter_placebo_deinterlace.c
+  filter_placebo_lut3d.c
+  filter_placebo_rect.c
   filter_placebo_render.c
   filter_placebo_scale.c
   filter_placebo_shader.c
@@ -22,6 +25,7 @@ add_library(mltplacebo MODULE
   transition_common.c transition_common.h
   gpu_context.c gpu_context.h
   gpu_frame.c gpu_frame.h
+  rect_geom.c rect_geom.h
   render_cache.c render_cache.h
   render_params.c render_params.h
   shader_service_id.c shader_service_id.h
@@ -79,7 +83,10 @@ install(TARGETS mltplacebo LIBRARY DESTINATION ${MLT_INSTALL_MODULE_DIR})
 set(PLACEBO_YML
   filter_placebo_blend_mode.yml
   filter_placebo_color_transform.yml
+  filter_placebo_crop.yml
   filter_placebo_deinterlace.yml
+  filter_placebo_lut3d.yml
+  filter_placebo_rect.yml
   filter_placebo_render.yml
   filter_placebo_scale.yml
   filter_placebo_shader.yml
@@ -98,6 +105,18 @@ endif()
 add_custom_target(placebo_movit_blur_hook ALL
   COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/shaders/movit/gen_blur_hook.cmake
   COMMENT "Generating placebo movit blur hook"
+  VERBATIM)
+# diffusion.hook repeats the same prefilter. A second ALL target runs the
+# script again and does not relink mltplacebo.
+add_custom_target(placebo_movit_diffusion_hook ALL
+  COMMAND ${CMAKE_COMMAND} -DHOOK_KIND=diffusion -P ${CMAKE_CURRENT_SOURCE_DIR}/shaders/movit/gen_blur_hook.cmake
+  COMMENT "Generating placebo movit diffusion hook"
+  VERBATIM)
+# glow.hook repeats the same prefilter. Another ALL target runs the script
+# again and does not relink mltplacebo.
+add_custom_target(placebo_movit_glow_hook ALL
+  COMMAND ${CMAKE_COMMAND} -DHOOK_KIND=glow -P ${CMAKE_CURRENT_SOURCE_DIR}/shaders/movit/gen_blur_hook.cmake
+  COMMENT "Generating placebo movit glow hook"
   VERBATIM)
 
 install(FILES ${PLACEBO_YML} DESTINATION ${MLT_INSTALL_DATA_DIR}/placebo)

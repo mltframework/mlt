@@ -1,0 +1,22 @@
+schema_version: 7.3
+type: filter
+identifier: placebo.crop
+title: Crop (libplacebo)
+version: 1
+copyright: Meltytech, LLC
+license: LGPLv2.1
+language: en
+description: Remove pixels from the edges of the video on the GPU.
+tags:
+  - Video
+  - Hidden
+notes: >
+  This filter is meant to be included as a normalizing filter attached
+  automatically by the loader and chain normalizers when another placebo
+  service has already published the GPU context. It does not create or publish
+  a context. Cropping occurs early in the processing stack so it can request
+  the full resolution of the source image. Use the core crop filter to set the
+  parameters of the crop operation.
+image_formats:
+  - private
+  - vulkan

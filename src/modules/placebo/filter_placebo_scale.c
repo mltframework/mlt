@@ -21,6 +21,7 @@
 #include "convert.h"
 #include "gpu_context.h"
 #include "gpu_frame.h"
+#include "rect_geom.h"
 #include "render_cache.h"
 #include "render_params.h"
 #include "tex_pool.h"
@@ -143,7 +144,21 @@ static int filter_get_image(mlt_frame frame,
         return mlt_frame_get_image(frame, image, format, width, height, writable);
     }
 
+    int has_rect = mlt_properties_get(properties, "resize.rect") != NULL;
+    mlt_rect rect = {0};
+    int fill = 1;
+    const char *halign = NULL;
+    const char *valign = NULL;
     int distort = mlt_properties_get_int(properties, "distort");
+    if (has_rect) {
+        rect = mlt_properties_get_rect(properties, "resize.rect");
+        if (mlt_properties_get(properties, "resize.fill"))
+            fill = mlt_properties_get_int(properties, "resize.fill");
+        distort = mlt_properties_get_int(properties, "resize.distort");
+        halign = mlt_properties_get(properties, "resize.halign");
+        valign = mlt_properties_get(properties, "resize.valign");
+    }
+
     int norm_w = profile ? profile->width : out_w;
     int norm_h = profile ? profile->height : out_h;
     int aspect_w = mlt_properties_get_int(properties, "meta.media.width");
@@ -153,20 +168,48 @@ static int filter_get_image(mlt_frame frame,
     int content_h = out_h;
     int off_x = 0;
     int off_y = 0;
+    pl_rect2df dst_crop = {0.f, 0.f, (float) out_w, (float) out_h};
+    int visible = 1;
     if (have_aspect) {
-        letterbox_rect(out_w,
-                       out_h,
-                       aspect_w,
-                       aspect_h,
-                       aspect_ratio,
-                       consumer_aspect,
-                       norm_w,
-                       norm_h,
-                       distort,
-                       &content_w,
-                       &content_h,
-                       &off_x,
-                       &off_y);
+        if (has_rect) {
+            visible = placebo_rect_compute(out_w,
+                                           out_h,
+                                           aspect_w,
+                                           aspect_h,
+                                           0,
+                                           aspect_ratio,
+                                           consumer_aspect,
+                                           norm_w,
+                                           norm_h,
+                                           rect,
+                                           fill,
+                                           distort,
+                                           halign,
+                                           valign,
+                                           &dst_crop,
+                                           &content_w,
+                                           &content_h);
+        } else {
+            letterbox_rect(out_w,
+                           out_h,
+                           aspect_w,
+                           aspect_h,
+                           aspect_ratio,
+                           consumer_aspect,
+                           norm_w,
+                           norm_h,
+                           distort,
+                           &content_w,
+                           &content_h,
+                           &off_x,
+                           &off_y);
+            dst_crop = (pl_rect2df){
+                .x0 = (float) off_x,
+                .y0 = (float) off_y,
+                .x1 = (float) (off_x + content_w),
+                .y1 = (float) (off_y + content_h),
+            };
+        }
         /* Resampling a different height mixes fields. Match filter_rescale.c. */
         if (content_h != aspect_h)
             mlt_properties_set_int(properties, "consumer.progressive", 1);
@@ -176,12 +219,18 @@ static int filter_get_image(mlt_frame frame,
        size so glyphs are drawn where they are shown. Otherwise a small
        bitmap is filtered up and the edges go soft. Decoders ignore this and
        are fitted from the picture they return. */
-    mlt_properties_set_int(properties, "rescale_width", have_aspect ? content_w : out_w);
-    mlt_properties_set_int(properties, "rescale_height", have_aspect ? content_h : out_h);
+    mlt_properties_set_int(properties,
+                           "rescale_width",
+                           have_aspect ? (content_w > 0 ? content_w : 1) : out_w);
+    mlt_properties_set_int(properties,
+                           "rescale_height",
+                           have_aspect ? (content_h > 0 ? content_h : 1) : out_h);
 
     mlt_properties_set_int(properties, "resize_width", out_w);
     mlt_properties_set_int(properties, "resize_height", out_h);
     mlt_properties_set_int(properties, "distort", 0);
+    if (has_rect)
+        mlt_properties_set_int(properties, "resize.distort", 0);
 
     /* Ask avformat for a Vulkan texture. A software frame is uploaded by
        placebo_convert_image because _placebo_requested is set. The producer
@@ -196,25 +245,51 @@ static int filter_get_image(mlt_frame frame,
     if (!have_aspect) {
         aspect_w = *width;
         aspect_h = *height;
-        letterbox_rect(out_w,
-                       out_h,
-                       aspect_w,
-                       aspect_h,
-                       aspect_ratio,
-                       consumer_aspect,
-                       norm_w,
-                       norm_h,
-                       distort,
-                       &content_w,
-                       &content_h,
-                       &off_x,
-                       &off_y);
+        if (has_rect) {
+            visible = placebo_rect_compute(out_w,
+                                           out_h,
+                                           aspect_w,
+                                           aspect_h,
+                                           0,
+                                           aspect_ratio,
+                                           consumer_aspect,
+                                           norm_w,
+                                           norm_h,
+                                           rect,
+                                           fill,
+                                           distort,
+                                           halign,
+                                           valign,
+                                           &dst_crop,
+                                           &content_w,
+                                           &content_h);
+        } else {
+            letterbox_rect(out_w,
+                           out_h,
+                           aspect_w,
+                           aspect_h,
+                           aspect_ratio,
+                           consumer_aspect,
+                           norm_w,
+                           norm_h,
+                           distort,
+                           &content_w,
+                           &content_h,
+                           &off_x,
+                           &off_y);
+            dst_crop = (pl_rect2df){
+                .x0 = (float) off_x,
+                .y0 = (float) off_y,
+                .x1 = (float) (off_x + content_w),
+                .y1 = (float) (off_y + content_h),
+            };
+        }
     }
 
     if (!mlt_properties_get_int(MLT_FILTER_PROPERTIES(filter), "_logged_geometry")) {
         mlt_properties_set_int(MLT_FILTER_PROPERTIES(filter), "_logged_geometry", 1);
         mlt_log_info(MLT_FILTER_SERVICE(filter),
-                     "fit %dx%d (sar %.4f) into %dx%d (sar %.4f) content %dx%d at %d,%d\n",
+                     "fit %dx%d (sar %.4f) into %dx%d (sar %.4f) content %dx%d at %.1f,%.1f\n",
                      aspect_w,
                      aspect_h,
                      aspect_ratio,
@@ -223,8 +298,8 @@ static int filter_get_image(mlt_frame frame,
                      consumer_aspect,
                      content_w,
                      content_h,
-                     off_x,
-                     off_y);
+                     dst_crop.x0,
+                     dst_crop.y0);
     }
 
     int is_tex = placebo_frame_is_tex(frame, *format);
@@ -249,8 +324,9 @@ static int filter_get_image(mlt_frame frame,
     if (encoded)
         dst_fmt = encoded;
 
-    int identity = *width == out_w && *height == out_h && content_w == out_w && content_h == out_h
-                   && off_x == 0 && off_y == 0;
+    int identity = *width == out_w && *height == out_h && visible && fabsf(dst_crop.x0) < 1e-3f
+                   && fabsf(dst_crop.y0) < 1e-3f && fabsf(dst_crop.x1 - (float) out_w) < 1e-3f
+                   && fabsf(dst_crop.y1 - (float) out_h) < 1e-3f;
     if (identity && requested == *format
         && image_is_output(*image, is_vulkan, dst_fmt, out_w, out_h)) {
         if (!distort)
@@ -258,6 +334,8 @@ static int filter_get_image(mlt_frame frame,
         mlt_properties_set_int(properties,
                                "color_trc",
                                placebo_frame_color_trc(frame, *image, *format));
+        if (has_rect)
+            mlt_properties_set_int(properties, "_placebo_rect_handled", 1);
         return 0;
     }
 
@@ -272,7 +350,7 @@ static int filter_get_image(mlt_frame frame,
 
     struct pl_frame src = {0};
     int mapped_vulkan = 0;
-    if (!placebo_map_source(gpu, *image, is_vulkan, &dst_color, &src, &mapped_vulkan)) {
+    if (visible && !placebo_map_source(gpu, *image, is_vulkan, &dst_color, &src, &mapped_vulkan)) {
         mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map GPU source frame\n");
         placebo_tex_recycle(gpu, &dst_tex);
         placebo_render_unlock();
@@ -280,29 +358,35 @@ static int filter_get_image(mlt_frame frame,
     }
 
     struct pl_frame pl_dst = placebo_rgba_frame(dst_tex, &dst_color);
-    if (src.repr.alpha == PL_ALPHA_NONE)
-        pl_dst.repr.alpha = PL_ALPHA_UNKNOWN;
-    const float black[3] = {0.f, 0.f, 0.f};
-    pl_frame_clear(gpu, &pl_dst, black);
-    pl_dst.crop = (pl_rect2df){
-        .x0 = off_x,
-        .y0 = off_y,
-        .x1 = off_x + content_w,
-        .y1 = off_y + content_h,
-    };
-
-    struct pl_render_params params = placebo_render_params(frame);
-    /* Default background composites partial alpha onto black. Letterbox
-       padding is still cleared to opaque black before this render. */
-    placebo_render_params_skip_background(&params);
-    if (!placebo_render(PLACEBO_SITE_SCALE, &src, &pl_dst, &params)) {
-        mlt_log_warning(MLT_FILTER_SERVICE(filter), "pl_render_image failed\n");
-        placebo_unmap_source(gpu, &src, mapped_vulkan);
-        placebo_tex_recycle(gpu, &dst_tex);
-        placebo_render_unlock();
-        return 1;
+    if (has_rect) {
+        const float transparent[4] = {0.f, 0.f, 0.f, 0.f};
+        pl_frame_clear_rgba(gpu, &pl_dst, transparent);
+    } else {
+        if (src.repr.alpha == PL_ALPHA_NONE)
+            pl_dst.repr.alpha = PL_ALPHA_UNKNOWN;
+        const float black[3] = {0.f, 0.f, 0.f};
+        pl_frame_clear(gpu, &pl_dst, black);
     }
-    placebo_unmap_source(gpu, &src, mapped_vulkan);
+    pl_dst.crop = dst_crop;
+
+    if (visible) {
+        struct pl_render_params params = placebo_render_params(frame);
+        if (has_rect) {
+            placebo_render_params_preserve_alpha(&params);
+        } else {
+            /* Default background composites partial alpha onto black. Letterbox
+               padding is still cleared to opaque black before this render. */
+            placebo_render_params_skip_background(&params);
+        }
+        if (!placebo_render(PLACEBO_SITE_SCALE, &src, &pl_dst, &params)) {
+            mlt_log_warning(MLT_FILTER_SERVICE(filter), "pl_render_image failed\n");
+            placebo_unmap_source(gpu, &src, mapped_vulkan);
+            placebo_tex_recycle(gpu, &dst_tex);
+            placebo_render_unlock();
+            return 1;
+        }
+        placebo_unmap_source(gpu, &src, mapped_vulkan);
+    }
     placebo_render_unlock();
 
     *width = out_w;
@@ -318,6 +402,8 @@ static int filter_get_image(mlt_frame frame,
                                   format,
                                   placebo_frame_color_trc(frame, *image, *format)))
         return 1;
+    if (has_rect)
+        mlt_properties_set_int(properties, "_placebo_rect_handled", 1);
     return 0;
 }
 

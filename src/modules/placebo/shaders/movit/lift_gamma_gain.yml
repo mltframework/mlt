@@ -1,0 +1,121 @@
+schema_version: 7.3
+type: filter
+identifier: placebo.movit.lift_gamma_gain
+title: Lift, Gamma, and Gain (libplacebo)
+version: 1
+copyright: Meltytech, LLC
+creator: Steinar H. Gunderson
+license: LGPLv2.1
+language: en
+tags:
+  - Video
+description: >
+  Three-way RGB color grading (shadows/lift, midtones/gamma, highlights/gain)
+  in straight linear light, following Movit's lift_gamma_gain.
+notes: >
+  Each channel is linearized, encoded to gamma 2.2 so lift shifts the shadows
+  perceptually via x + lift * (1 - x), clamped at zero, raised to 2.2 / gamma
+  with gain applied as (gain * y^2.2)^(1 / gamma), and delinearized back to
+  the frame transfer characteristic. Linear values above 1.0 are preserved up
+  to the half-float finite limit (65504.0).
+image_formats:
+  - private
+parameters:
+  - identifier: param.lift_r
+    title: Lift Red
+    type: float
+    description: >
+      Red shadow offset applied in gamma 2.2 space.
+    minimum: -1.0
+    default: 0.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.lift_g
+    title: Lift Green
+    type: float
+    description: >
+      Green shadow offset applied in gamma 2.2 space.
+    minimum: -1.0
+    default: 0.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.lift_b
+    title: Lift Blue
+    type: float
+    description: >
+      Blue shadow offset applied in gamma 2.2 space.
+    minimum: -1.0
+    default: 0.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.gamma_r
+    title: Gamma Red
+    type: float
+    description: >
+      Red midtone gamma divisor. Values above 1.0 brighten midtones.
+    minimum: 0.0
+    default: 1.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.gamma_g
+    title: Gamma Green
+    type: float
+    description: >
+      Green midtone gamma divisor. Values above 1.0 brighten midtones.
+    minimum: 0.0
+    default: 1.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.gamma_b
+    title: Gamma Blue
+    type: float
+    description: >
+      Blue midtone gamma divisor. Values above 1.0 brighten midtones.
+    minimum: 0.0
+    default: 1.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.gain_r
+    title: Gain Red
+    type: float
+    description: >
+      Red highlight multiplier applied before the inverse gamma exponent.
+    minimum: 0.0
+    default: 1.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.gain_g
+    title: Gain Green
+    type: float
+    description: >
+      Green highlight multiplier applied before the inverse gamma exponent.
+    minimum: 0.0
+    default: 1.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.gain_b
+    title: Gain Blue
+    type: float
+    description: >
+      Blue highlight multiplier applied before the inverse gamma exponent.
+    minimum: 0.0
+    default: 1.0
+    animation: yes
+    mutable: yes
+    readonly: no

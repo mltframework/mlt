@@ -64,6 +64,20 @@ int main(void)
                        "/data/placebo/shaders/garamond13/unsharp_mask.yml",
                        "placebo.garamond13.unsharp_mask");
     errors += check_id(root, "/data/placebo/shaders/movit/blur.yml", "placebo.movit.blur");
+    errors += check_id(root, "/data/placebo/shaders/movit/diffusion.yml", "placebo.movit.diffusion");
+    errors += check_id(root, "/data/placebo/shaders/movit/glow.yml", "placebo.movit.glow");
+    errors += check_id(root,
+                       "/data/placebo/shaders/movit/lift_gamma_gain.yml",
+                       "placebo.movit.lift_gamma_gain");
+    errors += check_id(root, "/data/placebo/shaders/movit/opacity.yml", "placebo.movit.opacity");
+    errors += check_id(root,
+                       "/data/placebo/shaders/movit/saturation.yml",
+                       "placebo.movit.saturation");
+    errors += check_id(root, "/data/placebo/shaders/movit/sharpen.yml", "placebo.movit.sharpen");
+    errors += check_id(root, "/data/placebo/shaders/movit/vignette.yml", "placebo.movit.vignette");
+    errors += check_id(root,
+                       "/data/placebo/shaders/movit/white_balance.yml",
+                       "placebo.movit.white_balance");
     errors += check_id(root,
                        "/data/placebo/shaders/a/b/unsharp_mask.yml",
                        "placebo.a.b.unsharp_mask");
