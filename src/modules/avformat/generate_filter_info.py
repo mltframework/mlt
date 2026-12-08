@@ -706,7 +706,7 @@ FFMPEG_FILTERS = [
     "tlut2", "tmedian", "tmidequalizer", "tmix", "tonemap", "tonemap_opencl", "tonemap_vaapi",
     "tpad", "transpose", "transpose_npp", "transpose_opencl", "transpose_vaapi", "transpose_vt",
     "transpose_vulkan", "treble", "tremolo", "trim", "unpremultiply", "unsharp", "unsharp_opencl",
-    "untile", "uspp", "v360", "vaguedenoiser", "varblur", "vectorscope", "vflip", "vflip_vulkan",
+    "untile", "uspp", "v360", "v360_vulkan", "vaguedenoiser", "varblur", "vectorscope", "vflip", "vflip_vulkan",
     "vfrdet", "vibrance", "vibrato", "vidstabdetect", "vidstabtransform", "vif", "vignette",
     "virtualbass", "vmafmotion", "volume", "volumedetect", "vpp_amf", "vpp_qsv", "vstack",
     "vstack_qsv", "vstack_vaapi", "w3fdif", "waveform", "weave", "whisper", "xbr", "xcorrelate",

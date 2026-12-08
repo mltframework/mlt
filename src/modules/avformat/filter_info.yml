@@ -2026,6 +2026,9 @@ v360:
     - rgb
     - rgba64
     - rgba
+v360_vulkan:
+  image_formats:
+    - vulkan
 vaguedenoiser:
   image_formats:
     - rgb

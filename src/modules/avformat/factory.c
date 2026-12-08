@@ -384,10 +384,12 @@ static mlt_properties avfilter_metadata(mlt_service_type type, const char *id, v
 
     mlt_properties tags = mlt_properties_new();
     mlt_properties_set_data(metadata, "tags", tags, 0, (mlt_destructor) mlt_properties_close, NULL);
-    if (avfilter_pad_get_type(f->inputs, 0) == AVMEDIA_TYPE_VIDEO) {
+    enum AVMediaType media_type = f->outputs ? avfilter_pad_get_type(f->outputs, 0)
+                                             : AVMEDIA_TYPE_UNKNOWN;
+    if (media_type == AVMEDIA_TYPE_VIDEO) {
         mlt_properties_set(tags, "0", "Video");
     }
-    if (avfilter_pad_get_type(f->inputs, 0) == AVMEDIA_TYPE_AUDIO) {
+    if (media_type == AVMEDIA_TYPE_AUDIO) {
         mlt_properties_set(tags, "0", "Audio");
     }
     if (filter_info) {
@@ -528,6 +530,9 @@ MLTAVFORMAT_EXPORT MLT_REPOSITORY
     MLT_REGISTER_METADATA(mlt_service_link_type, "swscale", mlt_link_filter_metadata, NULL);
 
     char dirname[PATH_MAX];
+    snprintf(dirname, PATH_MAX, "%s/avformat/allowlist.txt", mlt_environment("MLT_DATA"));
+    mlt_properties allowlist = mlt_properties_load(dirname);
+
     snprintf(dirname, PATH_MAX, "%s/avformat/blacklist.txt", mlt_environment("MLT_DATA"));
     mlt_properties blacklist = mlt_properties_load(dirname);
 
@@ -560,14 +565,24 @@ MLTAVFORMAT_EXPORT MLT_REPOSITORY
     const AVFilter *f = NULL;
     void *iterator = NULL;
     while ((f = (AVFilter *) av_filter_iterate(&iterator))) {
-        // Support filters that have one input and one output of the same type.
+        // Support filters that have one input and one output of the same type,
+        // or explicitly allowlisted filters with one output (e.g. dynamic inputs).
 #if LIBAVFILTER_VERSION_INT < ((8 << 16) + (3 << 8) + 101)
-        if (avfilter_pad_count(f->inputs) == 1 && avfilter_pad_count(f->outputs) == 1 &&
+        int in_pads = avfilter_pad_count(f->inputs);
+        int out_pads = avfilter_pad_count(f->outputs);
 #else
-        if (avfilter_filter_pad_count(f, 0) == 1 && avfilter_filter_pad_count(f, 1) == 1 &&
+        int in_pads = avfilter_filter_pad_count(f, 0);
+        int out_pads = avfilter_filter_pad_count(f, 1);
 #endif
-            avfilter_pad_get_type(f->inputs, 0) == avfilter_pad_get_type(f->outputs, 0)
-            && !mlt_properties_get(blacklist, f->name)) {
+        int supported = out_pads == 1
+                        && ((in_pads == 1
+                             && avfilter_pad_get_type(f->inputs, 0)
+                                    == avfilter_pad_get_type(f->outputs, 0))
+                            || (mlt_properties_get(allowlist, f->name)
+                                && (in_pads == 0
+                                    || avfilter_pad_get_type(f->inputs, 0)
+                                           == avfilter_pad_get_type(f->outputs, 0))));
+        if (supported && !mlt_properties_get(blacklist, f->name)) {
             char service_name[1024] = "avfilter.";
             strncat(service_name, f->name, sizeof(service_name) - strlen(service_name) - 1);
             MLT_REGISTER(mlt_service_filter_type, service_name, filter_avfilter_init);
@@ -583,6 +598,7 @@ MLTAVFORMAT_EXPORT MLT_REPOSITORY
         }
     }
     mlt_properties_close(blacklist);
+    mlt_properties_close(allowlist);
     MLT_REGISTER(mlt_service_filter_type, "swresample", create_service);
     MLT_REGISTER_METADATA(mlt_service_filter_type, "swresample", metadata, "filter_swresample.yml");
     MLT_REGISTER(mlt_service_link_type, "swresample", create_service);
