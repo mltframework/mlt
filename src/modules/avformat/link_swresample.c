@@ -40,13 +40,6 @@ typedef struct
     int speed_backwards;
 } private_data;
 
-// With producer_consumer_fps the audio of a frame spans a different duration than the frame of
-// this producer: a nested producer at a higher frame rate (producer_consumer), or a consumer that
-// fetches the audio of several frames at once. Each fetch continues where the previous one ended,
-// so the position may move forward by more than one frame. Larger jumps or backward moves are
-// seeks.
-#define FORCED_FPS_MAX_GAP 16
-
 static void destroy_swr_data(mlt_swr_private_data *swr)
 {
     if (swr) {
@@ -149,10 +142,21 @@ static int link_get_audio(mlt_frame frame,
         cache_miss = 1;
     }
 
+    // With producer_consumer_fps the audio of a frame spans a different duration than the frame of
+    // this producer: a nested producer at a higher frame rate (producer_consumer), or a consumer
+    // that fetches the audio of several frames at once. Each fetch continues where the previous one
+    // ended, so the position moves forward by about the frames of this producer in that span.
+    // A larger jump or a backward move is a seek.
     mlt_position position = mlt_frame_get_position(frame);
-    int discontinuity = forced_fps ? (position <= pdata->speed_frame
-                                      || position - pdata->speed_frame > FORCED_FPS_MAX_GAP)
-                                   : pdata->expected_frame != position;
+    int discontinuity;
+    if (forced_fps) {
+        double frames = src_fps > 0.0 ? mlt_producer_get_fps(MLT_LINK_PRODUCER(self)) / src_fps
+                                      : 1.0;
+        mlt_position max_step = (mlt_position) ceil(frames) + 1;
+        discontinuity = position <= pdata->speed_frame || position - pdata->speed_frame > max_step;
+    } else {
+        discontinuity = pdata->expected_frame != position;
+    }
 
     // Detect configuration change
     if (cache_miss || swr->in_format != in.format || swr->out_format != out.format
