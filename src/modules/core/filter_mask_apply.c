@@ -107,7 +107,7 @@ static int get_image(mlt_frame frame,
                     if (alpha != mlt_properties_get_data(properties, "alpha", NULL))
                         mlt_frame_set_alpha(frame, alpha, alpha_size, NULL);
                 }
-                mlt_frame_copy_convert_image(frame, clone);
+                mlt_frame_merge_convert_image(frame, clone);
                 char key[64];
                 int n = snprintf(key, sizeof(key), "_mask_applied_%p", (void *) clone);
                 if (n > 0 && n < (int) sizeof(key))

@@ -628,6 +628,47 @@ private Q_SLOTS:
                                 .arg(right.b)
                                 .arg(right.a)));
     }
+
+    void CpuMaskWithPlaceboApplyConvertImage()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        Filter shapeCheck(profile, "shape");
+        if (!shapeCheck.is_valid())
+            QSKIP("shape filter is unavailable");
+
+        // loader attaches CPU converters to frame; no GPU filter runs on frame before mask_apply.
+        // Fetching mlt_image_none returns a GPU image from placebo.blend on clone, whose GPU
+        // converter must be merged onto frame so downstream convert_image() succeeds.
+        Producer producer(profile, "loader", "color:#ff0000");
+        QVERIFY(producer.is_valid());
+        Filter maskStart(profile, "mask_start", "shape");
+        maskStart.set("filter.resource", "%luma01.pgm");
+        maskStart.set("filter.mix", 50);
+        maskStart.set("filter.softness", 0);
+        maskStart.set("filter.use_luminance", 1);
+        maskStart.set("filter.use_mix", 1);
+        Filter maskApply(profile, "mask_apply", "placebo.blend");
+
+        std::unique_ptr<Frame> frame(producer.get_frame());
+        QVERIFY(frame && frame->is_valid());
+        maskStart.process(*frame);
+        maskApply.process(*frame);
+
+        mlt_image_format format = mlt_image_none;
+        int width = 8, height = 8;
+        uint8_t *image = frame->get_image(format, width, height);
+        QVERIFY(image);
+        QVERIFY(mlt_image_format_is_gpu(format));
+        QCOMPARE(frame->get_int("get_image_error"), 0);
+
+        QCOMPARE(mlt_frame_convert_image(frame->get_frame(), &image, &format, mlt_image_rgba), 0);
+        QCOMPARE(format, mlt_image_rgba);
+        QVERIFY(image);
+        Pixel p = {image[0], image[1], image[2], image[3]};
+        expectColor(p, {255, 0, 0, 255}, 4, "converted cpu-mask gpu-apply pixel");
+    }
 };
 
 QTEST_APPLESS_MAIN(TestPlaceboMask)

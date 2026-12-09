@@ -154,12 +154,14 @@ static int clone_tex_image(mlt_frame dst, mlt_frame src, pl_gpu gpu, const uint8
 
     int error = 0;
     if (src_tex->params.blit_src && dst_tex->params.blit_dst) {
-        pl_tex_blit(gpu,
-                    pl_tex_blit_params(.src = src_tex,
-                                       .dst = dst_tex,
-                                       .src_rc = {0, 0, 0, w, h, 1},
-                                       .dst_rc = {0, 0, 0, w, h, 1},
-                                       .sample_mode = PL_TEX_SAMPLE_NEAREST, ));
+        struct pl_tex_blit_params params = {
+            .src = src_tex,
+            .dst = dst_tex,
+            .src_rc = {0, 0, 0, w, h, 1},
+            .dst_rc = {0, 0, 0, w, h, 1},
+            .sample_mode = PL_TEX_SAMPLE_NEAREST,
+        };
+        pl_tex_blit(gpu, &params);
     } else {
         mlt_color_trc trc = placebo_frame_color_trc(src, data, mlt_image_private);
         enum pl_color_transfer transfer = placebo_transfer_from_mlt(trc);

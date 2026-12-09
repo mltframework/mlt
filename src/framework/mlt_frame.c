@@ -1095,6 +1095,29 @@ void mlt_frame_copy_convert_image(mlt_frame dst, mlt_frame src)
                             NULL);
 }
 
+/** Prepend all image-conversion callbacks from \p src onto \p dst.
+ *
+ * Unlike \p mlt_frame_copy_convert_image, this merges callbacks even when
+ * \p dst already has a callback list, preserving \p src's relative order
+ * ahead of \p dst's existing callbacks and deduplicating entries.
+ *
+ * \public \memberof mlt_frame_s
+ * \param dst the frame to merge callbacks onto
+ * \param src the frame to copy callbacks from
+ */
+void mlt_frame_merge_convert_image(mlt_frame dst, mlt_frame src)
+{
+    if (!dst || !src)
+        return;
+    mlt_deque src_list = mlt_properties_get_data(MLT_FRAME_PROPERTIES(src),
+                                                 CONVERT_IMAGE_CALLBACKS,
+                                                 NULL);
+    if (!src_list)
+        return;
+    for (int i = mlt_deque_count(src_list) - 1; i >= 0; i--)
+        mlt_frame_prepend_convert_image(dst, (mlt_convert_image) mlt_deque_peek(src_list, i));
+}
+
 /** Get the padding alpha requested of filter_resize.
  *
  * Missing and an explicit 0 are different: missing keeps the default of padding
