@@ -235,14 +235,16 @@ static int blend_mode(mlt_transition transition, mlt_frame b_frame)
     mlt_producer source = producer ? mlt_producer_cut_parent(producer) : NULL;
     int mode = mlt_properties_get_int(properties, "mode");
 
-    if (mlt_properties_exists(b_props, "placebo.blend.mode"))
-        mode = mlt_properties_get_int(b_props, "placebo.blend.mode");
-    else if (producer
-             && mlt_properties_exists(MLT_PRODUCER_PROPERTIES(producer), "placebo.blend.mode"))
-        mode = mlt_properties_get_int(MLT_PRODUCER_PROPERTIES(producer), "placebo.blend.mode");
-    else if (source && source != producer
-             && mlt_properties_exists(MLT_PRODUCER_PROPERTIES(source), "placebo.blend.mode"))
-        mode = mlt_properties_get_int(MLT_PRODUCER_PROPERTIES(source), "placebo.blend.mode");
+    if (!mlt_properties_get_int(properties, "_ignore_frame_mode")) {
+        if (mlt_properties_exists(b_props, "placebo.blend.mode"))
+            mode = mlt_properties_get_int(b_props, "placebo.blend.mode");
+        else if (producer
+                 && mlt_properties_exists(MLT_PRODUCER_PROPERTIES(producer), "placebo.blend.mode"))
+            mode = mlt_properties_get_int(MLT_PRODUCER_PROPERTIES(producer), "placebo.blend.mode");
+        else if (source && source != producer
+                 && mlt_properties_exists(MLT_PRODUCER_PROPERTIES(source), "placebo.blend.mode"))
+            mode = mlt_properties_get_int(MLT_PRODUCER_PROPERTIES(source), "placebo.blend.mode");
+    }
     if (mode < 0 || mode > 23)
         mode = 0;
     return mode;
@@ -459,6 +461,7 @@ mlt_transition transition_placebo_blend_init(mlt_profile profile,
 
     transition->process = process;
     mlt_properties_set_int(MLT_TRANSITION_PROPERTIES(transition), "_transition_type", 1);
+    mlt_properties_set_int(MLT_TRANSITION_PROPERTIES(transition), "_transition_gpu", 1);
     mlt_properties_set(MLT_TRANSITION_PROPERTIES(transition), "mode", arg && arg[0] ? arg : "0");
     if (placebo_gpu_get())
         placebo_vulkan_publish();

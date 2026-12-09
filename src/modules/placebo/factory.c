@@ -20,6 +20,7 @@
 
 #include "convert.h"
 #include "gpu_context.h"
+#include "gpu_frame.h"
 #include "mltplacebo_export.h"
 #include "shader_service_id.h"
 #include <framework/mlt.h>
@@ -179,6 +180,18 @@ MLTPLACEBO_EXPORT MLT_REPOSITORY
     mlt_properties_set_data(mlt_global_properties(),
                             "mlt.convert.vulkan",
                             (void *) placebo_convert_image,
+                            0,
+                            NULL,
+                            NULL);
+    mlt_properties_set_data(mlt_global_properties(),
+                            "mlt.clone.vulkan",
+                            (void *) placebo_clone_image,
+                            0,
+                            NULL,
+                            NULL);
+    mlt_properties_set_data(mlt_global_properties(),
+                            "mlt.clone.private.placebo",
+                            (void *) placebo_clone_image,
                             0,
                             NULL,
                             NULL);

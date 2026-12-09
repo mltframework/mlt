@@ -1,8 +1,8 @@
-schema_version: 7.2
+schema_version: 7.3
 type: filter
 identifier: mask_apply
 title: Apply a filter mask
-version: 3
+version: 4
 copyright: Meltytech, LLC
 creator: Dan Dennedy
 license: LGPLv2.1
@@ -19,6 +19,8 @@ image_formats:
   - rgb
   - rgba
   - rgba64
+  - private
+  - vulkan
 
 parameters:
   - identifier: transition
@@ -44,3 +46,6 @@ parameters:
       - yuv422
       - rgb
       - rgba
+      - rgba64
+      - private
+      - vulkan

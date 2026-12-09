@@ -550,6 +550,7 @@ mlt_transition transition_placebo_luma_mix_init(mlt_profile profile,
     }
     mlt_properties_set(properties, "resource", arg);
     mlt_properties_set_int(properties, "_transition_type", 1);
+    mlt_properties_set_int(properties, "_transition_gpu", 1);
     transition->process = process;
     if (placebo_gpu_get())
         placebo_vulkan_publish();

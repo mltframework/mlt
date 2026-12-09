@@ -126,6 +126,7 @@ static int upload_tex(mlt_frame frame,
                                             .format = rgba_fmt,
                                             .sampleable = true,
                                             .renderable = true,
+                                            .blit_src = !!(rgba_fmt->caps & PL_FMT_CAP_BLITTABLE),
                                             .host_writable = true, ));
     if (!tex) {
         placebo_render_unlock();

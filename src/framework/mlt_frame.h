@@ -62,6 +62,14 @@ typedef int (*mlt_convert_image)(mlt_frame self,
                                  mlt_image_format *input,
                                  mlt_image_format output);
 
+/** Callback function to deep-clone a GPU or private image onto another frame.
+ *
+ * Modules register callbacks on \p mlt_global_properties() under
+ * "mlt.clone.vulkan" or "mlt.clone.private.<subtype>".
+ * Return 0 on success, non-zero on failure.
+ */
+typedef int (*mlt_clone_image)(mlt_frame dst, mlt_frame src);
+
 /** \brief Frame class
  *
  * The frame is the primary data object that gets passed around to and through services.
