@@ -31,6 +31,10 @@ extern "C" {
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
+/* MinGW's limits.h sets PATH_MAX to MAX_PATH (260). Use the same 4096 as other platforms. */
+#ifdef _WIN32
+#undef PATH_MAX
+#endif
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
