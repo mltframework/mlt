@@ -19,6 +19,7 @@
  */
 
 #include "convert.h"
+#include "gpu_context.h"
 #include "mltplacebo_export.h"
 #include "shader_service_id.h"
 #include <framework/mlt.h>
@@ -172,6 +173,7 @@ static void register_shaders(mlt_repository repository,
 
 MLTPLACEBO_EXPORT MLT_REPOSITORY
 {
+    placebo_cache_listen();
     /* mlt_frame_get_image calls this when a CPU format is requested from a
        Vulkan frame and this module is loaded. */
     mlt_properties_set_data(mlt_global_properties(),

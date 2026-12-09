@@ -394,7 +394,7 @@ static void destroy_placebo_vulkan(void *p)
     if (!image)
         return;
     tex = image->module_data;
-    /* A frame destroyed after placebo_gpu_release() must not re-create the GPU. */
+    /* Do not start a GPU from a frame destructor. */
     gpu = placebo_gpu_peek();
     if (gpu && tex) {
         placebo_render_lock();

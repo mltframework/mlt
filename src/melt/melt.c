@@ -798,6 +798,13 @@ static void set_preview_scale(mlt_profile *profile, mlt_profile *backup_profile,
     }
 }
 
+static void save_placebo_cache(void)
+{
+    mlt_properties events = mlt_factory_event_object();
+    if (events)
+        mlt_events_fire(events, "placebo-save-cache", mlt_event_data_none());
+}
+
 static mlt_repository setup_factory(const char *repo_path, int set_locale)
 {
     mlt_repository repo = mlt_factory_init(repo_path);
@@ -1017,8 +1024,10 @@ int main(int argc, char **argv)
     // Look for the consumer option to load profile settings from consumer properties
     backup_profile = mlt_profile_clone(profile);
 
-    if (load_consumer(&consumer, profile, argc, argv) != EXIT_SUCCESS)
+    if (load_consumer(&consumer, profile, argc, argv) != EXIT_SUCCESS) {
+        save_placebo_cache();
         return error;
+    }
 
     // The XML consumer serializes the graph and should not instantiate Qt filters here.
     // Other paths keep the main-thread Qt preflight for filters used during rendering.
@@ -1205,5 +1214,6 @@ int main(int argc, char **argv)
         error = EXIT_FAILURE; // Windows: no re-raise, so surface a non-zero status
     }
 
+    save_placebo_cache();
     return error;
 }

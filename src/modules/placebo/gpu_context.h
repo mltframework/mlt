@@ -55,11 +55,9 @@ pl_renderer placebo_renderer_get(void);
 void placebo_render_lock(void);
 void placebo_render_unlock(void);
 
-/* Tear down all GPU resources. Registered for cleanup on first init. */
-/* The release must not overlap rendering: a render thread that creates a cached
-   object during it restarts the idle thread, which then outlives the GPU until
-   the next release. */
-void placebo_gpu_release(void);
+/* Listen for the factory event "placebo-save-cache" and write the cache.
+   Call once from the module constructor. */
+void placebo_cache_listen(void);
 
 /* Create the singleton as a presentable Vulkan device and publish it.
    extensions are Vulkan instance extensions (the SDL surface extensions).

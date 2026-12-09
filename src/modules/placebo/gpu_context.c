@@ -90,10 +90,12 @@ static pl_renderer s_renderer = NULL;
 static pl_cache s_cache = NULL;
 
 static int s_initialized = 0;
-static int s_gpu_failed = 0;   /* permanent failure flag; suppresses retries */
-static int s_gpu_shutdown = 0; /* set during placebo_gpu_release(); prevents reinit */
-static int s_published = 0;    /* set by a publisher, not by scale or color_transform */
+static int s_gpu_failed = 0; /* permanent failure flag; suppresses retries */
+static int s_published = 0;  /* set by a publisher, not by scale or color_transform */
+static int s_cleanup_hook;   /* non-NULL token so factory cleanup invokes the destructor */
 static void release_gpu_locked(void);
+static void register_gpu_cleanup(void);
+static void save_cache_cleanup(void *ignored);
 
 /* ---------- Mutex (SRWLOCK on Windows is statically initializable, unlike CRITICAL_SECTION) ---------- */
 
@@ -172,7 +174,7 @@ static void load_cache(void)
 
 static void ensure_cache_dir(const char *path)
 {
-    char dir[512];
+    char dir[PATH_MAX];
     snprintf(dir, sizeof(dir), "%s", path);
 
 #ifdef _WIN32
@@ -190,38 +192,104 @@ static void ensure_cache_dir(const char *path)
 #endif
 }
 
+/* Replace path only after the new bytes are complete. fopen(..., "wb") would
+   discard the previous cache before the write finishes. */
+static int replace_cache_file(const char *path, const uint8_t *data, size_t size)
+{
+    char tmp[PATH_MAX];
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f;
+    int ok;
+
+    if (n < 0 || n >= (int) sizeof(tmp))
+        return 0;
+
+    f = fopen(tmp, "wb");
+    if (!f)
+        return 0;
+    ok = fwrite(data, 1, size, f) == size && fflush(f) == 0 && !ferror(f);
+    if (fclose(f) != 0)
+        ok = 0;
+    if (!ok) {
+        remove(tmp);
+        return 0;
+    }
+#ifdef _WIN32
+    /* rename() on Windows fails when the destination exists. */
+    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+        remove(tmp);
+        return 0;
+    }
+#else
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        return 0;
+    }
+#endif
+    return 1;
+}
+
 static void save_cache(void)
 {
+    char path[PATH_MAX];
+    size_t size;
+    uint8_t *data;
+
     if (!s_cache)
         return;
 
-    char path[512];
     get_cache_path(path, sizeof(path));
     if (path[0] == '\0')
         return;
 
     ensure_cache_dir(path);
 
-    size_t size = pl_cache_save(s_cache, NULL, 0);
+    size = pl_cache_save(s_cache, NULL, 0);
     if (size == 0)
         return;
 
-    uint8_t *data = malloc(size);
+    data = malloc(size);
     if (!data)
         return;
 
     pl_cache_save(s_cache, data, size);
-
-    FILE *f = fopen(path, "wb");
-    if (f) {
-        fwrite(data, 1, size, f);
-        fclose(f);
-        mlt_log_info(NULL,
-                     "[placebo] Saved shader cache (%" PRIu64 " bytes) to %s\n",
-                     (uint64_t) size,
-                     path);
+    if (replace_cache_file(path, data, size)) {
+        mlt_log_verbose(NULL,
+                        "[placebo] Saved shader cache (%" PRIu64 " bytes) to %s\n",
+                        (uint64_t) size,
+                        path);
+    } else {
+        mlt_log_error(NULL, "[placebo] Failed to save shader cache to %s\n", path);
     }
     free(data);
+}
+
+/* Render lock, then GPU lock. That is the order render threads use. */
+static void save_cache_locked(void)
+{
+    RENDER_LOCK();
+    LOCK();
+    save_cache();
+    UNLOCK();
+    RENDER_UNLOCK();
+}
+
+static void on_save_cache(mlt_properties owner, void *unused, mlt_event_data event_data)
+{
+    (void) owner;
+    (void) unused;
+    (void) event_data;
+    save_cache_locked();
+}
+
+void placebo_cache_listen(void)
+{
+    static int listener_data;
+    mlt_properties events = mlt_factory_event_object();
+    if (!events)
+        return;
+    mlt_events_register(events, "placebo-save-cache");
+    mlt_events_listen(events, &listener_data, "placebo-save-cache", on_save_cache);
 }
 
 /* ---------- Vulkan device shared with avformat ---------- */
@@ -385,10 +453,6 @@ int placebo_vulkan_init_display(const char *const *extensions,
     int created_here = 0;
 
     LOCK();
-    if (s_gpu_shutdown) {
-        UNLOCK();
-        return 1;
-    }
     if (s_initialized) {
         int ok = s_vulkan != NULL;
         UNLOCK();
@@ -443,7 +507,7 @@ int placebo_vulkan_init_display(const char *const *extensions,
         load_cache();
     }
     publish_vulkan_locked();
-    mlt_factory_register_for_clean_up(NULL, (mlt_destructor) placebo_gpu_release);
+    register_gpu_cleanup();
     s_initialized = 1;
     UNLOCK();
     return 0;
@@ -528,7 +592,7 @@ done:
 #ifdef PL_HAVE_VULKAN
     publish_vulkan_locked();
 #endif
-    mlt_factory_register_for_clean_up(NULL, (mlt_destructor) placebo_gpu_release);
+    register_gpu_cleanup();
 
     return 1;
 }
@@ -538,7 +602,7 @@ done:
 pl_gpu placebo_gpu_get(void)
 {
     LOCK();
-    if (!s_initialized && !s_gpu_failed && !s_gpu_shutdown) {
+    if (!s_initialized && !s_gpu_failed) {
         if (!init_gpu()) {
             /* Free any partial resources (pl_log, cache, loader handles) before
              * setting the permanent failure flag to suppress future retries. */
@@ -699,27 +763,17 @@ static void release_gpu_locked(void)
     s_initialized = 0;
     s_published = 0;
     s_gpu_failed = 0;
-    s_gpu_shutdown = 0;
 }
 
-void placebo_gpu_release(void)
+/* mlt_property calls a destructor only when its data pointer is non-NULL.
+   Save only. Releasing the GPU here would write back into this property list. */
+static void save_cache_cleanup(void *ignored)
 {
-    /* The pool and the renderer cache belong to the render lock. Take it before
-       s_mutex, the order render threads use, so none of them is mid-call. */
-    RENDER_LOCK();
-    LOCK();
-    if (!s_initialized) {
-        UNLOCK();
-        RENDER_UNLOCK();
-        return;
-    }
+    (void) ignored;
+    save_cache_locked();
+}
 
-    s_gpu_shutdown = 1; /* block any reinit triggered by in-flight tex destructors */
-    save_cache();
-    placebo_tex_pool_drain(s_gpu);
-    placebo_render_cache_drain();
-    release_gpu_locked();
-
-    UNLOCK();
-    RENDER_UNLOCK();
+static void register_gpu_cleanup(void)
+{
+    mlt_factory_register_for_clean_up(&s_cleanup_hook, save_cache_cleanup);
 }
