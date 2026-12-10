@@ -859,7 +859,7 @@ static void *consumer_read_ahead_thread(void *arg)
 
     // Get the first frame
     frame = mlt_consumer_get_frame(self);
-    if (priv->speed != frame_speed_class(frame)) {
+    if (frame && priv->speed != frame_speed_class(frame)) {
         priv->speed = frame_speed_class(frame);
         // get_frame might want to recalculate the minimum queue size if the speed has changed.
         pthread_cond_broadcast(&priv->queue_cond);

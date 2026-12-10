@@ -37,7 +37,6 @@ typedef struct
     mlt_position expected_frame;
     mlt_position continuity_frame;
     mlt_position speed_frame;
-    int speed_backwards;
 } private_data;
 
 static void destroy_swr_data(mlt_swr_private_data *swr)
@@ -194,9 +193,11 @@ static int link_get_audio(mlt_frame frame,
         // position, which repeats or skips audio (a click at every frame).
         // Played backwards, each fetch is a separate piece: flush what the resampler holds back,
         // it would be lost.
-        pdata->speed_backwards = pdata->speed_frame >= 0 && position < pdata->speed_frame;
-        out.samples = swr_get_out_samples(swr->ctx, in.samples)
-                      + (pdata->speed_backwards ? 256 : 0);
+        int backwards = pdata->speed_frame >= 0 && position < pdata->speed_frame;
+        int out_samples = swr_get_out_samples(swr->ctx, in.samples);
+        if (out_samples < 0)
+            out_samples = 0;
+        out.samples = out_samples + (backwards ? 256 : 0);
         mlt_audio_alloc_data(&out);
         mlt_audio_get_planes(&in, swr->in_buffers);
         mlt_audio_get_planes(&out, swr->out_buffers);
@@ -211,7 +212,7 @@ static int link_get_audio(mlt_frame frame,
                           in.samples,
                           received_samples);
             received_samples = 0;
-        } else if (pdata->speed_backwards && received_samples < out.samples) {
+        } else if (backwards && received_samples < out.samples) {
             int plane_size = mlt_audio_plane_size(&out);
             int step = plane_size / out.samples;
             for (int p = 0; p < mlt_audio_plane_count(&out); p++) {
