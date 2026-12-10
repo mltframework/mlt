@@ -70,6 +70,53 @@ static void fire_jack_seek_event(mlt_properties jack, int position)
     mlt_events_fire(jack, "jack-seek", mlt_event_data_from_int(position));
 }
 
+static double step_speed(double current, int direction)
+{
+    static const double speeds[]
+        = {-10.0, -5.0, -2.0, -1.5, -1.0, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 5.0, 10.0};
+    const int count = (int) (sizeof(speeds) / sizeof(speeds[0]));
+    const double eps = 1e-6;
+
+    if (direction > 0) {
+        for (int i = 0; i < count; i++) {
+            if (speeds[i] > current + eps)
+                return speeds[i];
+        }
+        return speeds[count - 1];
+    } else {
+        for (int i = count - 1; i >= 0; i--) {
+            if (speeds[i] < current - eps)
+                return speeds[i];
+        }
+        return speeds[0];
+    }
+}
+
+static void set_transport_speed(mlt_producer producer,
+                                mlt_consumer consumer,
+                                mlt_properties jack,
+                                double speed)
+{
+    double current = mlt_producer_get_speed(producer);
+    if (speed == current)
+        return;
+
+    mlt_producer_set_speed(producer, speed);
+    if (speed == 0.0) {
+        mlt_producer_seek(producer, mlt_consumer_position(consumer) + 1);
+        mlt_consumer_purge(consumer);
+        mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
+    } else {
+        if (current != 0.0)
+            mlt_producer_seek(producer, mlt_consumer_position(consumer));
+        mlt_consumer_purge(consumer);
+        if (speed == 1.0)
+            mlt_events_fire(jack, "jack-start", mlt_event_data_none());
+        else
+            mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
+    }
+}
+
 static void transport_action(mlt_producer producer, char *value)
 {
     mlt_properties properties = MLT_PRODUCER_PROPERTIES(producer);
@@ -97,22 +144,19 @@ static void transport_action(mlt_producer producer, char *value)
             fire_jack_seek_event(jack, position);
             break;
         case '1':
-            mlt_producer_set_speed(producer, -10);
+            set_transport_speed(producer, consumer, jack, -10);
             break;
         case '2':
-            mlt_producer_set_speed(producer, -5);
+            set_transport_speed(producer, consumer, jack, -5);
             break;
         case '3':
-            mlt_producer_set_speed(producer, -2);
+            set_transport_speed(producer, consumer, jack, -2);
             break;
         case '4':
-            mlt_producer_set_speed(producer, -1);
+            set_transport_speed(producer, consumer, jack, -1);
             break;
         case '5':
-            mlt_producer_set_speed(producer, 0);
-            mlt_consumer_purge(consumer);
-            mlt_producer_seek(producer, mlt_consumer_position(consumer) + 1);
-            mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
+            set_transport_speed(producer, consumer, jack, 0);
             break;
         case '6':
         case ' ':
@@ -122,13 +166,21 @@ static void transport_action(mlt_producer producer, char *value)
             mlt_events_fire(jack, "jack-start", mlt_event_data_none());
             break;
         case '7':
-            mlt_producer_set_speed(producer, 2);
+            set_transport_speed(producer, consumer, jack, 2);
             break;
         case '8':
-            mlt_producer_set_speed(producer, 5);
+            set_transport_speed(producer, consumer, jack, 5);
             break;
         case '9':
-            mlt_producer_set_speed(producer, 10);
+            set_transport_speed(producer, consumer, jack, 10);
+            break;
+        case '[':
+        case ']':
+            set_transport_speed(producer,
+                                consumer,
+                                jack,
+                                step_speed(mlt_producer_get_speed(producer),
+                                           value[0] == ']' ? 1 : -1));
             break;
         case 'd':
             if (multitrack != NULL) {
@@ -484,7 +536,10 @@ void report_progress(
                 *last_position = current_position;
             }
         } else {
-            fprintf(stderr, "Current Position: %10d\r", (int) mlt_consumer_position(consumer));
+            fprintf(stderr,
+                    "Current Position: %10d, Speed: %6.2fx\r",
+                    (int) mlt_consumer_position(consumer),
+                    mlt_producer_get_speed(producer));
         }
         fflush(stderr);
     }
@@ -519,6 +574,8 @@ static void transport(mlt_producer producer, mlt_consumer consumer)
                     "|                 h = previous frame,  l = next frame                 |\n");
             fprintf(stderr,
                     "|           g = start of clip, j = next clip, k = previous clip       |\n");
+            fprintf(stderr,
+                    "|                 [ = slower speed,  ] = faster speed                 |\n");
             fprintf(stderr,
                     "|                0 = restart, q = quit, space = play                  |\n");
             fprintf(stderr,
