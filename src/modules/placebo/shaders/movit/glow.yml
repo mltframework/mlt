@@ -1,0 +1,56 @@
+schema_version: 7.3
+type: filter
+identifier: placebo.movit.glow
+title: Glow (libplacebo)
+version: 1
+copyright: Meltytech, LLC
+creator: Steinar H. Gunderson
+license: LGPLv2.1
+language: en
+tags:
+  - Video
+description: >
+  Cut out the highlights of the image (everything above highlight_cutoff),
+  blur them in linear light with the same logistic kernel as placebo.movit.blur,
+  and add them back onto the original image scaled by blur_mix, following
+  Movit's glow. radius is in profile pixels, matching movit.glow.
+
+image_formats:
+  - private
+
+parameters:
+  - identifier: param.radius
+    title: Radius
+    type: float
+    description: >
+      Blur radius in profile pixels. This is the sigma of the logistic kernel.
+    minimum: 0.0
+    default: 20.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.blur_mix
+    title: Highlight Blurriness
+    type: float
+    description: >
+      Strength of the blurred highlights added onto the original image.
+    minimum: 0.0
+    maximum: 1.0
+    default: 1.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.highlight_cutoff
+    title: Highlight Cutoff Threshold
+    type: float
+    description: >
+      Threshold subtracted from linear premultiplied pixel values before
+      blurring; values at or below this cutoff do not contribute to the glow.
+    minimum: 0.0
+    maximum: 1.0
+    default: 0.2
+    animation: yes
+    mutable: yes
+    readonly: no

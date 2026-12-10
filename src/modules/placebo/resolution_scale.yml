@@ -1,0 +1,11 @@
+# This file contains a list of shader parameters that are sensitive to the
+# image resolution. This only works for float parameters.
+# service (without the placebo. prefix):
+#   parameter: scale factor in addition to mlt_profile_scale_width
+movit.blur:
+  radius: 1.0
+movit.glow:
+  radius: 1.0
+movit.sharpen:
+  circle_radius: 1.0
+  gaussian_radius: 1.0

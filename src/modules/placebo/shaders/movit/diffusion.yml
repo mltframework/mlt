@@ -1,0 +1,46 @@
+schema_version: 7.3
+type: filter
+identifier: placebo.movit.diffusion
+title: Diffusion (libplacebo)
+version: 1
+copyright: Meltytech, LLC
+creator: Steinar H. Gunderson
+license: LGPLv2.1
+language: en
+tags:
+  - Video
+description: >
+  White diffusion in linear light, following Movit's diffusion. The picture
+  is blurred with the same logistic kernel as placebo.movit.blur, then mixed
+  toward that blur by the original Rec.709 luminance times mix_amount. Bright areas
+  pick up more of the blur than dark areas, so edges stay sharper than a
+  plain blur. radius is the logistic sigma in source pixels, matching
+  movit.diffusion (it is not scaled with the profile).
+
+image_formats:
+  - private
+
+parameters:
+  - identifier: param.radius
+    title: Blur Radius
+    type: float
+    description: >
+      Blur radius in source pixels. This is the sigma of the logistic kernel.
+    minimum: 0.0
+    default: 3.0
+    animation: yes
+    mutable: yes
+    readonly: no
+
+  - identifier: param.mix_amount
+    title: Blurriness
+    type: float
+    description: >
+      How much of the blurred picture is overlaid. mix_amount is also multiplied
+      by the original pixel's Rec.709 luminance.
+    minimum: 0.0
+    maximum: 1.0
+    default: 0.3
+    animation: yes
+    mutable: yes
+    readonly: no

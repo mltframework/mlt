@@ -1,0 +1,26 @@
+schema_version: 7.3
+type: filter
+identifier: placebo.movit.saturation
+title: Saturation (libplacebo)
+version: 1
+copyright: Meltytech, LLC
+creator: Steinar H. Gunderson
+license: LGPLv2.1
+language: en
+tags:
+  - Video
+description: >
+  A simple desaturation/saturation effect following Movit's saturation effect
+  (movit.saturation). Uses Rec. 709 luminance in linear light and linearly
+  interpolates between grayscale (saturation=0) and the original signal
+  (saturation=1), extrapolating for values above 1.
+image_formats:
+  - private
+parameters:
+  - identifier: param.saturation
+    title: Saturation
+    type: float
+    minimum: 0
+    default: 1
+    mutable: yes
+    animation: yes

@@ -9,6 +9,10 @@ add_library(mltavformat MODULE
   producer_avformat.c
   conceal.c
   conceal.h
+  vulkan_avfilter.c
+  vulkan_image.c
+  vulkan_image.h
+  vulkan_video.h
   consumer_avformat.c
   # avfilter
   filter_avfilter.c
@@ -24,6 +28,7 @@ add_library(mltavformat MODULE
 file(GLOB YML "*.yml")
 add_custom_target(Other_avformat_Files SOURCES
   ${YML}
+  allowlist.txt
   blacklist.txt
   yuv_only.txt
 )
@@ -75,6 +80,7 @@ install(FILES
   producer_avformat-novalidate.yml
   filter_info.yml
   resolution_scale.yml
+  allowlist.txt
   blacklist.txt
   yuv_only.txt
   DESTINATION ${MLT_INSTALL_DATA_DIR}/avformat

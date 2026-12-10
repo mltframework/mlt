@@ -19,18 +19,99 @@
 
 #include <QtTest>
 
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <QFile>
+#include <QProcess>
+#include <QTemporaryDir>
+
 #include <framework/mlt.h>
 #include <mlt++/Mlt.h>
 using namespace Mlt;
+
+namespace {
+std::atomic<void *> loggedProducer;
+std::atomic<void *> loggedReference;
+std::atomic<int> referenceHardwareFrames;
+std::atomic<int> vulkanFrames;
+
+void logCallback(void *service, int level, const char *format, va_list args)
+{
+    if (service == loggedReference.load() && !strcmp(format, "Decoded hardware frame: %s\n"))
+        ++referenceHardwareFrames;
+    if (service == loggedProducer.load()) {
+        va_list copy;
+        va_copy(copy, args);
+        if (!strcmp(format, "Decoded hardware frame: %s\n")
+            && !strcmp(va_arg(copy, const char *), "vulkan"))
+            ++vulkanFrames;
+        va_end(copy);
+    }
+    if (level <= mlt_log_get_level())
+        vfprintf(stderr, format, args);
+}
+} // namespace
+
+static void countEvent(mlt_properties, void *data, mlt_event_data)
+{
+    auto calls = static_cast<std::atomic<int> *>(data);
+    ++*calls;
+}
+
+static void onRunningChanged(mlt_properties owner, void *data, mlt_event_data eventData)
+{
+    if (qstrcmp(mlt_event_data_to_string(eventData), "running") == 0
+        && mlt_properties_get_int(owner, "running"))
+        countEvent(owner, data, eventData);
+}
 
 class TestModAvformat : public QObject
 {
     Q_OBJECT
 
 public:
-    TestModAvformat() { Factory::init(); }
+    TestModAvformat()
+    {
+        Factory::init();
+        mlt_log_set_callback(logCallback);
+    }
 
-    ~TestModAvformat() {}
+    ~TestModAvformat() { mlt_log_set_callback(nullptr); }
+
+private:
+    // A deadlocked export cannot be safely stopped as a thread. Run it in a child
+    // process so the parent can terminate it on timeout without hanging the suite.
+    // The environment variable identifies the child and provides its temporary
+    // directory, preventing it from recursively starting another subprocess.
+    void runExportInSubprocess()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QProcess child;
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("MLT_TEST_EXPORT_COMPLETION_CHILD", directory.path());
+        child.setProcessEnvironment(environment);
+        child.start(QCoreApplication::applicationFilePath(),
+                    {QString::fromLatin1(QTest::currentTestFunction()),
+                     QStringLiteral("-o"),
+                     directory.filePath("result.txt") + QStringLiteral(",txt")});
+        QVERIFY2(child.waitForStarted(), qPrintable(child.errorString()));
+        bool finished = child.waitForFinished(15000);
+        if (!finished) {
+            child.kill();
+            child.waitForFinished();
+        }
+        QByteArray output = child.readAllStandardOutput() + child.readAllStandardError();
+        QFile result(directory.filePath("result.txt"));
+        if (result.open(QIODevice::ReadOnly))
+            output += result.readAll();
+        if (!finished || child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0)
+            fprintf(stderr, "Export test did not complete successfully:\n%s", output.constData());
+        QVERIFY2(finished, "Export test did not finish within 15 seconds");
+        QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
+                 output.constData());
+    }
 
 private Q_SLOTS:
     void BasicAvformatProducer()
@@ -43,6 +124,305 @@ private Q_SLOTS:
     {
         Profile profile;
         Producer producer(profile, "avformat-novalidate:blue.mpg");
+    }
+
+    void VideoFilterOutput_data()
+    {
+        QTest::addColumn<QString>("codec");
+        QTest::addColumn<int>("imageFormat");
+        QTest::addColumn<bool>("vulkan");
+        QTest::addColumn<bool>("invalidGraph");
+        QTest::addColumn<int>("angle");
+        for (bool vulkan : {false, true}) {
+            const QByteArray backend = vulkan ? "vulkan" : "software";
+            for (int angle : {90, 180, 270}) {
+                const QByteArray name = backend + "-" + QByteArray::number(angle);
+                QTest::newRow(("8bit-" + name).constData())
+                    << QString("libx264") << int(mlt_image_yuv420p) << vulkan << false << angle;
+                QTest::newRow(("10bit-" + name).constData())
+                    << QString("libx265") << int(mlt_image_yuv420p10) << vulkan << false << angle;
+            }
+            QTest::newRow(("invalid-graph-" + backend).constData())
+                << QString("libx264") << int(mlt_image_yuv420p) << vulkan << true << 180;
+        }
+    }
+
+    void VideoFilterOutput()
+    {
+        QFETCH(QString, codec);
+        QFETCH(int, imageFormat);
+        QFETCH(bool, vulkan);
+        QFETCH(bool, invalidGraph);
+        QFETCH(int, angle);
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        if (ffmpeg.isEmpty())
+            QSKIP("ffmpeg is required to generate the rotation test clip");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("rotation.mp4");
+        QProcess encoder;
+        encoder
+            .start(ffmpeg,
+                   {"-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "nullsrc=size=128x128:rate=25,"
+                    "geq=lum='if(lt(X,64),if(lt(Y,64),32,96),if(lt(Y,64),160,224))':cb=128:cr=128",
+                    "-frames:v",
+                    "3",
+                    "-c:v",
+                    codec,
+                    "-pix_fmt",
+                    imageFormat == mlt_image_yuv420p10 ? "yuv420p10le" : "yuv420p",
+                    "-threads",
+                    "1",
+                    path});
+        QVERIFY(encoder.waitForFinished(30000));
+        const QByteArray encoderError = encoder.readAllStandardError();
+        if (encoderError.contains("Unknown encoder"))
+            QSKIP(encoderError.constData());
+        QCOMPARE(encoder.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(encoder.exitCode() == 0, encoderError.constData());
+
+        const char *environmentKeys[] = {"MLT_AVFORMAT_HWACCEL",
+                                         "MLT_AVFORMAT_HWACCEL_DEVICE",
+                                         "MLT_AVFORMAT_HWACCEL_PPS"};
+        QList<QByteArray> environmentValues;
+        for (const char *key : environmentKeys)
+            environmentValues.append(qgetenv(key));
+        const auto restoreEnvironment = qScopeGuard([&] {
+            for (int i = 0; i < 3; i++) {
+                if (environmentValues[i].isNull())
+                    qunsetenv(environmentKeys[i]);
+                else
+                    qputenv(environmentKeys[i], environmentValues[i]);
+            }
+        });
+        for (const char *key : environmentKeys)
+            QVERIFY(qunsetenv(key));
+
+        Profile profile;
+        const QByteArray resource
+            = ("mov:" + path + (vulkan ? "?hwaccel=vulkan" : "?hwaccel=none")).toUtf8();
+        Producer producer(profile, "avformat", resource.constData());
+        QVERIFY(producer.is_valid());
+        producer.set("rotate", angle);
+        producer.set("noimagecache", 1);
+        Producer reference(profile,
+                           "avformat",
+                           ("mov:" + path + "?hwaccel=none").toUtf8().constData());
+        QVERIFY(reference.is_valid());
+        reference.set("rotate", angle);
+        reference.set("noimagecache", 1);
+        vulkanFrames = 0;
+        referenceHardwareFrames = 0;
+        loggedProducer = MLT_PRODUCER_SERVICE(producer.get_producer());
+        loggedReference = MLT_PRODUCER_SERVICE(reference.get_producer());
+        const auto resetLog = qScopeGuard([] {
+            loggedProducer = nullptr;
+            loggedReference = nullptr;
+        });
+        if (invalidGraph)
+            producer.set("filtergraph", "mlt_nonexistent_filter");
+        for (int position = 0; position < 3; position++) {
+            producer.seek(position);
+            QScopedPointer<Frame> frame(producer.get_frame());
+            QVERIFY(frame);
+            mlt_image_format format = mlt_image_none;
+            int width = 128, height = 128;
+            uint8_t *image = nullptr;
+            // Test the producer's error, before mlt_frame_get_image substitutes a test image.
+            mlt_get_image getImage = mlt_frame_pop_get_image(frame->get_frame());
+            QVERIFY(getImage);
+            const int error = getImage(frame->get_frame(), &image, &format, &width, &height, 0);
+            if (invalidGraph) {
+                QVERIFY(error != 0);
+            } else {
+                QCOMPARE(error, 0);
+                QVERIFY(image);
+                QCOMPARE(int(format), imageFormat);
+                reference.seek(position);
+                QScopedPointer<Frame> expected(reference.get_frame());
+                mlt_image_format expectedFormat = mlt_image_none;
+                int expectedWidth = 128, expectedHeight = 128;
+                const uint8_t *expectedImage = expected->get_image(expectedFormat,
+                                                                   expectedWidth,
+                                                                   expectedHeight);
+                QCOMPARE(referenceHardwareFrames.load(), 0);
+                QVERIFY(expectedImage);
+                QCOMPARE(format, expectedFormat);
+                QCOMPARE(width, expectedWidth);
+                QCOMPARE(height, expectedHeight);
+                qint64 difference = 0;
+                for (int y : {32, 96}) {
+                    for (int x : {32, 96}) {
+                        const int i = y * width + x;
+                        if (format == mlt_image_yuv420p10) {
+                            difference += qAbs(
+                                int(reinterpret_cast<const uint16_t *>(image)[i])
+                                - int(reinterpret_cast<const uint16_t *>(expectedImage)[i]));
+                        } else {
+                            difference += qAbs(int(image[i]) - int(expectedImage[i]));
+                        }
+                    }
+                }
+                QVERIFY2(difference <= (format == mlt_image_yuv420p10 ? 32 : 8),
+                         "Rotated quadrant luma differs from software reference");
+            }
+        }
+        if (vulkan && !invalidGraph) {
+            if (!vulkanFrames)
+                QSKIP("Vulkan hardware decoding is unavailable");
+            QCOMPARE(vulkanFrames.load(), 3);
+        }
+    }
+
+    // Exercise serialized start/stop cycles with each framework rendering mode.
+    void RepeatedStartStop_data()
+    {
+        QTest::addColumn<int>("realTime");
+        QTest::newRow("synchronous") << 0;
+        QTest::newRow("read-ahead") << -1;
+        QTest::newRow("parallel-render") << -2;
+    }
+
+    // Each stop must join the worker and leave the consumer ready for another start.
+    void RepeatedStartStop()
+    {
+        QFETCH(int, realTime);
+        Profile profile;
+        profile.set_width(32);
+        profile.set_height(16);
+        Producer producer(profile, "color", "black");
+        Consumer consumer(profile, "avformat", "unused");
+        QVERIFY(producer.is_valid());
+        QVERIFY(consumer.is_valid());
+        producer.set("eof", "loop");
+        consumer.set("f", "null");
+        consumer.set("vcodec", "rawvideo");
+        consumer.set("an", 1);
+        consumer.set("real_time", realTime);
+        consumer.connect(producer);
+
+        for (int i = 0; i < 3; ++i) {
+            QCOMPARE(consumer.start(), 0);
+            QCOMPARE(consumer.stop(), 0);
+            QVERIFY(consumer.is_stopped());
+        }
+    }
+
+    // Startup failure must deliver a fatal event before start returns an error,
+    // and the same consumer must be reusable after stop and configuration correction.
+    void StartupFailureAndRecovery()
+    {
+        Profile profile;
+        Consumer consumer(profile, "avformat", "unused");
+        QVERIFY(consumer.is_valid());
+        consumer.set("f", "null");
+        consumer.set("an", 1);
+        consumer.set("vn", 1);
+        consumer.set("real_time", -1);
+        std::atomic<int> calls{0};
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer.get_consumer());
+        mlt_event event = mlt_events_listen(properties, &calls, "consumer-fatal-error", countEvent);
+        QVERIFY(event != nullptr);
+        QVERIFY(consumer.start() != 0);
+        QCOMPARE(calls.load(), 1);
+        QVERIFY(consumer.is_valid());
+        QVERIFY(consumer.is_stopped());
+        mlt_events_disconnect(properties, &calls);
+        QCOMPARE(consumer.stop(), 0);
+
+        consumer.set("vn", 0);
+        consumer.set("vcodec", "rawvideo");
+        Producer producer(profile, "color", "black");
+        QVERIFY(producer.is_valid());
+        consumer.connect(producer);
+        QCOMPARE(consumer.start(), 0);
+        QCOMPARE(consumer.stop(), 0);
+    }
+
+    // Failed startup must return without deadlocking and retain both notifications.
+    void ExportMissingDirectoryWithFatalAndCompletionWait()
+    {
+        if (!qEnvironmentVariableIsSet("MLT_TEST_EXPORT_COMPLETION_CHILD")) {
+            runExportInSubprocess();
+            return;
+        }
+
+        QDir directory(qEnvironmentVariable("MLT_TEST_EXPORT_COMPLETION_CHILD"));
+        Profile profile;
+        profile.set_width(32);
+        profile.set_height(16);
+        Producer producer(profile, "color", "black");
+        Consumer consumer(profile,
+                          "avformat",
+                          directory.filePath("missing/export.nut").toUtf8().constData());
+        QVERIFY(producer.is_valid());
+        QVERIFY(consumer.is_valid());
+        producer.set_in_and_out(0, 4);
+        consumer.set("f", "nut");
+        consumer.set("vcodec", "rawvideo");
+        consumer.set("an", 1);
+        consumer.set("real_time", 0);
+        consumer.connect(producer);
+
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer.get_consumer());
+        mlt_event fatal = mlt_events_setup_wait_for(properties, "consumer-fatal-error");
+        mlt_event stopped = mlt_events_setup_wait_for(properties, "consumer-stopped");
+        QVERIFY(fatal != nullptr);
+        QVERIFY(stopped != nullptr);
+        QVERIFY(consumer.start() != 0);
+        mlt_events_wait_for(properties, fatal);
+        mlt_events_wait_for(properties, stopped);
+        QCOMPARE(consumer.stop(), 0);
+        mlt_events_close_wait_for(properties, fatal);
+        mlt_events_close_wait_for(properties, stopped);
+    }
+
+    // A format-list request returns without creating a worker, but must still
+    // restore the framework property listener before the consumer is reused.
+    void FormatListRestoresPropertyListener()
+    {
+        Profile profile;
+        Consumer consumer(profile, "avformat", "unused");
+        QVERIFY(consumer.is_valid());
+        consumer.set("real_time", 0);
+        consumer.set("f", "list");
+        QVERIFY(consumer.start() != 0);
+        QCOMPARE(consumer.stop(), 0);
+        consumer.set("width", 32);
+        QCOMPARE(mlt_service_profile(MLT_CONSUMER_SERVICE(consumer.get_consumer()))->width, 32);
+    }
+
+    // A listener must observe the worker setting "running" before start returns,
+    // and the consumer must remain usable for a subsequent stop.
+    void RunningPropertyIsReportedBeforeStartReturns()
+    {
+        Profile profile;
+        profile.set_width(32);
+        profile.set_height(16);
+        Producer producer(profile, "color", "black");
+        Consumer consumer(profile, "avformat", "unused");
+        QVERIFY(producer.is_valid());
+        QVERIFY(consumer.is_valid());
+        producer.set("eof", "loop");
+        consumer.set("f", "null");
+        consumer.set("vcodec", "rawvideo");
+        consumer.set("an", 1);
+        consumer.set("real_time", 0);
+        consumer.connect(producer);
+
+        std::atomic<int> calls{0};
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer.get_consumer());
+        QVERIFY(mlt_events_listen(properties, &calls, "property-changed", onRunningChanged));
+        QCOMPARE(consumer.start(), 0);
+        QCOMPARE(calls.load(), 1);
+        QVERIFY(consumer.is_valid());
+        QCOMPARE(consumer.stop(), 0);
+        mlt_events_disconnect(properties, &calls);
     }
 
     void LoaderAttachesImageConverters()
@@ -88,6 +468,121 @@ private Q_SLOTS:
 
         mlt_frame_close(frame);
         mlt_producer_close(raw);
+    }
+
+    // Sample the center pixel after a decode. Limited-range red and blue survive
+    // the round trip well enough to tell the two source frames apart.
+    static int centerColor(Producer &producer, int position)
+    {
+        producer.seek(position);
+        QScopedPointer<Frame> frame(producer.get_frame());
+        if (!frame)
+            return -1;
+        mlt_image_format format = mlt_image_rgb;
+        int width = 0;
+        int height = 0;
+        uint8_t *image = frame->get_image(format, width, height);
+        if (!image || width < 1 || height < 1)
+            return -1;
+        const uint8_t *pixel = image + ((height / 2) * width + width / 2) * 3;
+        if (pixel[0] > 150 && pixel[1] < 80 && pixel[2] < 80)
+            return 0;
+        if (pixel[2] > 150 && pixel[0] < 80 && pixel[1] < 80)
+            return 1;
+        return -1;
+    }
+
+    static void setSquare(Profile &profile)
+    {
+        profile.set_width(32);
+        profile.set_height(16);
+        profile.set_progressive(1);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(2, 1);
+        profile.set_colorspace(709);
+        profile.set_explicit(1);
+    }
+
+    static bool encodeTwoFrames(Profile &profile, const QByteArray &path)
+    {
+        Producer red(profile, "color", "red");
+        Producer blue(profile, "color", "blue");
+        if (!red.is_valid() || !blue.is_valid())
+            return false;
+        Playlist playlist(profile);
+        playlist.append(red, 0, 0);
+        playlist.append(blue, 0, 0);
+        Consumer encoder(profile, "avformat", path.constData());
+        if (!encoder.is_valid())
+            return false;
+        // MPEG-2 cannot store a rate below 1 fps. libx264 can, and it is what
+        // the slow-clip repro uses.
+        encoder.set("vcodec", "libx264");
+        encoder.set("pix_fmt", "yuv420p");
+        encoder.set("preset", "ultrafast");
+        encoder.set("an", 1);
+        encoder.set("progressive", 1);
+        encoder.set("g", 1);
+        encoder.set("real_time", 0);
+        encoder.set("terminate_on_pause", 1);
+        encoder.connect(playlist);
+        encoder.run();
+        const QFileInfo info(QString::fromUtf8(path));
+        return info.exists() && info.size() > 0;
+    }
+
+    void SlowFrameHoldAndFastRounding()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // Two source frames at 1/2 fps: red, then blue. Each source frame is
+        // two seconds, so a 25 fps project holds red through frame 49.
+        Profile slow;
+        setSquare(slow);
+        slow.set_frame_rate(1, 2);
+        const QByteArray slowPath = dir.filePath("slow.mp4").toUtf8();
+        if (!encodeTwoFrames(slow, slowPath))
+            QSKIP("libx264 did not produce a file");
+
+        Profile project;
+        setSquare(project);
+        project.set_frame_rate(25, 1);
+        Producer slowClip(project, "avformat", slowPath.constData());
+        QVERIFY(slowClip.is_valid());
+        const double probedRate = slowClip.get_double("meta.media.0.stream.frame_rate");
+        QVERIFY(probedRate > 0.0 && probedRate < 1.0);
+        QVERIFY(slowClip.get_length() >= 100);
+        QCOMPARE(centerColor(slowClip, 0), 0);
+        // frame_rate_num is stored when the decoder opens, during the first image.
+        const double slowRate = slowClip.get_double("meta.media.frame_rate_num")
+                                / slowClip.get_double("meta.media.frame_rate_den");
+        QVERIFY(slowRate > 0.0 && slowRate < 1.0);
+        QCOMPARE(centerColor(slowClip, 49), 0);
+        QCOMPARE(centerColor(slowClip, 50), 1);
+        QCOMPARE(centerColor(slowClip, 99), 1);
+
+        // 24 fps in a 30 fps project. Nearest-frame rounding shows the second
+        // source frame at project frame 1. Holding for the full source frame
+        // would still show the first.
+        Profile film;
+        setSquare(film);
+        film.set_frame_rate(24, 1);
+        const QByteArray filmPath = dir.filePath("film.mp4").toUtf8();
+        if (!encodeTwoFrames(film, filmPath))
+            QSKIP("libx264 did not produce a file");
+        Profile video;
+        setSquare(video);
+        video.set_frame_rate(30, 1);
+        Producer filmClip(video, "avformat", filmPath.constData());
+        QVERIFY(filmClip.is_valid());
+        QVERIFY(filmClip.get_double("meta.media.0.stream.frame_rate") >= 1.0);
+        QVERIFY(filmClip.get_length() >= 2);
+        QCOMPARE(centerColor(filmClip, 0), 0);
+        const double filmRate = filmClip.get_double("meta.media.frame_rate_num")
+                                / filmClip.get_double("meta.media.frame_rate_den");
+        QVERIFY(filmRate >= 1.0);
+        QCOMPARE(centerColor(filmClip, 1), 1);
     }
 
     void DeinterlacerSourceDiscontinuity()
@@ -144,8 +639,213 @@ private Q_SLOTS:
             QCOMPARE(image[0] > 128, position == 7);
         }
     }
+
+    void ChainPlaceboScaleSkipsResizer()
+    {
+        Profile profile;
+        setSquare(profile);
+        Filter publisher(profile, "placebo.render");
+        if (!publisher.is_valid())
+            QSKIP("placebo.render is unavailable");
+        Filter probe(profile, "placebo.scale");
+        if (!probe.is_valid())
+            QSKIP("placebo GPU context was not published");
+
+        Producer source(profile, "color", "red");
+        QVERIFY(source.is_valid());
+        Chain chain(profile);
+        QVERIFY(chain.is_valid());
+        chain.set_source(source);
+        chain.attach_normalizers();
+
+        bool hasPlaceboScale = false;
+        bool hasResizer = false;
+        for (int i = 0; i < chain.link_count(); i++) {
+            QScopedPointer<Link> link(chain.link(i));
+            const char *service = link->get("mlt_service");
+            if (!qstrcmp(service, "placebo.scale"))
+                hasPlaceboScale = true;
+            if (!qstrcmp(service, "resize") || !qstrcmp(service, "movit.resize"))
+                hasResizer = true;
+        }
+        QVERIFY(hasPlaceboScale);
+        QVERIFY(!hasResizer);
+    }
+
+    void VulkanEncoderSmoke()
+    {
+        Profile profile;
+        profile.set_width(256);
+        profile.set_height(128);
+        profile.set_frame_rate(25, 1);
+        profile.set_progressive(1);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(2, 1);
+        profile.set_colorspace(709);
+        profile.set_explicit(1);
+
+        Filter publisher(profile, "placebo.render");
+        if (!publisher.is_valid())
+            QSKIP("placebo.render is unavailable");
+        auto *vkProps = static_cast<mlt_properties>(
+            mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr));
+        if (!vkProps || mlt_properties_get_int(vkProps, "queue_encode_count") <= 0)
+            QSKIP("Shared placebo Vulkan device has no video encode queue");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray path = dir.filePath("vulkan_enc.mp4").toUtf8();
+
+        Producer red(profile, "color", "red");
+        QVERIFY(red.is_valid());
+        red.set_in_and_out(0, 2);
+        QCOMPARE(red.attach(publisher), 0);
+
+        Consumer encoder(profile, "avformat", path.constData());
+        QVERIFY(encoder.is_valid());
+        encoder.set("vcodec", "h264_vulkan");
+        encoder.set("pix_fmt", "nv12");
+        encoder.set("mlt_image_format", "vulkan");
+        encoder.set("an", 1);
+        encoder.set("real_time", 0);
+        encoder.set("terminate_on_pause", 1);
+        encoder.connect(red);
+        if (encoder.run() != 0)
+            QSKIP("h264_vulkan encoder could not initialize on this device");
+
+        const QFileInfo info(QString::fromUtf8(path));
+        QVERIFY2(info.exists() && info.size() > 0, "Vulkan encoder produced an empty output file");
+        Producer decoded(profile, "avformat", path.constData());
+        QVERIFY(decoded.is_valid());
+        QCOMPARE(centerColor(decoded, 0), 0);
+    }
+
+    void V360VulkanSingleInput()
+    {
+        Profile profile;
+        profile.set_width(256);
+        profile.set_height(128);
+        profile.set_frame_rate(25, 1);
+        profile.set_progressive(1);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(2, 1);
+        profile.set_colorspace(709);
+        profile.set_explicit(1);
+
+        Filter v360(profile, "avfilter.v360_vulkan");
+        if (!v360.is_valid())
+            QSKIP("avfilter.v360_vulkan is unavailable");
+
+        mlt_properties meta = mlt_repository_metadata(mlt_factory_repository(),
+                                                      mlt_service_filter_type,
+                                                      "avfilter.v360_vulkan");
+        QVERIFY(meta != nullptr);
+        mlt_properties tags = static_cast<mlt_properties>(
+            mlt_properties_get_data(meta, "tags", nullptr));
+        QVERIFY(tags != nullptr);
+        QCOMPARE(QString::fromUtf8(mlt_properties_get(tags, "0")), QStringLiteral("Video"));
+        mlt_properties imageFormats = static_cast<mlt_properties>(
+            mlt_properties_get_data(meta, "image_formats", nullptr));
+        QVERIFY(imageFormats != nullptr);
+        QCOMPARE(QString::fromUtf8(mlt_properties_get(imageFormats, "0")), QStringLiteral("vulkan"));
+
+        Link v360Link("avfilter.v360_vulkan");
+        QVERIFY(v360Link.is_valid());
+        mlt_properties linkMeta = mlt_repository_metadata(mlt_factory_repository(),
+                                                          mlt_service_link_type,
+                                                          "avfilter.v360_vulkan");
+        QVERIFY(linkMeta != nullptr);
+        mlt_properties linkTags = static_cast<mlt_properties>(
+            mlt_properties_get_data(linkMeta, "tags", nullptr));
+        QVERIFY(linkTags != nullptr);
+        QCOMPARE(QString::fromUtf8(mlt_properties_get(linkTags, "0")), QStringLiteral("Video"));
+
+        Filter publisher(profile, "placebo.render");
+        if (!publisher.is_valid())
+            QSKIP("placebo.render is unavailable");
+
+        Producer red(profile, "color", "red");
+        QVERIFY(red.is_valid());
+        QCOMPARE(red.attach(publisher), 0);
+        v360.set("av.input", "equirect");
+        v360.set("av.output", "flat");
+        v360.set("av.w", 128);
+        v360.set("av.h", 64);
+        QCOMPARE(red.attach(v360), 0);
+
+        // Single-input usage succeeds and outputs the requested projection size.
+        {
+            QScopedPointer<Frame> frame(red.get_frame());
+            QVERIFY(frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 256;
+            int height = 128;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image != nullptr);
+            QCOMPARE(format, mlt_image_vulkan);
+            QCOMPARE(width, 128);
+            QCOMPARE(height, 64);
+        }
+
+        // Multi-input mode (gopromax) is rejected cleanly without crashing.
+        v360.set("av.input", "gopromax");
+        {
+            QScopedPointer<Frame> frame(red.get_frame());
+            QVERIFY(frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 256;
+            int height = 128;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image != nullptr);
+            QCOMPARE(format, mlt_image_vulkan);
+            QCOMPARE(width, 256);
+            QCOMPARE(height, 128);
+        }
+
+        // Switching back to single-input mode recovers cleanly.
+        v360.set("av.input", "equirect");
+        {
+            QScopedPointer<Frame> frame(red.get_frame());
+            QVERIFY(frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 256;
+            int height = 128;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image != nullptr);
+            QCOMPARE(format, mlt_image_vulkan);
+            QCOMPARE(width, 128);
+            QCOMPARE(height, 64);
+        }
+
+        // Also exercise the avfilter link path on a chain.
+        Producer linkSrc(profile, "color", "blue");
+        QVERIFY(linkSrc.is_valid());
+        Filter linkPublisher(profile, "placebo.render");
+        QVERIFY(linkPublisher.is_valid());
+        QCOMPARE(linkSrc.attach(linkPublisher), 0);
+        Chain chain(profile);
+        QVERIFY(chain.is_valid());
+        chain.set_source(linkSrc);
+        v360Link.set("av.input", "equirect");
+        v360Link.set("av.output", "flat");
+        v360Link.set("av.w", 128);
+        v360Link.set("av.h", 64);
+        QCOMPARE(chain.attach(v360Link), 0);
+        {
+            QScopedPointer<Frame> frame(chain.get_frame());
+            QVERIFY(frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 256;
+            int height = 128;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image != nullptr);
+            QCOMPARE(format, mlt_image_vulkan);
+            QCOMPARE(width, 128);
+            QCOMPARE(height, 64);
+        }
+    }
 };
 
-QTEST_APPLESS_MAIN(TestModAvformat)
+QTEST_GUILESS_MAIN(TestModAvformat)
 
 #include "test_mod_avformat.moc"

@@ -467,6 +467,7 @@ static int time_code_to_frames(mlt_property self, const char *s, double fps)
     int hours = 0, minutes = 0, seconds = 0, frames;
 
     s = copy;
+    int drop = strchr(s, ';') != NULL;
     pos = strrchr(s, ';');
     if (!pos)
         pos = strrchr(s, ':');
@@ -493,7 +494,23 @@ static int time_code_to_frames(mlt_property self, const char *s, double fps)
     }
     free(copy);
 
-    return floor(fps * hours * 3600) + floor(fps * minutes * 60) + ceil(fps * seconds) + frames;
+    if (fps == 30000.0 / 1001.0 || fps == 60000.0 / 1001.0) {
+        // Drop-frame timecode skips 2 frame numbers (4 at 59.94) at the start of every minute
+        // except every tenth minute. Non-drop-frame timecode just counts at 30 or 60.
+        int nominal = lrint(fps);
+        int64_t total_minutes = (int64_t) hours * 60 + minutes;
+        int64_t result = (total_minutes * 60 + seconds) * nominal + frames;
+        if (drop)
+            result -= nominal / 15 * (total_minutes - total_minutes / 10);
+        return (int) result;
+    }
+    if (!drop)
+        fps = lrint(fps); // non-drop-frame timecode counts at the nominal rate
+    if (!(fps > 0.0))
+        fps = 1.0;
+
+    // Use the same multiplication order as the formatter before rounding each field.
+    return floor(hours * 3600.0 * fps) + floor(minutes * 60.0 * fps) + ceil(seconds * fps) + frames;
 }
 
 /** Convert a string to an integer.
@@ -936,7 +953,14 @@ void mlt_property_close(mlt_property self)
  */
 void mlt_property_pass(mlt_property self, mlt_property that)
 {
-    pthread_mutex_lock(&self->mutex);
+    if (self == that)
+        return;
+
+    // Always lock mutexes in the same order to avoid deadlocks.
+    mlt_property first = (uintptr_t) self < (uintptr_t) that ? self : that;
+    mlt_property second = first == self ? that : self;
+    pthread_mutex_lock(&first->mutex);
+    pthread_mutex_lock(&second->mutex);
     clear_property(self);
 
     self->types = that->types;
@@ -967,7 +991,8 @@ void mlt_property_pass(mlt_property self, mlt_property that)
         self->types = mlt_prop_string;
         self->prop_string = that->serialiser(that->data, that->length);
     }
-    pthread_mutex_unlock(&self->mutex);
+    pthread_mutex_unlock(&second->mutex);
+    pthread_mutex_unlock(&first->mutex);
 }
 
 /** Convert frame count to a SMPTE timecode string.
@@ -1498,19 +1523,15 @@ char *mlt_property_anim_get_string(
             refresh_animation(self, fps, locale, length);
         mlt_animation_get_item(self->animation, &item, position);
 
+        const char *value = mlt_property_get_string_l(item.property, locale);
+        char *string = value ? strdup(value) : NULL;
+
         free(self->prop_string);
-
-        pthread_mutex_unlock(&self->mutex);
-        self->prop_string = mlt_property_get_string_l(item.property, locale);
-        pthread_mutex_lock(&self->mutex);
-
-        if (self->prop_string)
-            self->prop_string = strdup(self->prop_string);
+        self->prop_string = string;
         self->types |= mlt_prop_string;
 
         result = self->prop_string;
         mlt_property_close(item.property);
-        pthread_mutex_unlock(&self->mutex);
     } else {
         const char *raw = mlt_property_get_string_l(self, locale);
         if (raw && raw[0] == '"') {
@@ -1534,8 +1555,8 @@ char *mlt_property_anim_get_string(
         } else {
             result = (char *) raw;
         }
-        pthread_mutex_unlock(&self->mutex);
     }
+    pthread_mutex_unlock(&self->mutex);
     return result;
 }
 

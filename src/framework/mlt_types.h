@@ -31,6 +31,10 @@ extern "C" {
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
+/* MinGW's limits.h sets PATH_MAX to MAX_PATH (260). Use the same 4096 as other platforms. */
+#ifdef _WIN32
+#undef PATH_MAX
+#endif
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
@@ -50,7 +54,8 @@ typedef enum {
     mlt_image_yuv444p10, /**< planar YUV 4:4:4, 30bpp, (1 Cr & Cb sample per 1x1 Y samples), little-endian */
     mlt_image_rgba64, /**< 16-bit RGB with alpha channel */
     mlt_image_invalid,
-    mlt_image_private /**< for module internal use only */
+    mlt_image_private, /**< modules may exchange this when the "mlt_image_private" property names the payload */
+    mlt_image_vulkan /**< a Vulkan texture; the image pointer is an mlt_vulkan_image */
 } mlt_image_format;
 
 /** The set of supported audio formats */

@@ -53,8 +53,7 @@ static int filter_get_image(mlt_frame frame,
         return error;
 
     // Only process if we have a valid image
-    if (!*image || *format == mlt_image_none || *format == mlt_image_movit
-        || *format == mlt_image_opengl_texture || *format == mlt_image_private)
+    if (!*image || *format == mlt_image_none || mlt_image_format_is_gpu(*format))
         return 0;
 
     // Get the current color transfer characteristics

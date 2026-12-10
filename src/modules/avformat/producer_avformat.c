@@ -28,12 +28,14 @@
 
 #include "common.h"
 #include "conceal.h"
+#include "vulkan_image.h"
 
 // MLT Header files
 #include <framework/mlt_cache.h>
 #include <framework/mlt_deque.h>
 #include <framework/mlt_factory.h>
 #include <framework/mlt_frame.h>
+#include <framework/mlt_image.h>
 #include <framework/mlt_log.h>
 #include <framework/mlt_producer.h>
 #include <framework/mlt_profile.h>
@@ -63,6 +65,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -96,6 +99,7 @@ struct producer_avformat_s
     int video_seekable;
     int seekable; /// This one is used for both audio and file level seekability.
     atomic_int_fast64_t current_position;
+    int64_t last_source_index;
     mlt_position nonseek_position;
     atomic_int top_field_first;
     int progressive;
@@ -149,6 +153,7 @@ struct producer_avformat_s
         AVFilterGraph *filter_graph;
         AVFilterContext *filter_in;
         AVFilterContext *filter_out;
+        int shared_device; // non-zero when device_ctx borrows placebo's VkDevice
     } hwaccel;
 };
 typedef struct producer_avformat_s *producer_avformat;
@@ -239,6 +244,10 @@ mlt_producer producer_avformat_init(mlt_profile profile, const char *service, ch
 
             // Get the properties
             mlt_properties properties = MLT_PRODUCER_PROPERTIES(producer);
+
+            // The factory attaches the profile only after init returns.
+            // guess_frame_rate runs during the open below and needs it.
+            mlt_service_set_profile(MLT_PRODUCER_SERVICE(producer), profile);
 
             // Set the resource property (required for all producers)
             mlt_properties_set(properties, "resource", file);
@@ -441,13 +450,28 @@ static char *filter_restricted(const char *in)
     return out;
 }
 
+/** Map a timestamp in seconds to a source-frame index.
+
+ *  Below 1 fps, truncate so the source frame stays up for its whole period.
+ *  At 1 fps and above, rounds to the nearest source frame.
+ */
+
+static int64_t source_frame_index(double seconds, double source_fps)
+{
+    if (!(source_fps > 0.0) || !isfinite(source_fps) || !isfinite(seconds))
+        return 0;
+    if (source_fps < 1.0)
+        return (int64_t) floor(seconds * source_fps);
+    return (int64_t) (seconds * source_fps + 0.5);
+}
+
 static AVRational guess_frame_rate(producer_avformat self, AVStream *stream)
 {
     AVRational frame_rate = av_guess_frame_rate(self->video_format, stream, NULL);
     double fps = av_q2d(frame_rate);
 
     // Verify and sanitize the frame rate.
-    if (isnan(fps) || isinf(fps) || fps == 0) {
+    if (!(fps > 0.0) || !isfinite(fps)) {
         frame_rate = stream->avg_frame_rate;
         fps = av_q2d(frame_rate);
     }
@@ -460,15 +484,20 @@ static AVRational guess_frame_rate(producer_avformat self, AVStream *stream)
         frame_rate = av_d2q(av_q2d(stream->avg_frame_rate), 1024);
         fps = av_q2d(frame_rate);
     }
-    if (isnan(fps) || isinf(fps) || fps < 1.0) {
-        // Use the profile frame rate if all else fails.
+    // Keep a positive finite rate, including below 1 fps. A missing or
+    // non-finite rate uses the profile attached before open. Do not invent a
+    // rate when that profile is missing.
+    if (!(fps > 0.0) || !isfinite(fps)) {
         mlt_profile profile = mlt_service_profile(MLT_PRODUCER_SERVICE(self->parent));
-        frame_rate.num = profile->frame_rate_num;
-        frame_rate.den = profile->frame_rate_den;
+        if (profile && profile->frame_rate_num > 0 && profile->frame_rate_den > 0) {
+            frame_rate.num = profile->frame_rate_num;
+            frame_rate.den = profile->frame_rate_den;
+        }
     }
 
     // Normalize broadcast frame rates for Matroska
-    if (self->video_format->iformat->name && strstr(self->video_format->iformat->name, "matroska")) {
+    if (frame_rate.den > 0 && self->video_format->iformat->name
+        && strstr(self->video_format->iformat->name, "matroska")) {
         switch (lrint(100000.0 * frame_rate.num / frame_rate.den)) {
         case 2997003:
             frame_rate.num = 30000;
@@ -836,9 +865,9 @@ static mlt_image_format pick_image_format(enum AVPixelFormat pix_fmt,
                                           mlt_image_format current_format)
 {
     if (current_format == mlt_image_none || current_format == mlt_image_movit
-        || current_format == mlt_image_private || pix_fmt == AV_PIX_FMT_ARGB
-        || pix_fmt == AV_PIX_FMT_RGBA || pix_fmt == AV_PIX_FMT_ABGR || pix_fmt == AV_PIX_FMT_BGRA
-        || pix_fmt == AV_PIX_FMT_GBRAP) {
+        || current_format == mlt_image_private || current_format == mlt_image_vulkan
+        || pix_fmt == AV_PIX_FMT_ARGB || pix_fmt == AV_PIX_FMT_RGBA || pix_fmt == AV_PIX_FMT_ABGR
+        || pix_fmt == AV_PIX_FMT_BGRA || pix_fmt == AV_PIX_FMT_GBRAP) {
         switch (pix_fmt) {
         case AV_PIX_FMT_ARGB:
         case AV_PIX_FMT_RGBA:
@@ -849,6 +878,7 @@ static mlt_image_format pick_image_format(enum AVPixelFormat pix_fmt,
         case AV_PIX_FMT_YUV420P:
         case AV_PIX_FMT_YUVJ420P:
         case AV_PIX_FMT_YUVA420P:
+        case AV_PIX_FMT_NV12:
             return mlt_image_yuv420p;
         case AV_PIX_FMT_RGB24:
         case AV_PIX_FMT_BGR24:
@@ -860,6 +890,7 @@ static mlt_image_format pick_image_format(enum AVPixelFormat pix_fmt,
         case AV_PIX_FMT_BAYER_RGGB16LE:
             return mlt_image_rgb;
         case AV_PIX_FMT_YUV420P10LE:
+        case AV_PIX_FMT_P010LE:
             return mlt_image_yuv420p10;
         case AV_PIX_FMT_YUV422P10LE:
         case AV_PIX_FMT_YUV444P10LE:
@@ -879,6 +910,17 @@ static mlt_image_format pick_image_format(enum AVPixelFormat pix_fmt,
         return mlt_image_rgba;
     }
     return current_format;
+}
+
+static enum AVPixelFormat video_software_format(producer_avformat self)
+{
+    if (self->vfilter_out) {
+        AVBufferRef *frames = av_buffersink_get_hw_frames_ctx(self->vfilter_out);
+        if (frames)
+            return ((AVHWFramesContext *) frames->data)->sw_format;
+        return av_buffersink_get_format(self->vfilter_out);
+    }
+    return self->video_format->streams[self->video_index]->codecpar->format;
 }
 
 static int get_basic_info(producer_avformat self, mlt_profile profile, const char *filename)
@@ -952,7 +994,7 @@ static int get_basic_info(producer_avformat self, mlt_profile profile, const cha
         mlt_properties_set_int(properties, "height", codec_params->height);
         get_aspect_ratio(properties, format->streams[self->video_index], codec_params);
 
-        int pix_fmt = self->vfilter_out ? av_buffersink_get_format(self->vfilter_out)
+        int pix_fmt = self->vfilter_out ? video_software_format(self)
                       : self->hwaccel.filter_out
                           ? av_buffersink_get_format(self->hwaccel.filter_out)
                           : codec_params->format;
@@ -1312,6 +1354,8 @@ static int setup_video_filters(producer_avformat self)
         pix_fmt = self->video_frame->format;
     }
     self->vfilter_graph = avfilter_graph_alloc();
+    if (!self->vfilter_graph)
+        return AVERROR(ENOMEM);
 
     // From ffplay.c:configure_video_filters().
     char buffersrc_args[256];
@@ -1329,12 +1373,13 @@ static int setup_video_filters(producer_avformat self)
              frame_rate.num,
              FFMAX(frame_rate.den, 1));
 
-    int result = avfilter_graph_create_filter(&self->vfilter_in,
-                                              avfilter_get_by_name("buffer"),
-                                              "mlt_buffer",
-                                              buffersrc_args,
-                                              NULL,
-                                              self->vfilter_graph);
+    self->vfilter_in = avfilter_graph_alloc_filter(self->vfilter_graph,
+                                                   avfilter_get_by_name("buffer"),
+                                                   "mlt_buffer");
+    if (!self->vfilter_in)
+        return AVERROR(ENOMEM);
+
+    int result = avfilter_init_str(self->vfilter_in, buffersrc_args);
 
     if (result >= 0) {
         result = avfilter_graph_create_filter(&self->vfilter_out,
@@ -1376,6 +1421,13 @@ static int setup_filters(producer_avformat self)
     const char *lut = mlt_properties_get(properties, "lut");
     int use_lut = lut && *lut;
     double theta = 0.0;
+
+    if (self->vfilter_graph && self->video_frame
+        && self->vfilter_in->outputs[0]->format != self->video_frame->format) {
+        avfilter_graph_free(&self->vfilter_graph);
+        self->vfilter_in = NULL;
+        self->vfilter_out = NULL;
+    }
 
     if (self->video_index != -1 && self->autorotate) {
         theta = get_rotation(properties, self->video_format->streams[self->video_index]);
@@ -1465,10 +1517,13 @@ static int setup_filters(producer_avformat self)
                 error = (avfilter_graph_config(self->vfilter_graph, NULL) < 0);
         }
     }
-    if (error && self->vfilter_graph) {
+    if (error) {
+        mlt_log_error(MLT_PRODUCER_SERVICE(self->parent), "Failed to configure video filters\n");
         avfilter_graph_free(&self->vfilter_graph);
         self->vfilter_in = NULL;
         self->vfilter_out = NULL;
+    } else {
+        self->rotation = theta;
     }
     return error;
 }
@@ -1548,6 +1603,7 @@ static int producer_open(
             // Initialize position info
             self->first_pts = AV_NOPTS_VALUE;
             self->last_position = POSITION_INITIAL;
+            self->last_source_index = POSITION_INVALID;
 
             AVDictionaryEntry *hwaccel = av_dict_get(params, "hwaccel", NULL, 0);
             AVDictionaryEntry *hwaccel_device = av_dict_get(params, "hwaccel_device", NULL, 0);
@@ -1716,6 +1772,7 @@ static void prepare_reopen(producer_avformat self)
     av_frame_unref(self->video_frame);
     av_buffer_unref(&self->hwaccel.device_ctx);
     self->hwaccel.device_ctx = NULL;
+    self->hwaccel.shared_device = 0;
     if (self->seekable && self->audio_format)
         avformat_close_input(&self->audio_format);
     if (self->video_format)
@@ -1930,6 +1987,7 @@ static int seek_video(producer_avformat self,
             // Remove the cached info relating to the previous position
             self->current_position = POSITION_INVALID;
             self->last_position = POSITION_INVALID;
+            self->last_source_index = POSITION_INVALID;
             av_frame_unref(self->video_frame);
         }
     }
@@ -2094,7 +2152,8 @@ static void property_changed(mlt_service owner, producer_avformat self, char *na
                 self->vfilter_in = NULL;
                 self->vfilter_out = NULL;
                 self->rotation = 0.0;
-                setup_filters(self);
+                if (self->hwaccel.device_type == AV_HWDEVICE_TYPE_NONE)
+                    setup_filters(self);
                 self->reset_image_cache = 1;
                 mlt_service_unlock(MLT_PRODUCER_SERVICE(self->parent));
             }
@@ -2104,7 +2163,8 @@ static void property_changed(mlt_service owner, producer_avformat self, char *na
                 avfilter_graph_free(&self->vfilter_graph);
                 self->vfilter_in = NULL;
                 self->vfilter_out = NULL;
-                setup_filters(self);
+                if (self->hwaccel.device_type == AV_HWDEVICE_TYPE_NONE)
+                    setup_filters(self);
                 self->reset_image_cache = 1;
                 mlt_service_unlock(MLT_PRODUCER_SERVICE(self->parent));
             }
@@ -2526,6 +2586,7 @@ static void convert_image(producer_avformat self,
     case mlt_image_movit:
     case mlt_image_opengl_texture:
     case mlt_image_private:
+    case mlt_image_vulkan:
     case mlt_image_invalid:
         break;
     }
@@ -2628,12 +2689,29 @@ static void convert_image(producer_avformat self,
     mlt_properties_set_int(frame_properties, "full_range", dst_full_range);
 }
 
+static int vulkan_rotation_degrees(producer_avformat self)
+{
+    if (!self->autorotate || self->video_index == -1 || !self->video_format)
+        return 0;
+    double theta = get_rotation(MLT_PRODUCER_PROPERTIES(self->parent),
+                                self->video_format->streams[self->video_index]);
+    if (fabs(theta - 90.0) < 1.0)
+        return 90;
+    if (fabs(theta - 180.0) < 1.0)
+        return 180;
+    if (fabs(theta - 270.0) < 1.0)
+        return 270;
+    return 0;
+}
+
 static void set_image_size(producer_avformat self, int *width, int *height)
 {
     if (self->vfilter_out) {
         *width = av_buffersink_get_w(self->vfilter_out);
         *height = av_buffersink_get_h(self->vfilter_out);
-    } else if (self->hwaccel.filter_out) {
+        return;
+    }
+    if (self->hwaccel.filter_out) {
         *width = av_buffersink_get_w(self->hwaccel.filter_out);
         *height = av_buffersink_get_h(self->hwaccel.filter_out);
     } else {
@@ -2644,6 +2722,14 @@ static void set_image_size(producer_avformat self, int *width, int *height)
             *height = 1080;
         else
             *height = self->video_codec->height;
+    }
+    if (self->video_frame && self->video_frame->format == AV_PIX_FMT_VULKAN) {
+        int rot = vulkan_rotation_degrees(self);
+        if (rot == 90 || rot == 270) {
+            int tmp = *width;
+            *width = *height;
+            *height = tmp;
+        }
     }
 }
 
@@ -2756,6 +2842,89 @@ static void init_cache(mlt_properties properties, mlt_cache *cache)
         mlt_cache_set_size(*cache, cache_size);
 }
 
+static int software_graph_needed(producer_avformat self)
+{
+    mlt_properties properties = MLT_PRODUCER_PROPERTIES(self->parent);
+    if (mlt_properties_exists(properties, "filtergraph"))
+        return 1;
+    const char *lut = mlt_properties_get(properties, "lut");
+    if (lut && lut[0])
+        return 1;
+    return 0;
+}
+
+static int producer_wants_vulkan_image(producer_avformat self,
+                                       mlt_frame frame,
+                                       mlt_image_format format)
+{
+    (void) frame;
+    if (format != mlt_image_vulkan || !self->hwaccel.shared_device || !self->hwaccel.device_ctx)
+        return 0;
+    return self->hwaccel.pix_fmt == AV_PIX_FMT_VULKAN;
+}
+
+static int keep_vulkan_frame(producer_avformat self, int requested)
+{
+    return requested && self->video_frame && self->video_frame->format == AV_PIX_FMT_VULKAN
+           && !software_graph_needed(self);
+}
+
+static int transfer_hw_frame(producer_avformat self)
+{
+    AVFrame *sw_video_frame;
+    int ret;
+
+    if (!self->hwaccel.device_ctx || !self->video_frame)
+        return 0;
+    if (self->video_frame->format != self->hwaccel.pix_fmt)
+        return 0;
+
+    sw_video_frame = av_frame_alloc();
+    if (!sw_video_frame)
+        return AVERROR(ENOMEM);
+    ret = av_hwframe_transfer_data(sw_video_frame, self->video_frame, 0);
+    if (ret < 0) {
+        mlt_log_error(MLT_PRODUCER_SERVICE(self->parent),
+                      "av_hwframe_transfer_data() failed %d\n",
+                      ret);
+        av_frame_free(&sw_video_frame);
+        av_frame_unref(self->video_frame);
+        return ret;
+    }
+    av_frame_copy_props(sw_video_frame, self->video_frame);
+    sw_video_frame->width = self->video_frame->width;
+    sw_video_frame->height = self->video_frame->height;
+    av_frame_unref(self->video_frame);
+    av_frame_move_ref(self->video_frame, sw_video_frame);
+    av_frame_free(&sw_video_frame);
+    return 0;
+}
+
+static int filter_video_frame(producer_avformat self)
+{
+    mlt_service service = MLT_PRODUCER_SERVICE(self->parent);
+    int error = setup_filters(self);
+    if (error || !self->vfilter_graph)
+        return error;
+
+    mlt_log_debug(service,
+                  "Applying video filters to %s frame\n",
+                  av_get_pix_fmt_name(self->video_frame->format));
+    int ret = av_buffersrc_add_frame(self->vfilter_in, self->video_frame);
+    if (ret < 0) {
+        mlt_log_error(service, "Failed to add video frame to filters: %d\n", ret);
+        return ret;
+    }
+    int got_frame = 0;
+    while ((ret = av_buffersink_get_frame(self->vfilter_out, self->video_frame)) >= 0)
+        got_frame = 1;
+    if (ret != AVERROR(EAGAIN) && ret != AVERROR_EOF) {
+        mlt_log_error(service, "Failed to get filtered video frame: %d\n", ret);
+        return ret;
+    }
+    return got_frame ? 0 : ret;
+}
+
 /** Get an image from a frame.
 */
 
@@ -2861,8 +3030,10 @@ static int producer_get_image(mlt_frame frame,
     double source_fps = mlt_properties_get_double(properties, "meta.media.frame_rate_num")
                         / mlt_properties_get_double(properties, "meta.media.frame_rate_den");
 
-    // This is the physical frame position in the source
-    int64_t req_position = (int64_t) (position / mlt_producer_get_fps(producer) * source_fps + 0.5);
+    // This is the physical frame position in the source.
+    double producer_fps = mlt_producer_get_fps(producer);
+    double source_seconds = (producer_fps > 0.0) ? (double) position / producer_fps : 0.0;
+    int64_t req_position = source_frame_index(source_seconds, source_fps);
 
     // Determines if we have to decode all frames in a sequence - when there temporal compression is used.
     const AVCodecDescriptor *descriptor = avcodec_descriptor_get(codec_params->codec_id);
@@ -2880,30 +3051,62 @@ static int producer_get_image(mlt_frame frame,
     stream = context->streams[self->video_index];
     codec_params = stream->codecpar;
 
-    // Only change the requested image format for special cases
-    *format = pick_image_format(self->vfilter_out ? av_buffersink_get_format(self->vfilter_out)
-                                                  : codec_params->format,
-                                *format);
+    // Only change the requested image format for special cases.
+    // A vulkan private request stays private so the frame can remain in VRAM.
+    int requested_vulkan = producer_wants_vulkan_image(self, frame, *format);
+    if (!requested_vulkan) {
+        *format = pick_image_format(video_software_format(self), *format);
+        if (*format != mlt_image_private)
+            mlt_properties_clear(frame_properties, "mlt_image_private");
+    }
 
-    // Duplicate the last image if necessary
-    if (self->video_frame && self->video_frame->linesize[0]
+    // Duplicate the last image if necessary.
+    // A kept Vulkan frame has linesize 0; its payload is the AVVkFrame in data[0].
+    if (self->video_frame
+        && (self->video_frame->linesize[0] || self->video_frame->format == AV_PIX_FMT_VULKAN)
         && (self->pkt.stream_index == self->video_index)
         && (paused || self->current_position >= req_position)) {
-        // Duplicate it
-        set_image_size(self, width, height);
-        if ((image_size = allocate_buffer(frame, codec_params, buffer, *format, *width, *height))) {
-            convert_image(self,
-                          frame_properties,
-                          self->video_frame,
-                          *buffer,
-                          self->video_frame->format,
-                          format,
-                          *width,
-                          *height,
-                          &alpha,
-                          dst_colorspace,
-                          dst_full_range);
-            got_picture = 1;
+        if (keep_vulkan_frame(self, requested_vulkan)) {
+            set_image_size(self, width, height);
+            if (avformat_export_vulkan_frame(self->parent,
+                                             self->video_frame,
+                                             frame,
+                                             buffer,
+                                             format,
+                                             vulkan_rotation_degrees(self))
+                == 0)
+                got_picture = 1;
+        } else {
+            int was_vulkan = self->video_frame->format == AV_PIX_FMT_VULKAN;
+            if (transfer_hw_frame(self) < 0) {
+                got_picture = 0;
+            } else if (was_vulkan && !self->vfilter_out
+                       && (self->autorotate || software_graph_needed(self))
+                       && filter_video_frame(self)) {
+                av_frame_unref(self->video_frame);
+                got_picture = 0;
+            } else {
+                if (requested_vulkan) {
+                    *format = pick_image_format(self->video_frame->format, mlt_image_none);
+                    mlt_properties_clear(frame_properties, "mlt_image_private");
+                }
+                set_image_size(self, width, height);
+                if ((image_size
+                     = allocate_buffer(frame, codec_params, buffer, *format, *width, *height))) {
+                    convert_image(self,
+                                  frame_properties,
+                                  self->video_frame,
+                                  *buffer,
+                                  self->video_frame->format,
+                                  format,
+                                  *width,
+                                  *height,
+                                  &alpha,
+                                  dst_colorspace,
+                                  dst_full_range);
+                    got_picture = 1;
+                }
+            }
         }
     } else {
         int64_t int_position = 0;
@@ -2978,9 +3181,8 @@ static int producer_get_image(mlt_frame frame,
                         pts -= self->first_pts;
                     else if (context->start_time != AV_NOPTS_VALUE)
                         pts -= context->start_time;
-                    int_position = (int64_t) ((av_q2d(self->video_time_base) * pts + delay)
-                                                  * source_fps
-                                              + 0.5);
+                    int_position = source_frame_index(av_q2d(self->video_time_base) * pts + delay,
+                                                      source_fps);
                     if (int_position == self->last_position)
                         int_position = self->last_position + 1;
                 }
@@ -3040,6 +3242,9 @@ static int producer_get_image(mlt_frame frame,
                         } else {
                             if (self->hwaccel.device_ctx
                                 && self->video_frame->format == self->hwaccel.pix_fmt) {
+                                mlt_log_debug(MLT_PRODUCER_SERVICE(producer),
+                                              "Decoded hardware frame: %s\n",
+                                              av_get_pix_fmt_name(self->video_frame->format));
                                 // Check if we need to set up hardware scaling filter (only once)
                                 double consumer_scale = mlt_properties_get_double(frame_properties,
                                                                                   "consumer.scale");
@@ -3057,7 +3262,8 @@ static int producer_get_image(mlt_frame frame,
                                     is_interlaced = !mlt_properties_get_int(properties,
                                                                             "force_progressive");
                                 }
-                                if (!is_interlaced && consumer_scale > 0.0 && consumer_scale < 1.0) {
+                                if (!is_interlaced && consumer_scale > 0.0 && consumer_scale < 1.0
+                                    && *format != mlt_image_vulkan) {
                                     try_setup_hwaccel_filters(self, producer, consumer_scale);
                                 }
 
@@ -3073,25 +3279,12 @@ static int producer_get_image(mlt_frame frame,
                                     apply_hwaccel_filters(self, producer);
                                 }
 
-                                // Transfer from hardware to software frame
-                                AVFrame *sw_video_frame = av_frame_alloc();
-                                int transfer_data_result
-                                    = av_hwframe_transfer_data(sw_video_frame, self->video_frame, 0);
-                                if (transfer_data_result < 0) {
-                                    mlt_log_error(MLT_PRODUCER_SERVICE(producer),
-                                                  "av_hwframe_transfer_data() failed %d\n",
-                                                  transfer_data_result);
-                                    av_frame_free(&sw_video_frame);
-                                    av_frame_unref(self->video_frame);
+                                // Keep Vulkan frames in VRAM for a Vulkan caller when no
+                                // software filter graph will consume them. Rotation for
+                                // Vulkan exports is carried on mlt_vulkan_image for placebo.
+                                if (!keep_vulkan_frame(self, requested_vulkan)
+                                    && transfer_hw_frame(self) < 0)
                                     goto exit_get_image;
-                                }
-                                av_frame_copy_props(sw_video_frame, self->video_frame);
-                                sw_video_frame->width = self->video_frame->width;
-                                sw_video_frame->height = self->video_frame->height;
-
-                                av_frame_unref(self->video_frame);
-                                av_frame_move_ref(self->video_frame, sw_video_frame);
-                                av_frame_free(&sw_video_frame);
                             }
                             got_picture = 1;
                             decode_errors = 0;
@@ -3121,9 +3314,16 @@ static int producer_get_image(mlt_frame frame,
                             pts -= self->first_pts;
                         else if (context->start_time != AV_NOPTS_VALUE)
                             pts -= context->start_time;
-                        int_position = (int64_t) ((av_q2d(self->video_time_base) * pts + delay)
-                                                      * source_fps
-                                                  + 0.5);
+                        int_position = source_frame_index(av_q2d(self->video_time_base) * pts
+                                                              + delay,
+                                                          source_fps);
+                        // Decoder delay means this frame is not the packet just
+                        // sent. Below 1 fps, a timestamp that still falls on the
+                        // source frame already seen is shown on the next hold.
+                        if (source_fps > 0.0 && source_fps < 1.0 && self->last_source_index >= 0
+                            && int_position <= self->last_source_index)
+                            int_position = self->last_source_index + 1;
+                        self->last_source_index = int_position;
                     }
 
                     if (int_position < req_position)
@@ -3188,44 +3388,64 @@ static int producer_get_image(mlt_frame frame,
                 self->video_frame->top_field_first = self->top_field_first;
 #endif
                 const char *lut = mlt_properties_get(properties, "lut");
-                if (self->autorotate || mlt_properties_exists(properties, "filtergraph")
-                    || (lut && *lut)) {
-                    if (!setup_filters(self) && self->vfilter_graph && self->vfilter_in
-                        && self->vfilter_out) {
-                        int ret = av_buffersrc_add_frame(self->vfilter_in, self->video_frame);
-                        if (ret < 0) {
-                            got_picture = 0;
-                            break;
-                        }
-                        while (ret >= 0) {
-                            ret = av_buffersink_get_frame_flags(self->vfilter_out,
-                                                                self->video_frame,
-                                                                0);
-                            if (ret < 0) {
-                                ret = 0;
-                                break;
-                            }
-                        }
+                if (keep_vulkan_frame(self, requested_vulkan)) {
+                    // Rotation is exported on mlt_vulkan_image for placebo to apply,
+                    // avoiding FFmpeg's *_vulkan flip/transpose shaders.
+                    if (self->vfilter_graph) {
+                        avfilter_graph_free(&self->vfilter_graph);
+                        self->vfilter_in = NULL;
+                        self->vfilter_out = NULL;
+                    }
+                    self->rotation
+                        = self->autorotate
+                              ? get_rotation(properties,
+                                             self->video_format->streams[self->video_index])
+                              : 0.0;
+                } else if (self->autorotate || mlt_properties_exists(properties, "filtergraph")
+                           || (lut && *lut)) {
+                    if (filter_video_frame(self)) {
+                        av_frame_unref(self->video_frame);
+                        got_picture = 0;
+                        goto exit_get_image;
                     }
                 }
 
                 set_image_size(self, width, height);
-                if ((image_size
-                     = allocate_buffer(frame, codec_params, buffer, *format, *width, *height))) {
-                    convert_image(self,
-                                  frame_properties,
-                                  self->video_frame,
-                                  *buffer,
-                                  self->video_frame->format,
-                                  format,
-                                  *width,
-                                  *height,
-                                  &alpha,
-                                  dst_colorspace,
-                                  dst_full_range);
-                    self->current_position = int_position;
+                if (keep_vulkan_frame(self, requested_vulkan)) {
+                    if (avformat_export_vulkan_frame(self->parent,
+                                                     self->video_frame,
+                                                     frame,
+                                                     buffer,
+                                                     format,
+                                                     vulkan_rotation_degrees(self))
+                        == 0)
+                        self->current_position = int_position;
+                    else
+                        got_picture = 0;
                 } else {
-                    got_picture = 0;
+                    if (transfer_hw_frame(self) < 0)
+                        goto exit_get_image;
+                    if (requested_vulkan) {
+                        *format = pick_image_format(self->video_frame->format, mlt_image_none);
+                        mlt_properties_clear(frame_properties, "mlt_image_private");
+                    }
+                    if ((image_size
+                         = allocate_buffer(frame, codec_params, buffer, *format, *width, *height))) {
+                        convert_image(self,
+                                      frame_properties,
+                                      self->video_frame,
+                                      *buffer,
+                                      self->video_frame->format,
+                                      format,
+                                      *width,
+                                      *height,
+                                      &alpha,
+                                      dst_colorspace,
+                                      dst_full_range);
+                        self->current_position = int_position;
+                    } else {
+                        got_picture = 0;
+                    }
                 }
             }
 
@@ -3261,8 +3481,9 @@ static int producer_get_image(mlt_frame frame,
                                 self->image_cache,
                                 self->current_position,
                                 position);
-    } else {
+    } else if (!got_picture) {
         // Use last known good frame if there was a decoding failure.
+        // A successful Vulkan export has image_size 0 and must not be replaced.
         mlt_frame original = avformat_conceal_fetch(&self->conceal, self->image_cache);
         if (original) {
             mlt_properties orig_props = MLT_FRAME_PROPERTIES(original);
@@ -3407,22 +3628,46 @@ static int video_codec_init(producer_avformat self, int index, mlt_properties pr
         }
 
         if (found_hw_pix_fmt) {
+            int adopted = 0;
             av_buffer_unref(&self->hwaccel.device_ctx);
-            int ret = av_hwdevice_ctx_create(&self->hwaccel.device_ctx,
-                                             self->hwaccel.device_type,
-                                             self->hwaccel.device,
-                                             NULL,
-                                             0);
-            if (ret >= 0) {
+            self->hwaccel.shared_device = 0;
+#if HAVE_FFMPEG_VULKAN_QF
+            if (self->hwaccel.device_type == AV_HWDEVICE_TYPE_VULKAN) {
+                self->hwaccel.device_ctx = avformat_vulkan_adopt_placebo(1, 0);
+                if (self->hwaccel.device_ctx) {
+                    self->hwaccel.shared_device = 1;
+                    adopted = 1;
+                }
+            }
+#endif
+            /* MLT_AVFORMAT_HWACCEL_DEVICE is ignored when the shared device is adopted.
+               A private device is not exported as a vulkan image: it is a different
+               VkDevice than placebo, so the frame would be downloaded and uploaded. */
+            if (!adopted) {
+                int ret = av_hwdevice_ctx_create(&self->hwaccel.device_ctx,
+                                                 self->hwaccel.device_type,
+                                                 self->hwaccel.device,
+                                                 NULL,
+                                                 0);
+                if (ret >= 0) {
+                    mlt_log_info(MLT_PRODUCER_SERVICE(self->parent),
+                                 "hwaccel %s av_hwdevice_ctx_create() success\n",
+                                 av_get_pix_fmt_name(self->hwaccel.pix_fmt));
+                } else {
+                    mlt_log_warning(MLT_PRODUCER_SERVICE(self->parent),
+                                    "hwaccel %s av_hwdevice_ctx_create() failed %d\n",
+                                    av_get_pix_fmt_name(self->hwaccel.pix_fmt),
+                                    ret);
+                }
+            }
+            if (self->hwaccel.device_ctx) {
                 codec_context->hw_device_ctx = av_buffer_ref(self->hwaccel.device_ctx);
-                mlt_log_info(MLT_PRODUCER_SERVICE(self->parent),
-                             "hwaccel %s av_hwdevice_ctx_create() success\n",
-                             av_get_pix_fmt_name(self->hwaccel.pix_fmt));
-            } else {
-                mlt_log_warning(MLT_PRODUCER_SERVICE(self->parent),
-                                "hwaccel %s av_hwdevice_ctx_create() failed %d\n",
-                                av_get_pix_fmt_name(self->hwaccel.pix_fmt),
-                                ret);
+                /* FFmpeg's frame-threaded Vulkan decode intermittently hands over
+                   frames whose lower part was never written. The decode runs on one
+                   hardware queue, so extra frame threads gained nothing measurable
+                   (13 fps with 1 thread and with the default). */
+                if (self->hwaccel.device_type == AV_HWDEVICE_TYPE_VULKAN)
+                    codec_context->thread_count = 1;
             }
         } else {
             mlt_log_warning(MLT_PRODUCER_SERVICE(self->parent), "failed to find hw_pix_fmt\n");

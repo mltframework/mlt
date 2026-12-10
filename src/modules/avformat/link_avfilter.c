@@ -23,6 +23,7 @@
 #endif
 
 #include "common.h"
+#include "vulkan_image.h"
 
 #include <framework/mlt.h>
 #include <locale.h>
@@ -59,6 +60,8 @@ typedef struct
     int channels;
     int frequency;
     int reset;
+    int vulkan;
+    avformat_vulkan_avfilter *vulkan_graph;
     mlt_position expected_frame;
     mlt_position continuity_frame;
 #if HAVE_FFMPEG_CH_LAYOUT
@@ -78,19 +81,21 @@ static void property_changed(mlt_service owner, mlt_link self, mlt_event_data ev
     const char *name = mlt_event_data_to_string(event_data);
     if (name && strncmp(PARAM_PREFIX, name, PARAM_PREFIX_LEN) == 0) {
         private_data *pdata = (private_data *) self->child;
+        mlt_service_lock(MLT_LINK_SERVICE(self));
         if (pdata->avfilter_ctx) {
-            mlt_service_lock(MLT_LINK_SERVICE(self));
             const AVOption *opt
                 = av_opt_find(pdata->avfilter_ctx->priv, name + PARAM_PREFIX_LEN, 0, 0, 0);
 #if LIBAVUTIL_VERSION_INT >= ((56 << 16) + (35 << 8) + 101)
-            pdata->reset = opt
-                           && !(animatable_avoption(opt)
-                                && mlt_properties_is_anim(MLT_LINK_PROPERTIES(self), name));
+            pdata->reset |= opt
+                            && !(animatable_avoption(opt)
+                                 && mlt_properties_is_anim(MLT_LINK_PROPERTIES(self), name));
 #else
-            pdata->reset = opt && !mlt_properties_is_anim(MLT_LINK_PROPERTIES(self), name);
+            pdata->reset |= opt && !mlt_properties_is_anim(MLT_LINK_PROPERTIES(self), name);
 #endif
-            mlt_service_unlock(MLT_LINK_SERVICE(self));
+        } else {
+            pdata->reset = 1;
         }
+        mlt_service_unlock(MLT_LINK_SERVICE(self));
     }
 }
 
@@ -404,6 +409,14 @@ static void init_audio_filtergraph(mlt_link self,
         mlt_log_error(self, "Cannot init filter\n");
         goto fail;
     }
+    if (pdata->avfilter_ctx->nb_inputs != 1 || pdata->avfilter_ctx->nb_outputs != 1) {
+        mlt_log_error(self,
+                      "Filter %s requires 1 input and 1 output (got %u in, %u out)\n",
+                      pdata->avfilter->name,
+                      pdata->avfilter_ctx->nb_inputs,
+                      pdata->avfilter_ctx->nb_outputs);
+        goto fail;
+    }
 
     // Connect the filters
     ret = avfilter_link(pdata->avbuffsrc_ctx, 0, pdata->avfilter_ctx, 0);
@@ -428,6 +441,9 @@ static void init_audio_filtergraph(mlt_link self,
 
 fail:
     avfilter_graph_free(&pdata->avfilter_graph);
+    pdata->avbuffsrc_ctx = NULL;
+    pdata->avbuffsink_ctx = NULL;
+    pdata->avfilter_ctx = NULL;
 }
 
 static void init_image_filtergraph(mlt_link self,
@@ -607,6 +623,14 @@ static void init_image_filtergraph(mlt_link self,
         mlt_log_error(self, "Cannot init scale filter: %s\n", av_err2str(ret));
         goto fail;
     }
+    if (pdata->avfilter_ctx->nb_inputs != 1 || pdata->avfilter_ctx->nb_outputs != 1) {
+        mlt_log_error(self,
+                      "Filter %s requires 1 input and 1 output (got %u in, %u out)\n",
+                      pdata->avfilter->name,
+                      pdata->avfilter_ctx->nb_inputs,
+                      pdata->avfilter_ctx->nb_outputs);
+        goto fail;
+    }
 
     // Initialize the scale filter context
     pdata->scale_ctx = avfilter_graph_alloc_filter(pdata->avfilter_graph, scale, "scale");
@@ -729,6 +753,11 @@ static void init_image_filtergraph(mlt_link self,
 fail:
     mlt_properties_close(p);
     avfilter_graph_free(&pdata->avfilter_graph);
+    pdata->avbuffsrc_ctx = NULL;
+    pdata->avbuffsink_ctx = NULL;
+    pdata->avfilter_ctx = NULL;
+    pdata->scale_ctx = NULL;
+    pdata->pad_ctx = NULL;
 }
 
 static mlt_position get_position(mlt_link self, mlt_frame frame)
@@ -947,6 +976,52 @@ static int link_get_audio(mlt_frame frame,
     return error;
 }
 
+typedef struct
+{
+    mlt_link link;
+    mlt_frame frame;
+} vulkan_link_ctx;
+
+static int init_vulkan_user_filter(AVFilterContext *ctx, double scale, void *opaque)
+{
+    vulkan_link_ctx *v = opaque;
+    private_data *pdata = v->link->child;
+
+    pdata->avfilter_ctx = ctx;
+    set_avfilter_options(v->link, scale);
+    return avfilter_init_str(ctx, NULL);
+}
+
+static void send_vulkan_user_commands(double scale, void *opaque)
+{
+    vulkan_link_ctx *v = opaque;
+    send_avformat_commands(v->link, v->frame, v->link->child, scale);
+}
+
+static int link_get_vulkan_image(mlt_link self,
+                                 mlt_frame frame,
+                                 uint8_t **image,
+                                 mlt_image_format *format,
+                                 int *width,
+                                 int *height)
+{
+    private_data *pdata = self->child;
+    vulkan_link_ctx ctx = {.link = self, .frame = frame};
+    avformat_vulkan_avfilter_call call = {
+        .service = MLT_LINK_SERVICE(self),
+        .avfilter = pdata->avfilter,
+        .graph = &pdata->vulkan_graph,
+        .avfilter_graph = &pdata->avfilter_graph,
+        .avfilter_ctx = &pdata->avfilter_ctx,
+        .reset = &pdata->reset,
+        .pts = get_position(self, frame),
+        .init_filter = init_vulkan_user_filter,
+        .send_commands = send_vulkan_user_commands,
+        .opaque = &ctx,
+    };
+    return avformat_vulkan_avfilter_run(&call, frame, image, format, width, height);
+}
+
 static int link_get_image(mlt_frame frame,
                           uint8_t **image,
                           mlt_image_format *format,
@@ -956,7 +1031,12 @@ static int link_get_image(mlt_frame frame,
 {
     mlt_link self = mlt_frame_pop_service(frame);
     private_data *pdata = (private_data *) self->child;
-    int64_t pos = get_position(self, frame);
+    int64_t pos;
+
+    if (pdata->vulkan)
+        return link_get_vulkan_image(self, frame, image, format, width, height);
+
+    pos = get_position(self, frame);
     mlt_profile profile = mlt_service_profile(MLT_LINK_SERVICE(self));
     mlt_properties frame_properties = MLT_FRAME_PROPERTIES(frame);
     int ret;
@@ -1150,10 +1230,13 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
     }
 
     private_data *pdata = (private_data *) self->child;
-    if (avfilter_pad_get_type(pdata->avfilter->inputs, 0) == AVMEDIA_TYPE_VIDEO) {
+    enum AVMediaType media_type = pdata->avfilter->outputs
+                                      ? avfilter_pad_get_type(pdata->avfilter->outputs, 0)
+                                      : AVMEDIA_TYPE_UNKNOWN;
+    if (media_type == AVMEDIA_TYPE_VIDEO) {
         mlt_frame_push_service(*frame, self);
         mlt_frame_push_get_image(*frame, link_get_image);
-    } else if (avfilter_pad_get_type(pdata->avfilter->inputs, 0) == AVMEDIA_TYPE_AUDIO) {
+    } else if (media_type == AVMEDIA_TYPE_AUDIO) {
         mlt_frame_push_audio(*frame, self);
         mlt_frame_push_audio(*frame, link_get_audio);
     }
@@ -1168,6 +1251,11 @@ static void link_close(mlt_link self)
     if (self) {
         private_data *pdata = (private_data *) self->child;
         if (pdata) {
+            if (pdata->vulkan_graph) {
+                pdata->avfilter_graph = NULL;
+                pdata->avfilter_ctx = NULL;
+                avformat_vulkan_avfilter_close(pdata->vulkan_graph);
+            }
             avfilter_graph_free(&pdata->avfilter_graph);
             av_frame_free(&pdata->avinframe);
             av_frame_free(&pdata->avoutframe);
@@ -1203,6 +1291,7 @@ mlt_link link_avfilter_init(mlt_profile profile, mlt_service_type type, const ch
         pdata->width = -1;
         pdata->height = -1;
         pdata->reset = 1;
+        pdata->vulkan = avformat_avfilter_is_vulkan(pdata->avfilter->name);
 
         self->child = pdata;
 

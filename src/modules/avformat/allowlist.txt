@@ -1,0 +1,2 @@
+# Filters with dynamic or multiple inputs that support single-input usage in MLT.
+v360_vulkan
