@@ -1095,6 +1095,29 @@ void mlt_frame_copy_convert_image(mlt_frame dst, mlt_frame src)
                             NULL);
 }
 
+/** Prepend all image-conversion callbacks from \p src onto \p dst.
+ *
+ * Unlike \p mlt_frame_copy_convert_image, this merges callbacks even when
+ * \p dst already has a callback list, preserving \p src's relative order
+ * ahead of \p dst's existing callbacks and deduplicating entries.
+ *
+ * \public \memberof mlt_frame_s
+ * \param dst the frame to merge callbacks onto
+ * \param src the frame to copy callbacks from
+ */
+void mlt_frame_merge_convert_image(mlt_frame dst, mlt_frame src)
+{
+    if (!dst || !src)
+        return;
+    mlt_deque src_list = mlt_properties_get_data(MLT_FRAME_PROPERTIES(src),
+                                                 CONVERT_IMAGE_CALLBACKS,
+                                                 NULL);
+    if (!src_list)
+        return;
+    for (int i = mlt_deque_count(src_list) - 1; i >= 0; i--)
+        mlt_frame_prepend_convert_image(dst, (mlt_convert_image) mlt_deque_peek(src_list, i));
+}
+
 /** Get the padding alpha requested of filter_resize.
  *
  * Missing and an explicit 0 are different: missing keeps the default of padding
@@ -1457,6 +1480,62 @@ mlt_properties mlt_frame_get_unique_properties(mlt_frame self, mlt_service servi
  * \todo copy the processing dequeues
  */
 
+static int clone_gpu_image(mlt_frame dst, mlt_frame src, mlt_image_format format)
+{
+    mlt_clone_image fn = NULL;
+
+    if (format == mlt_image_vulkan) {
+        fn = (mlt_clone_image) mlt_properties_get_data(mlt_global_properties(),
+                                                       "mlt.clone.vulkan",
+                                                       NULL);
+    } else if (format == mlt_image_private) {
+        const char *subtype = mlt_properties_get(MLT_FRAME_PROPERTIES(src), "mlt_image_private");
+        if (subtype && *subtype) {
+            char key[128];
+            int n = snprintf(key, sizeof(key), "mlt.clone.private.%s", subtype);
+            if (n > 0 && n < (int) sizeof(key))
+                fn = (mlt_clone_image) mlt_properties_get_data(mlt_global_properties(), key, NULL);
+        }
+    }
+    if (!fn)
+        return 1;
+    return fn(dst, src);
+}
+
+static void clone_image_data(mlt_frame new_frame, mlt_frame self)
+{
+    mlt_properties properties = MLT_FRAME_PROPERTIES(self);
+    mlt_properties new_props = MLT_FRAME_PROPERTIES(new_frame);
+    int size = 0;
+    void *data = mlt_properties_get_data(properties, "image", &size);
+    mlt_image_format format = mlt_properties_get_int(properties, "format");
+
+    if (!data)
+        return;
+    if (mlt_image_format_is_gpu(format)) {
+        clone_gpu_image(new_frame, self, format);
+        return;
+    }
+
+    int width = mlt_properties_get_int(properties, "width");
+    int height = mlt_properties_get_int(properties, "height");
+    if (!size)
+        size = mlt_image_format_size(format, width, height, NULL);
+    void *copy = mlt_pool_alloc(size);
+    memcpy(copy, data, size);
+    mlt_properties_set_data(new_props, "image", copy, size, mlt_pool_release, NULL);
+
+    size = 0;
+    data = mlt_frame_get_alpha_size(self, &size);
+    if (data) {
+        if (!size)
+            size = width * height;
+        copy = mlt_pool_alloc(size);
+        memcpy(copy, data, size);
+        mlt_properties_set_data(new_props, "alpha", copy, size, mlt_pool_release, NULL);
+    }
+}
+
 mlt_frame mlt_frame_clone(mlt_frame self, int is_deep)
 {
     mlt_frame new_frame = mlt_frame_init(NULL);
@@ -1487,29 +1566,7 @@ mlt_frame mlt_frame_clone(mlt_frame self, int is_deep)
             memcpy(copy, data, size);
             mlt_properties_set_data(new_props, "audio", copy, size, mlt_pool_release, NULL);
         }
-        size = 0;
-        data = mlt_properties_get_data(properties, "image", &size);
-        mlt_image_format format = mlt_properties_get_int(properties, "format");
-        if (data && !mlt_image_format_is_gpu(format)) {
-            int width = mlt_properties_get_int(properties, "width");
-            int height = mlt_properties_get_int(properties, "height");
-
-            if (!size)
-                size = mlt_image_format_size(format, width, height, NULL);
-            copy = mlt_pool_alloc(size);
-            memcpy(copy, data, size);
-            mlt_properties_set_data(new_props, "image", copy, size, mlt_pool_release, NULL);
-
-            size = 0;
-            data = mlt_frame_get_alpha_size(self, &size);
-            if (data) {
-                if (!size)
-                    size = width * height;
-                copy = mlt_pool_alloc(size);
-                memcpy(copy, data, size);
-                mlt_properties_set_data(new_props, "alpha", copy, size, mlt_pool_release, NULL);
-            };
-        }
+        clone_image_data(new_frame, self);
     } else {
         // This frame takes a reference on the original frame since the data is a shallow copy.
         mlt_properties_inc_ref(properties);
@@ -1613,7 +1670,7 @@ mlt_frame mlt_frame_clone_image(mlt_frame self, int is_deep)
     mlt_frame new_frame = mlt_frame_init(NULL);
     mlt_properties properties = MLT_FRAME_PROPERTIES(self);
     mlt_properties new_props = MLT_FRAME_PROPERTIES(new_frame);
-    void *data, *copy;
+    void *data;
     int size = 0;
 
     mlt_properties_inherit(new_props, properties);
@@ -1628,28 +1685,7 @@ mlt_frame mlt_frame_clone_image(mlt_frame self, int is_deep)
     mlt_frame_copy_convert_image(new_frame, self);
 
     if (is_deep) {
-        data = mlt_properties_get_data(properties, "image", &size);
-        mlt_image_format format = mlt_properties_get_int(properties, "format");
-        if (data && !mlt_image_format_is_gpu(format)) {
-            int width = mlt_properties_get_int(properties, "width");
-            int height = mlt_properties_get_int(properties, "height");
-
-            if (!size)
-                size = mlt_image_format_size(format, width, height, NULL);
-            copy = mlt_pool_alloc(size);
-            memcpy(copy, data, size);
-            mlt_properties_set_data(new_props, "image", copy, size, mlt_pool_release, NULL);
-
-            size = 0;
-            data = mlt_frame_get_alpha_size(self, &size);
-            if (data) {
-                if (!size)
-                    size = width * height;
-                copy = mlt_pool_alloc(size);
-                memcpy(copy, data, size);
-                mlt_properties_set_data(new_props, "alpha", copy, size, mlt_pool_release, NULL);
-            };
-        }
+        clone_image_data(new_frame, self);
     } else {
         // This frame takes a reference on the original frame since the data is a shallow copy.
         mlt_properties_inc_ref(properties);

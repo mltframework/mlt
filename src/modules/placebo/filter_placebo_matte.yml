@@ -1,0 +1,104 @@
+schema_version: 7.3
+type: filter
+identifier: placebo.matte
+title: Procedural Matte (libplacebo)
+version: 1
+copyright: Meltytech, LLC
+license: LGPLv2.1
+language: en
+description: >
+  Generate a procedural shape or gradient matte on the GPU to shape the alpha
+  channel or crop the image against a fill color.
+tags:
+  - Video
+image_formats:
+  - private
+  - vulkan
+parameters:
+  - identifier: shape
+    argument: yes
+    title: Shape
+    type: string
+    default: rectangle
+    values:
+      - rectangle
+      - circle
+      - ellipse
+      - triangle
+      - diamond
+      - linear_gradient
+      - radial_gradient
+    mutable: yes
+    widget: combo
+
+  - identifier: rect
+    title: Rectangle
+    type: rect
+    default: "0%/0%:100%x100%"
+    mutable: yes
+    animation: yes
+
+  - identifier: radius
+    title: Radius
+    description: >
+      Corner radius for rectangle (relative to half the shorter side) or circle
+      radius (relative to half the frame diagonal).
+    type: float
+    minimum: 0.0
+    maximum: 1.0
+    default: 0.0
+    mutable: yes
+    animation: yes
+    widget: spinner
+
+  - identifier: rotation
+    title: Rotation
+    type: float
+    minimum: -360.0
+    maximum: 360.0
+    default: 0.0
+    unit: degrees
+    mutable: yes
+    animation: yes
+    widget: spinner
+
+  - identifier: softness
+    title: Softness
+    type: float
+    minimum: 0.0
+    maximum: 1.0
+    default: 0.0
+    mutable: yes
+    animation: yes
+    widget: spinner
+
+  - identifier: invert
+    title: Invert
+    type: boolean
+    default: 0
+    mutable: yes
+    widget: checkbox
+
+  - identifier: operation
+    title: Operation
+    type: string
+    default: fill
+    values:
+      - fill
+      - overwrite
+      - maximum
+      - minimum
+      - add
+      - subtract
+    mutable: yes
+    widget: combo
+
+  - identifier: color
+    title: Fill Color
+    description: >
+      Background color composited outside the shape when operation is fill.
+    type: color
+    default: "#00000000"
+    mutable: yes
+    animation: yes
+    widget: color

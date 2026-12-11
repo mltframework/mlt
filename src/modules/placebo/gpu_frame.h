@@ -90,4 +90,8 @@ int placebo_frame_get_gpu_image(mlt_frame frame,
    The texture lifetime is owned by the frame image property. */
 int placebo_frame_set_tex(mlt_frame frame, pl_tex tex);
 
+/* Deep-clone a placebo private texture or Vulkan image from src onto dst.
+   Registered on mlt_global_properties() for mlt_frame_clone(). */
+int placebo_clone_image(mlt_frame dst, mlt_frame src);
+
 #endif /* GPU_FRAME_H */

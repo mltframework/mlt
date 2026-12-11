@@ -595,7 +595,8 @@ static void refresh_image(
     // If we have a pixbuf and we need an image
     if (self->pixbuf
         && (!self->image
-            || (format != mlt_image_none && format != mlt_image_movit && format != self->format)
+            || (format != mlt_image_none && !mlt_image_format_is_gpu(format)
+                && format != self->format)
             || (format_is_yuv && format == self->format && dst_full_range != self->full_range))) {
         char *interps = mlt_properties_get(properties, "consumer.rescale");
         if (interps)
@@ -647,7 +648,7 @@ static void refresh_image(
         pthread_mutex_unlock(&g_mutex);
 
         // Convert image to requested format
-        if (format != mlt_image_none && format != mlt_image_movit && format != self->format
+        if (format != mlt_image_none && !mlt_image_format_is_gpu(format) && format != self->format
             && mlt_frame_has_convert_image(frame)) {
             // cache copies of the image and alpha buffers
             uint8_t *buffer = self->image;

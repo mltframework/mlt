@@ -1,6 +1,6 @@
 /*
  * filter_mask_apply.c -- composite atop a cloned frame made by mask_start
- * Copyright (C) 2018-2025 Meltytech, LLC
+ * Copyright (C) 2018-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -23,6 +23,7 @@
 #include <framework/mlt_log.h>
 #include <framework/mlt_transition.h>
 
+#include <stdio.h>
 #include <string.h>
 
 static int dummy_get_image(mlt_frame frame,
@@ -48,11 +49,24 @@ static int get_image(mlt_frame frame,
                      int writable)
 {
     mlt_transition transition = mlt_frame_pop_service(frame);
-    if (*format == mlt_image_rgba64) {
-        mlt_frame_pop_service_int(frame);
+    mlt_image_format configured = mlt_frame_pop_service_int(frame);
+    mlt_image_format requested = *format;
+    int gpu_transition = mlt_image_format_is_gpu(configured);
+    mlt_image_format pull_format;
+    mlt_image_format out_format;
+
+    if (gpu_transition) {
+        pull_format = mlt_image_format_is_gpu(requested) ? requested : configured;
+        out_format = (requested != mlt_image_none) ? requested : configured;
+    } else if (requested == mlt_image_rgba64) {
+        pull_format = mlt_image_rgba64;
+        out_format = mlt_image_rgba64;
     } else {
-        *format = mlt_frame_pop_service_int(frame);
+        pull_format = configured;
+        out_format = configured;
     }
+
+    *format = pull_format;
     int error = mlt_frame_get_image(frame, image, format, width, height, writable);
     if (!error) {
         mlt_properties properties = MLT_FRAME_PROPERTIES(frame);
@@ -62,10 +76,43 @@ static int get_image(mlt_frame frame,
             mlt_service_lock(MLT_TRANSITION_SERVICE(transition));
             mlt_transition_process(transition, clone, frame);
             mlt_service_unlock(MLT_TRANSITION_SERVICE(transition));
-            error = mlt_frame_get_image(clone, image, format, width, height, writable);
+            error = mlt_frame_get_image(clone, image, &out_format, width, height, writable);
             if (!error) {
-                int size = mlt_image_format_size(*format, *width, *height, NULL);
-                mlt_frame_set_image(frame, *image, size, NULL);
+                mlt_properties clone_props = MLT_FRAME_PROPERTIES(clone);
+                int size = mlt_image_format_is_gpu(out_format)
+                               ? 0
+                               : mlt_image_format_size(out_format, *width, *height, NULL);
+                if (*image != mlt_properties_get_data(properties, "image", NULL))
+                    mlt_frame_set_image(frame, *image, size, NULL);
+                mlt_properties_set_int(properties, "format", out_format);
+                mlt_properties_set_int(properties, "width", *width);
+                mlt_properties_set_int(properties, "height", *height);
+                mlt_properties_set(properties,
+                                   "mlt_image_private",
+                                   out_format == mlt_image_private
+                                       ? mlt_properties_get(clone_props, "mlt_image_private")
+                                       : NULL);
+                mlt_properties_pass_list(
+                    properties,
+                    clone_props,
+                    "colorspace,full_range,force_full_luma,color_trc,color_primaries");
+                if (mlt_properties_get_int(clone_props, "get_image_error"))
+                    mlt_properties_set_int(properties, "get_image_error", 1);
+                if (mlt_image_format_is_gpu(out_format) || out_format == mlt_image_rgba
+                    || out_format == mlt_image_rgba64) {
+                    mlt_properties_clear(properties, "alpha");
+                } else {
+                    int alpha_size = 0;
+                    uint8_t *alpha = mlt_frame_get_alpha_size(clone, &alpha_size);
+                    if (alpha != mlt_properties_get_data(properties, "alpha", NULL))
+                        mlt_frame_set_alpha(frame, alpha, alpha_size, NULL);
+                }
+                mlt_frame_merge_convert_image(frame, clone);
+                char key[64];
+                int n = snprintf(key, sizeof(key), "_mask_applied_%p", (void *) clone);
+                if (n > 0 && n < (int) sizeof(key))
+                    mlt_properties_rename(properties, "mask frame", key);
+                *format = out_format;
             }
         }
     }
@@ -100,14 +147,21 @@ static mlt_frame process(mlt_filter filter, mlt_frame frame)
         int type = mlt_properties_get_int(transition_props, "_transition_type");
         int hide = mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "hide");
 
+        mlt_properties_set_int(transition_props, "_ignore_frame_mode", 1);
         mlt_properties_pass_list(transition_props, properties, "in out");
         mlt_properties_pass(transition_props, properties, "transition.");
 
         // Only if video transition on visible track.
         if ((type & 1) && !mlt_frame_is_test_card(frame) && !(hide & 1)) {
-            mlt_frame_push_service_int(frame,
-                                       mlt_image_format_id(
-                                           mlt_properties_get(properties, "mlt_image_format")));
+            mlt_image_format configured = mlt_image_format_id(
+                mlt_properties_get(properties, "mlt_image_format"));
+            if (mlt_properties_get_int(transition_props, "_transition_gpu")
+                && !mlt_image_format_is_gpu(configured)) {
+                configured = mlt_image_private;
+            } else if (configured == mlt_image_invalid) {
+                configured = mlt_image_rgba;
+            }
+            mlt_frame_push_service_int(frame, configured);
             mlt_frame_push_service(frame, transition);
             mlt_frame_push_get_image(frame, get_image);
         }
