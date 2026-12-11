@@ -38,12 +38,26 @@ generate_export_header(mltavformat)
 target_compile_options(mltavformat PRIVATE ${MLT_COMPILE_OPTIONS})
 
 target_include_directories(mltavformat SYSTEM PRIVATE ${FFMPEG_INCLUDE_DIRS})
+find_path(MLT_VULKAN_INCLUDE_DIR NAMES vulkan/vulkan.h)
+if(MLT_VULKAN_INCLUDE_DIR)
+  target_include_directories(mltavformat SYSTEM PRIVATE ${MLT_VULKAN_INCLUDE_DIR})
+endif()
 target_include_directories(mltavformat PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(mltavformat PRIVATE
   mlt
   Threads::Threads
   ${FFMPEG_LIBRARIES}
 )
+
+if(APPLE)
+  enable_language(OBJC)
+  target_sources(mltavformat PRIVATE videotoolbox_vulkan.m)
+  target_link_libraries(mltavformat PRIVATE
+    "-framework CoreFoundation"
+    "-framework CoreVideo"
+    "-framework Metal"
+    "-framework Foundation")
+endif()
 
 if(MSVC)
   target_link_libraries(mltavformat PRIVATE PThreads4W::PThreads4W msvccompat)

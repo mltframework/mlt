@@ -29,6 +29,9 @@
 #include "common.h"
 #include "conceal.h"
 #include "vulkan_image.h"
+#if defined(__APPLE__)
+#include "videotoolbox_vulkan.h"
+#endif
 
 // MLT Header files
 #include <framework/mlt_cache.h>
@@ -155,6 +158,9 @@ struct producer_avformat_s
         AVFilterContext *filter_out;
         int shared_device; // non-zero when device_ctx borrows placebo's VkDevice
     } hwaccel;
+#if defined(__APPLE__)
+    avformat_vt_vulkan *vt_vulkan;
+#endif
 };
 typedef struct producer_avformat_s *producer_avformat;
 
@@ -2704,6 +2710,16 @@ static int vulkan_rotation_degrees(producer_avformat self)
     return 0;
 }
 
+static void apply_vulkan_display_rotation(producer_avformat self, int *width, int *height)
+{
+    int rot = vulkan_rotation_degrees(self);
+    if (rot == 90 || rot == 270) {
+        int tmp = *width;
+        *width = *height;
+        *height = tmp;
+    }
+}
+
 static void set_image_size(producer_avformat self, int *width, int *height)
 {
     if (self->vfilter_out) {
@@ -2723,14 +2739,8 @@ static void set_image_size(producer_avformat self, int *width, int *height)
         else
             *height = self->video_codec->height;
     }
-    if (self->video_frame && self->video_frame->format == AV_PIX_FMT_VULKAN) {
-        int rot = vulkan_rotation_degrees(self);
-        if (rot == 90 || rot == 270) {
-            int tmp = *width;
-            *width = *height;
-            *height = tmp;
-        }
-    }
+    if (self->video_frame && self->video_frame->format == AV_PIX_FMT_VULKAN)
+        apply_vulkan_display_rotation(self, width, height);
 }
 
 /** Allocate the image buffer and set it on the frame.
@@ -2862,6 +2872,51 @@ static int producer_wants_vulkan_image(producer_avformat self,
         return 0;
     return self->hwaccel.pix_fmt == AV_PIX_FMT_VULKAN;
 }
+
+static int producer_wants_vt_vulkan(producer_avformat self, mlt_image_format format)
+{
+#if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
+    if (format != mlt_image_vulkan)
+        return 0;
+    if (self->hwaccel.pix_fmt != AV_PIX_FMT_VIDEOTOOLBOX || !self->hwaccel.device_ctx)
+        return 0;
+    if (software_graph_needed(self))
+        return 0;
+    return 1;
+#else
+    (void) self;
+    (void) format;
+    return 0;
+#endif
+}
+
+#if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
+static int export_vt_vulkan_frame(producer_avformat self,
+                                  mlt_frame frame,
+                                  uint8_t **buffer,
+                                  mlt_image_format *format)
+{
+    AVFrame *vk_frame = NULL;
+    int err;
+
+    if (!self->vt_vulkan) {
+        self->vt_vulkan = avformat_vt_vulkan_new();
+        if (!self->vt_vulkan)
+            return -1;
+    }
+    err = avformat_vt_frame_to_vulkan(self->vt_vulkan, self->video_frame, &vk_frame);
+    if (err < 0)
+        return err;
+    err = avformat_export_vulkan_frame(self->parent,
+                                       vk_frame,
+                                       frame,
+                                       buffer,
+                                       format,
+                                       vulkan_rotation_degrees(self));
+    av_frame_free(&vk_frame);
+    return err == 0 ? 0 : -1;
+}
+#endif
 
 static int keep_vulkan_frame(producer_avformat self, int requested)
 {
@@ -3054,7 +3109,8 @@ static int producer_get_image(mlt_frame frame,
     // Only change the requested image format for special cases.
     // A vulkan private request stays private so the frame can remain in VRAM.
     int requested_vulkan = producer_wants_vulkan_image(self, frame, *format);
-    if (!requested_vulkan) {
+    int requested_vt_vulkan = producer_wants_vt_vulkan(self, *format);
+    if (!requested_vulkan && !requested_vt_vulkan) {
         *format = pick_image_format(video_software_format(self), *format);
         if (*format != mlt_image_private)
             mlt_properties_clear(frame_properties, "mlt_image_private");
@@ -3063,7 +3119,8 @@ static int producer_get_image(mlt_frame frame,
     // Duplicate the last image if necessary.
     // A kept Vulkan frame has linesize 0; its payload is the AVVkFrame in data[0].
     if (self->video_frame
-        && (self->video_frame->linesize[0] || self->video_frame->format == AV_PIX_FMT_VULKAN)
+        && (self->video_frame->linesize[0] || self->video_frame->format == AV_PIX_FMT_VULKAN
+            || self->video_frame->format == AV_PIX_FMT_VIDEOTOOLBOX)
         && (self->pkt.stream_index == self->video_index)
         && (paused || self->current_position >= req_position)) {
         if (keep_vulkan_frame(self, requested_vulkan)) {
@@ -3076,6 +3133,12 @@ static int producer_get_image(mlt_frame frame,
                                              vulkan_rotation_degrees(self))
                 == 0)
                 got_picture = 1;
+#if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
+        } else if (requested_vt_vulkan && export_vt_vulkan_frame(self, frame, buffer, format) == 0) {
+            set_image_size(self, width, height);
+            apply_vulkan_display_rotation(self, width, height);
+            got_picture = 1;
+#endif
         } else {
             int was_vulkan = self->video_frame->format == AV_PIX_FMT_VULKAN;
             if (transfer_hw_frame(self) < 0) {
@@ -3086,7 +3149,7 @@ static int producer_get_image(mlt_frame frame,
                 av_frame_unref(self->video_frame);
                 got_picture = 0;
             } else {
-                if (requested_vulkan) {
+                if (requested_vulkan || requested_vt_vulkan) {
                     *format = pick_image_format(self->video_frame->format, mlt_image_none);
                     mlt_properties_clear(frame_properties, "mlt_image_private");
                 }
@@ -3269,10 +3332,11 @@ static int producer_get_image(mlt_frame frame,
 
                                 // Apply hardware scale filter if initialized successfully
                                 // Only apply if frame is still in hardware format
-                                if ((self->video_frame->format == AV_PIX_FMT_D3D11
-                                     || self->video_frame->format == AV_PIX_FMT_VAAPI
-                                     || self->video_frame->format == AV_PIX_FMT_VIDEOTOOLBOX
-                                     || self->video_frame->format == AV_PIX_FMT_VULKAN)
+                                if (*format != mlt_image_vulkan
+                                    && (self->video_frame->format == AV_PIX_FMT_D3D11
+                                        || self->video_frame->format == AV_PIX_FMT_VAAPI
+                                        || self->video_frame->format == AV_PIX_FMT_VIDEOTOOLBOX
+                                        || self->video_frame->format == AV_PIX_FMT_VULKAN)
                                     && self->hwaccel.filters_initialized
                                     && self->hwaccel.filter_graph && self->hwaccel.filter_in
                                     && self->hwaccel.filter_out) {
@@ -3283,7 +3347,7 @@ static int producer_get_image(mlt_frame frame,
                                 // software filter graph will consume them. Rotation for
                                 // Vulkan exports is carried on mlt_vulkan_image for placebo.
                                 if (!keep_vulkan_frame(self, requested_vulkan)
-                                    && transfer_hw_frame(self) < 0)
+                                    && !requested_vt_vulkan && transfer_hw_frame(self) < 0)
                                     goto exit_get_image;
                             }
                             got_picture = 1;
@@ -3388,7 +3452,7 @@ static int producer_get_image(mlt_frame frame,
                 self->video_frame->top_field_first = self->top_field_first;
 #endif
                 const char *lut = mlt_properties_get(properties, "lut");
-                if (keep_vulkan_frame(self, requested_vulkan)) {
+                if (keep_vulkan_frame(self, requested_vulkan) || requested_vt_vulkan) {
                     // Rotation is exported on mlt_vulkan_image for placebo to apply,
                     // avoiding FFmpeg's *_vulkan flip/transpose shaders.
                     if (self->vfilter_graph) {
@@ -3422,10 +3486,16 @@ static int producer_get_image(mlt_frame frame,
                         self->current_position = int_position;
                     else
                         got_picture = 0;
+#if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
+                } else if (requested_vt_vulkan
+                           && export_vt_vulkan_frame(self, frame, buffer, format) == 0) {
+                    apply_vulkan_display_rotation(self, width, height);
+                    self->current_position = int_position;
+#endif
                 } else {
                     if (transfer_hw_frame(self) < 0)
                         goto exit_get_image;
-                    if (requested_vulkan) {
+                    if (requested_vulkan || requested_vt_vulkan) {
                         *format = pick_image_format(self->video_frame->format, mlt_image_none);
                         mlt_properties_clear(frame_properties, "mlt_image_private");
                     }
@@ -4867,6 +4937,10 @@ static void producer_avformat_close(producer_avformat self)
     av_frame_free(&self->video_frame);
     av_frame_free(&self->audio_frame);
     av_buffer_unref(&self->hwaccel.device_ctx);
+#if defined(__APPLE__)
+    avformat_vt_vulkan_close(self->vt_vulkan);
+    self->vt_vulkan = NULL;
+#endif
 
     if (self->is_mutex_init)
         pthread_mutex_lock(&self->open_mutex);

@@ -530,7 +530,7 @@ if(CLANG_FORMAT)
   # accidental broad changes to formatting.
   find_package(ClangFormat 14 EXACT)
   if(CLANGFORMAT_FOUND)
-    file(GLOB_RECURSE FORMAT_FILES "src/*.h" "src/*.c" "src/*.cpp")
+    file(GLOB_RECURSE FORMAT_FILES "src/*.h" "src/*.c" "src/*.cpp" "src/*.m")
     # exclude 3rd party source from format checking
     list(FILTER FORMAT_FILES EXCLUDE REGEX "/.*/glaxnimate/glaxnimate/")
     list(FILTER FORMAT_FILES EXCLUDE REGEX "/.*autogen")

@@ -19,6 +19,9 @@
 
 #include "common.h"
 #include "vulkan_image.h"
+#if defined(__APPLE__)
+#include "videotoolbox_vulkan.h"
+#endif
 
 // mlt Header files
 #include <framework/mlt_consumer.h>
@@ -366,6 +369,45 @@ static int init_vulkan(mlt_properties properties, AVCodecContext *codec_context)
         av_dict_free(&opts);
         return err;
     }
+}
+#endif
+
+#if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
+/* VideoToolbox encodes a CVPixelBuffer. mlt_image_vulkan is converted on the
+   shared device; the encoder does not use that device as hw_device_ctx. */
+static int init_videotoolbox_image(mlt_properties properties, AVCodecContext *codec_context)
+{
+    const char *img_fmt = mlt_properties_get(properties, "mlt_image_format");
+    AVBufferRef *adopted;
+
+    if (!img_fmt || strcmp(img_fmt, "vulkan"))
+        return 0;
+    adopted = avformat_vulkan_adopt_placebo(0, 0);
+    if (!adopted) {
+        mlt_log_error(NULL,
+                      "mlt_image_format vulkan requires the shared placebo Vulkan device with an "
+                      "encode queue\n");
+        return -1;
+    }
+    if (!avformat_vulkan_has_metal_objects(adopted)) {
+        av_buffer_unref(&adopted);
+        mlt_log_error(NULL,
+                      "mlt_image_format vulkan requires VK_EXT_metal_objects on the shared placebo "
+                      "Vulkan device\n");
+        return -1;
+    }
+    hw_device_ctx = adopted;
+    mlt_properties_set_data(properties,
+                            "hw_device_ctx",
+                            &hw_device_ctx,
+                            0,
+                            (mlt_destructor) av_buffer_unref,
+                            NULL);
+    codec_context->color_range = mlt_image_full_range(mlt_properties_get(properties, "color_range"))
+                                     ? AVCOL_RANGE_JPEG
+                                     : AVCOL_RANGE_MPEG;
+    mlt_properties_set_int(properties, "videotoolbox_image_encode", 1);
+    return 0;
 }
 #endif
 
@@ -1208,6 +1250,15 @@ static AVStream *add_video_stream(mlt_consumer consumer,
         else if (strstr(codec->name, "_vulkan"))
             c->pix_fmt = AV_PIX_FMT_VULKAN;
 #endif
+#if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
+        else if (strstr(codec->name, "_videotoolbox")) {
+            const char *img_fmt = mlt_properties_get(properties, "mlt_image_format");
+            if (img_fmt && !strcmp(img_fmt, "vulkan")) {
+                c->pix_fmt = AV_PIX_FMT_VIDEOTOOLBOX;
+                c->sw_pix_fmt = hwupload_pix_fmt(properties);
+            }
+        }
+#endif
 
         if (AV_PIX_FMT_VAAPI == c->pix_fmt) {
             int result = init_vaapi(properties, c);
@@ -1237,6 +1288,15 @@ static AVStream *add_video_stream(mlt_consumer consumer,
                               "Failed to initialize Vulkan: %d\n",
                               result);
             }
+        }
+#endif
+#if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
+        else if (AV_PIX_FMT_VIDEOTOOLBOX == c->pix_fmt) {
+            int result = init_videotoolbox_image(properties, c);
+            if (result < 0)
+                mlt_log_error(MLT_CONSUMER_SERVICE(consumer),
+                              "Failed to initialize VideoToolbox Vulkan import: %d\n",
+                              result);
         }
 #endif
 
@@ -2340,6 +2400,65 @@ static int encode_video(encode_ctx_t *enc_ctx,
                 return -1;
             mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
         }
+#if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
+    } else if (mlt_properties_get_int(frame_properties, "rendered")
+               && mlt_properties_get_int(properties, "videotoolbox_image_encode")) {
+        uint8_t *image = NULL;
+        int width = mlt_properties_get_int(properties, "width");
+        int height = mlt_properties_get_int(properties, "height");
+        int img_width = width;
+        int img_height = height;
+        avformat_vulkan_encoder *venc;
+        int av_colorspace = mlt_to_av_colorspace(dst_colorspace, height);
+        AVBufferRef **hw_dev = mlt_properties_get_data(properties, "hw_device_ctx", NULL);
+        AVFrame *vtframe = NULL;
+
+        mlt_frame_get_image(frame, &image, &img_fmt, &img_width, &img_height, 0);
+        if (mlt_properties_get_int(frame_properties, "get_image_error")) {
+            hold_failed_picture(enc_ctx, frame);
+            return 0;
+        } else if (img_fmt != mlt_image_vulkan || !image) {
+            mlt_log_error(service,
+                          "VideoToolbox encode expected an mlt_image_vulkan frame, got %s\n",
+                          mlt_image_format_name(img_fmt));
+            return -1;
+        } else if (!hw_dev || !*hw_dev) {
+            mlt_log_error(service, "VideoToolbox encode has no shared Vulkan device\n");
+            return -1;
+        } else {
+            if (av_colorspace <= AVCOL_SPC_RGB || av_colorspace == AVCOL_SPC_UNSPECIFIED)
+                av_colorspace = AVCOL_SPC_BT709;
+            venc = mlt_properties_get_data(properties, "vulkan_encoder", NULL);
+            if (!venc) {
+                venc = avformat_vulkan_encoder_new();
+                if (!venc)
+                    return -1;
+                mlt_properties_set_data(properties,
+                                        "vulkan_encoder",
+                                        venc,
+                                        0,
+                                        (mlt_destructor) avformat_vulkan_encoder_close,
+                                        NULL);
+            }
+            ret = avformat_vulkan_encoder_frame(venc,
+                                                *hw_dev,
+                                                width,
+                                                height,
+                                                hwupload_pix_fmt(properties),
+                                                dst_full_range,
+                                                av_colorspace,
+                                                (mlt_vulkan_image *) image,
+                                                &avframe);
+            if (ret < 0)
+                return -1;
+            ret = avformat_vulkan_frame_to_vt(*hw_dev, avframe, dst_full_range, &vtframe);
+            av_frame_free(&avframe);
+            if (ret < 0 || !vtframe)
+                return -1;
+            avframe = vtframe;
+            mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+        }
+#endif
     } else if (mlt_properties_get_int(frame_properties, "rendered")) {
         uint8_t *image;
         int width = mlt_properties_get_int(properties, "width");
@@ -2620,6 +2739,9 @@ static int encode_video(encode_ctx_t *enc_ctx,
     if (AV_PIX_FMT_VAAPI == c->pix_fmt
 #if HAVE_FFMPEG_VULKAN
         || AV_PIX_FMT_VULKAN == c->pix_fmt
+#endif
+#if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
+        || mlt_properties_get_int(properties, "videotoolbox_image_encode")
 #endif
     )
         av_frame_free(&avframe);
@@ -2993,13 +3115,15 @@ static void *consumer_thread(void *arg)
     enum AVPixelFormat pix_fmt = AV_PIX_FMT_YUV420P;
     if (enc_ctx->video_st) {
         const int vulkan_image_encode = mlt_properties_get_int(properties, "vulkan_image_encode");
-        const int need_hwupload = !vulkan_image_encode
+        const int videotoolbox_image_encode = mlt_properties_get_int(properties,
+                                                                     "videotoolbox_image_encode");
+        const int need_hwupload = !vulkan_image_encode && !videotoolbox_image_encode
                                   && (enc_ctx->vcodec_ctx->pix_fmt == AV_PIX_FMT_VAAPI
 #if HAVE_FFMPEG_VULKAN
                                       || enc_ctx->vcodec_ctx->pix_fmt == AV_PIX_FMT_VULKAN
 #endif
                                   );
-        if (!vulkan_image_encode) {
+        if (!vulkan_image_encode && !videotoolbox_image_encode) {
             pix_fmt = need_hwupload ? hwupload_pix_fmt(properties) : enc_ctx->vcodec_ctx->pix_fmt;
             converted_avframe = alloc_picture(pix_fmt, width, height);
             if (!converted_avframe) {
