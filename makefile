@@ -19,7 +19,7 @@ codespell:
 
 cppcheck:
 	cppcheck src/ --force --quiet --inline-suppr --library=qt --error-exitcode=1 \
-		-j $(shell nproc) \
+		-j $(shell getconf _NPROCESSORS_ONLN) \
 		-i src/modules/decklink/darwin \
 		-i src/modules/decklink/linux \
 		-i src/modules/decklink/win \

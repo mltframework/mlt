@@ -40,6 +40,11 @@ notes: >
   timeline semaphores), not an FFmpeg frame. The placebo module or an
   external application must publish that property before the codec opens.
   Otherwise decoding uses its own device and downloads the frame.
+  When MLT_AVFORMAT_HWACCEL=videotoolbox and the caller requests
+  mlt_image_vulkan, the decoded picture is imported as a Vulkan texture on
+  that shared device. This requires VK_EXT_metal_objects. If the device or
+  the extension is missing, the frame is downloaded. A custom filtergraph
+  or lut still downloads the frame.
   Automatic rotation for frames exported as mlt_image_vulkan is carried on
   mlt_vulkan_image and applied on the GPU by placebo. When a CPU image format
   is requested, or when custom filtergraph or lut processing is active, frames

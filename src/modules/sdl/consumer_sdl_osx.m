@@ -19,15 +19,15 @@
 
 #import <Cocoa/Cocoa.h>
 
-void* mlt_cocoa_autorelease_init()
+void *mlt_cocoa_autorelease_init()
 {
-	return [[NSAutoreleasePool alloc] init];
+    return [[NSAutoreleasePool alloc] init];
 }
 
-void mlt_cocoa_autorelease_close( void* p )
+void mlt_cocoa_autorelease_close(void *p)
 {
-	NSAutoreleasePool* pool = ( NSAutoreleasePool* ) p;
-	[pool release];
+    NSAutoreleasePool *pool = (NSAutoreleasePool *) p;
+    [pool release];
 }
 
 #if 0

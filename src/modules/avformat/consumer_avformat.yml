@@ -519,6 +519,9 @@ parameters:
       For a hardware encoder such as hevc_vulkan, the codec format stays vulkan
       and this names the software format of those frames, for example nv12
       or p010le.
+      For h264_videotoolbox, hevc_videotoolbox, or prores_videotoolbox with
+      mlt_image_format=vulkan, the codec format is videotoolbox and this
+      names the software layout copied into that frame.
 
   - identifier: sample_fmt
     title: Audio sample format
