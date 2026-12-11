@@ -856,6 +856,295 @@ private Q_SLOTS:
         QCOMPARE(frame->get_int("meta.test.flag"), 1);
         delete frame;
     }
+
+    void FxCutPassthroughFiltersLowerTrackAndNotUpperTrack()
+    {
+        Transition blend1(profile, "composite");
+        Transition blend2(profile, "composite");
+        Transition blend3(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend1.is_valid() || !blend2.is_valid() || !blend3.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer black = makeColor(profile, "0x000000ff");
+        Producer red = makeColor(profile, "0xff0000ff");
+        Producer fx = makeFxCut(profile, brightness);
+        Producer green = makeColor(profile, "0x00ff00ff");
+
+        Playlist p1_0(profile), p1_1(profile);
+        p1_0.set("hide", 2);
+        p1_1.set("hide", 2);
+        p1_0.append(red);
+        Tractor tr1(profile);
+        tr1.set_track(p1_0, 0);
+        tr1.set_track(p1_1, 1);
+        tr1.set("fx_cut_passthrough", 1);
+
+        Playlist p2_0(profile), p2_1(profile);
+        p2_0.set("hide", 2);
+        p2_1.set("hide", 2);
+        p2_0.append(fx);
+        Tractor tr2(profile);
+        tr2.set_track(p2_0, 0);
+        tr2.set_track(p2_1, 1);
+        tr2.set("fx_cut_passthrough", 1);
+
+        Playlist p3_0(profile), p3_1(profile);
+        p3_0.set("hide", 2);
+        p3_1.set("hide", 2);
+        p3_0.append(green);
+        Tractor tr3(profile);
+        tr3.set_track(p3_0, 0);
+        tr3.set_track(p3_1, 1);
+        tr3.set("fx_cut_passthrough", 1);
+
+        // First verify lower track is filtered when there is no opaque clip above.
+        {
+            Tractor outer(profile);
+            outer.set_track(black, 0);
+            outer.set_track(tr1, 1);
+            outer.set_track(tr2, 2);
+            outer.plant_transition(blend1, 0, 1);
+            outer.plant_transition(blend2, 0, 2);
+
+            Frame *frame = outer.get_frame();
+            QVERIFY(frame != NULL);
+            int r = 0, g = 0, b = 0;
+            QVERIFY(sampleCenterRgb(frame, r, g, b));
+            QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+            QVERIFY2(r < 40, qPrintable(pixel));
+            QVERIFY2(g < 40, qPrintable(pixel));
+            QVERIFY2(b < 40, qPrintable(pixel));
+            delete frame;
+        }
+
+        // Now place an opaque green track above the adjustment track, it must stay green.
+        {
+            Transition b1(profile, "composite");
+            Transition b2(profile, "composite");
+            Transition b3(profile, "composite");
+            Tractor outer(profile);
+            outer.set_track(black, 0);
+            outer.set_track(tr1, 1);
+            outer.set_track(tr2, 2);
+            outer.set_track(tr3, 3);
+            outer.plant_transition(b1, 0, 1);
+            outer.plant_transition(b2, 0, 2);
+            outer.plant_transition(b3, 0, 3);
+
+            Frame *frame = outer.get_frame();
+            QVERIFY(frame != NULL);
+            int r = 0, g = 0, b = 0;
+            QVERIFY(sampleCenterRgb(frame, r, g, b));
+            QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+            QVERIFY2(r < 40, qPrintable(pixel));
+            QVERIFY2(g > 200, qPrintable(pixel));
+            QVERIFY2(b < 40, qPrintable(pixel));
+            delete frame;
+        }
+    }
+
+    void FxCutPassthroughRequiresOptIn()
+    {
+        Transition blend1(profile, "composite");
+        Transition blend2(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend1.is_valid() || !blend2.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer black = makeColor(profile, "0x000000ff");
+        Producer red = makeColor(profile, "0xff0000ff");
+        Producer fx = makeFxCut(profile, brightness);
+
+        Playlist p1_0(profile), p1_1(profile);
+        p1_0.set("hide", 2);
+        p1_1.set("hide", 2);
+        p1_0.append(red);
+        Tractor tr1(profile);
+        tr1.set_track(p1_0, 0);
+        tr1.set_track(p1_1, 1);
+
+        Playlist p2_0(profile), p2_1(profile);
+        p2_0.set("hide", 2);
+        p2_1.set("hide", 2);
+        p2_0.append(fx);
+        Tractor tr2(profile);
+        tr2.set_track(p2_0, 0);
+        tr2.set_track(p2_1, 1);
+        // No fx_cut_passthrough on tr2, fx_cut must stay encapsulated.
+
+        Tractor outer(profile);
+        outer.set_track(black, 0);
+        outer.set_track(tr1, 1);
+        outer.set_track(tr2, 2);
+        outer.plant_transition(blend1, 0, 1);
+        outer.plant_transition(blend2, 0, 2);
+
+        Frame *frame = outer.get_frame();
+        QVERIFY(frame != NULL);
+        int r = 0, g = 0, b = 0;
+        QVERIFY(sampleCenterRgb(frame, r, g, b));
+        QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+        QVERIFY2(r > 200, qPrintable(pixel));
+        QVERIFY2(g < 40, qPrintable(pixel));
+        QVERIFY2(b < 40, qPrintable(pixel));
+        delete frame;
+    }
+
+    void FxCutPassthroughFromSecondPlaylistAndWithTrackFilter()
+    {
+        Transition blend1(profile, "composite");
+        Transition blend2(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend1.is_valid() || !blend2.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer black = makeColor(profile, "0x000000ff");
+        Producer red = makeColor(profile, "0xff0000ff");
+        Producer fx = makeColor(profile, "0x00000000");
+        fx.set("mlt_image_format", "rgba");
+        fx.set("meta.fx_cut", 1);
+
+        Playlist p1_0(profile), p1_1(profile);
+        p1_0.set("hide", 2);
+        p1_1.set("hide", 2);
+        p1_0.append(red);
+        Tractor tr1(profile);
+        tr1.set_track(p1_0, 0);
+        tr1.set_track(p1_1, 1);
+        tr1.set("fx_cut_passthrough", 1);
+
+        Playlist p2_0(profile), p2_1(profile);
+        p2_0.set("hide", 2);
+        p2_1.set("hide", 2);
+        p2_1.append(fx);
+        Tractor tr2(profile);
+        tr2.set_track(p2_0, 0);
+        tr2.set_track(p2_1, 1);
+        tr2.set("fx_cut_passthrough", 1);
+        tr2.attach(brightness);
+
+        Tractor outer(profile);
+        outer.set_track(black, 0);
+        outer.set_track(tr1, 1);
+        outer.set_track(tr2, 2);
+        outer.plant_transition(blend1, 0, 1);
+        outer.plant_transition(blend2, 0, 2);
+
+        Frame *frame = outer.get_frame();
+        QVERIFY(frame != NULL);
+        int r = 0, g = 0, b = 0;
+        QVERIFY(sampleCenterRgb(frame, r, g, b));
+        QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+        QVERIFY2(r < 40, qPrintable(pixel));
+        QVERIFY2(g < 40, qPrintable(pixel));
+        QVERIFY2(b < 40, qPrintable(pixel));
+        delete frame;
+    }
+
+    void FxCutPassthroughSkippedWhenTrackHidden()
+    {
+        Transition blend1(profile, "composite");
+        Transition blend2(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend1.is_valid() || !blend2.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer black = makeColor(profile, "0x000000ff");
+        Producer red = makeColor(profile, "0xff0000ff");
+        Producer fx = makeFxCut(profile, brightness);
+
+        Playlist p1_0(profile), p1_1(profile);
+        p1_0.set("hide", 2);
+        p1_1.set("hide", 2);
+        p1_0.append(red);
+        Tractor tr1(profile);
+        tr1.set_track(p1_0, 0);
+        tr1.set_track(p1_1, 1);
+        tr1.set("fx_cut_passthrough", 1);
+
+        Playlist p2_0(profile), p2_1(profile);
+        p2_0.set("hide", 2);
+        p2_1.set("hide", 2);
+        p2_0.append(fx);
+        Tractor tr2(profile);
+        tr2.set_track(p2_0, 0);
+        tr2.set_track(p2_1, 1);
+        tr2.set("fx_cut_passthrough", 1);
+        tr2.set("hide", 1);
+
+        Tractor outer(profile);
+        outer.set_track(black, 0);
+        outer.set_track(tr1, 1);
+        outer.set_track(tr2, 2);
+        outer.plant_transition(blend1, 0, 1);
+        outer.plant_transition(blend2, 0, 2);
+
+        Frame *frame = outer.get_frame();
+        QVERIFY(frame != NULL);
+        int r = 0, g = 0, b = 0;
+        QVERIFY(sampleCenterRgb(frame, r, g, b));
+        QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+        QVERIFY2(r > 200, qPrintable(pixel));
+        QVERIFY2(g < 40, qPrintable(pixel));
+        QVERIFY2(b < 40, qPrintable(pixel));
+        delete frame;
+    }
+
+    void FxCutPassthroughIgnoredWhenInnerTrackHasVideo()
+    {
+        Transition blend1(profile, "composite");
+        Transition blend2(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend1.is_valid() || !blend2.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer black = makeColor(profile, "0x000000ff");
+        Producer red = makeColor(profile, "0xff0000ff");
+        Producer fx = makeFxCut(profile, brightness);
+        Producer green = makeColor(profile, "0x00ff00ff");
+
+        Playlist p1_0(profile), p1_1(profile);
+        p1_0.set("hide", 2);
+        p1_1.set("hide", 2);
+        p1_0.append(red);
+        Tractor tr1(profile);
+        tr1.set_track(p1_0, 0);
+        tr1.set_track(p1_1, 1);
+        tr1.set("fx_cut_passthrough", 1);
+
+        Playlist p2_0(profile), p2_1(profile);
+        p2_0.set("hide", 2);
+        p2_1.set("hide", 2);
+        p2_0.append(fx);
+        p2_1.append(green);
+        Tractor tr2(profile);
+        tr2.set_track(p2_0, 0);
+        tr2.set_track(p2_1, 1);
+        tr2.set("fx_cut_passthrough", 1);
+
+        Tractor outer(profile);
+        outer.set_track(black, 0);
+        outer.set_track(tr1, 1);
+        outer.set_track(tr2, 2);
+        outer.plant_transition(blend1, 0, 1);
+        outer.plant_transition(blend2, 0, 2);
+
+        Frame *frame = outer.get_frame();
+        QVERIFY(frame != NULL);
+        int r = 0, g = 0, b = 0;
+        QVERIFY(sampleCenterRgb(frame, r, g, b));
+        QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+        QVERIFY2(r < 40, qPrintable(pixel));
+        QVERIFY2(g > 200, qPrintable(pixel));
+        QVERIFY2(b < 40, qPrintable(pixel));
+        delete frame;
+    }
 };
 
 QTEST_APPLESS_MAIN(TestTractor)
