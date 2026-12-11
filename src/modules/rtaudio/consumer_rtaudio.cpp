@@ -547,6 +547,10 @@ public:
 
                 // Play audio
                 init_audio = play_audio(frame, init_audio, &duration);
+                // The filter monitorspeed delivers continuous audio at this speed, keep the
+                // normal audio/video timing
+                if (mlt_properties_get_int(properties, "monitorspeed_audio"))
+                    speed = 1.0;
 
                 // Determine the start time now
                 if (playing && init_video) {
@@ -723,7 +727,10 @@ public:
                     }
                     int dst_bytes = samples_to_copy * dst_stride;
 
-                    if (scrub || speed == 1.0) {
+                    // monitorspeed_audio = continuous audio delivered by the filter monitorspeed
+                    if (scrub || speed == 1.0
+                        || mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame),
+                                                  "monitorspeed_audio")) {
                         if (channels == out_channels) {
                             memcpy(&audio_buffer[audio_avail], pcm, dst_bytes);
                             pcm += samples_to_copy * channels;
@@ -800,6 +807,9 @@ public:
 
             // Get the speed of the frame
             speed = mlt_properties_get_double(properties, "_speed");
+            // Continuous audio at this speed (filter monitorspeed), normal timing
+            if (mlt_properties_get_int(properties, "monitorspeed_audio"))
+                speed = 1.0;
 
             // Get the current time
             gettimeofday(&now, nullptr);

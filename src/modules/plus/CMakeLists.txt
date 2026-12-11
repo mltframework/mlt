@@ -16,6 +16,7 @@ add_library(mltplus MODULE
   filter_loudness.c
   filter_loudness_meter.c
   filter_lumakey.c
+  filter_monitorspeed.cpp
   filter_rgblut.c
   filter_sepia.c
   filter_shape.c
@@ -93,6 +94,7 @@ install(FILES
   filter_loudness_meter.yml
   filter_loudness.yml
   filter_lumakey.yml
+  filter_monitorspeed.yml
   filter_rgblut.yml
   filter_sepia.yml
   filter_shape.yml

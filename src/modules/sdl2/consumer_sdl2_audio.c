@@ -413,7 +413,9 @@ static int consumer_play_audio(consumer_sdl self, mlt_frame frame, int init_audi
                 }
                 int dst_bytes = samples_to_copy * dst_stride;
 
-                if (scrub || mlt_properties_get_double(properties, "_speed") == 1) {
+                // monitorspeed_audio = continuous audio delivered by the filter monitorspeed
+                if (scrub || mlt_properties_get_double(properties, "_speed") == 1
+                    || mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "monitorspeed_audio")) {
                     if (channels == self->out_channels) {
                         memcpy(&self->audio_buffer[self->audio_avail], pcm, dst_bytes);
                         pcm += samples_to_copy * channels;
@@ -496,6 +498,9 @@ static void *video_thread(void *arg)
 
         // Get the speed of the frame
         speed = mlt_properties_get_double(properties, "_speed");
+        // Continuous audio at this speed (filter monitorspeed), normal timing
+        if (mlt_properties_get_int(properties, "monitorspeed_audio"))
+            speed = 1.0;
 
         // Get the current time
         gettimeofday(&now, NULL);
@@ -613,6 +618,10 @@ static void *consumer_thread(void *arg)
 
             // Play audio
             init_audio = consumer_play_audio(self, frame, init_audio, &duration);
+            // The filter monitorspeed delivers continuous audio at this speed, keep the
+            // normal audio/video timing
+            if (mlt_properties_get_int(properties, "monitorspeed_audio"))
+                speed = 1.0;
 
             if (init_video) {
                 // Create the video thread

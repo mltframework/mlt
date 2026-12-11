@@ -44,6 +44,9 @@ static const double MIN_PITCHSCALE = 0.05;
 static const double MAX_PITCHSCALE = 16.0;
 // Frames that the resamplers request from the input at a time.
 static const int REQUEST_FRAMES = wsola::SincResampler::kSmallRequestSize;
+// While a monitor plays at another speed (filter monitorspeed), a forward jump of up to this many
+// frames is continuous playback, not a seek (the same limit as in filter_monitorspeed.cpp).
+static const int MONITOR_SPEED_MAX_GAP = 12;
 
 typedef struct private_data_s
 {
@@ -188,9 +191,16 @@ static int wsola_get_audio(mlt_frame frame,
             resampler->SetRatio(pitchscale);
     }
 
-    // Start over on seek: stale input would otherwise be played out.
+    // Start over on seek: stale input would otherwise be played out. While a monitor plays at
+    // another speed (filter monitorspeed sets producer_consumer_fps), one frame carries the audio
+    // of several: the position moves by several frames, or repeats, and only a backward or large
+    // jump is a seek.
     mlt_position position = mlt_frame_get_position(frame);
-    if (position != pdata->expected_position && pdata->expected_position != -1) {
+    bool spans = mlt_properties_get(MLT_FRAME_PROPERTIES(frame), "producer_consumer_fps") != NULL;
+    bool seek = spans ? (position < pdata->expected_position - 1
+                         || position > pdata->expected_position + MONITOR_SPEED_MAX_GAP)
+                      : position != pdata->expected_position;
+    if (seek && pdata->expected_position != -1) {
         mlt_log_debug(MLT_FILTER_SERVICE(filter),
                       "Discontinuity %d -> %d, flushing\n",
                       (int) pdata->expected_position,
