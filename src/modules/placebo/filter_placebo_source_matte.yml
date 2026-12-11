@@ -49,7 +49,7 @@ parameters:
     minimum: 0.0
     maximum: 100.0
     default: 50.0
-    unit: "%"
+    unit: percent
     mutable: yes
     animation: yes
     widget: spinner
