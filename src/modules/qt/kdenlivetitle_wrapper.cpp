@@ -2,7 +2,7 @@
  * kdenlivetitle_wrapper.cpp -- kdenlivetitle wrapper
  * Copyright (c) 2009 Marco Gittler <g.marco@freenet.de>
  * Copyright (c) 2009 Jean-Baptiste Mardelle <jb@kdenlive.org>
- * Copyright (c) 2025 Meltytech, LLC
+ * Copyright (c) 2025-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -1157,7 +1157,7 @@ void drawKdenliveTitle(producer_ktitle self,
     }
 
     // Convert image to requested format
-    if (format != mlt_image_none && format != mlt_image_movit && format != self->format) {
+    if (format != mlt_image_none && !mlt_image_format_is_gpu(format) && format != self->format) {
         uint8_t *buffer = NULL;
         if (self->format != mlt_image_rgba) {
             // Image buffer was previously converted, revert to original rgba buffer

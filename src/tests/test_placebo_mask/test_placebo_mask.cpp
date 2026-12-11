@@ -669,6 +669,322 @@ private Q_SLOTS:
         Pixel p = {image[0], image[1], image[2], image[3]};
         expectColor(p, {255, 0, 0, 255}, 4, "converted cpu-mask gpu-apply pixel");
     }
+
+    void PlaceboMatteFillRectangleAndCircle()
+    {
+        if (!gpuAvailable)
+            QSKIP("No libplacebo GPU available");
+
+        // Rectangle crop with opaque blue fill outside
+        {
+            Producer producer(profile, "color:#ff0000");
+            QVERIFY(producer.is_valid());
+            Filter matte(profile, "placebo.matte");
+            QVERIFY(matte.is_valid());
+            matte.set("shape", "rectangle");
+            matte.set("rect", "25%/25%:50%x50%");
+            matte.set("operation", "fill");
+            matte.set("color", "#ff0000ff");
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            matte.process(*frame);
+
+            mlt_image_format format = mlt_image_rgba;
+            int width = 32, height = 32;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            QCOMPARE(format, mlt_image_rgba);
+            expectColor(pixelAt(image, width, 16, 16), {255, 0, 0, 255}, 4, "rect center");
+            expectColor(pixelAt(image, width, 2, 2), {0, 0, 255, 255}, 4, "rect outside");
+        }
+
+        // Circle crop with transparent fill outside
+        {
+            Producer producer(profile, "color:#00ff00");
+            QVERIFY(producer.is_valid());
+            Filter matte(profile, "placebo.matte", "circle");
+            QVERIFY(matte.is_valid());
+            matte.set("radius", 0.25);
+            matte.set("operation", "fill");
+            matte.set("color", "#00000000");
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            matte.process(*frame);
+
+            mlt_image_format format = mlt_image_rgba;
+            int width = 32, height = 32;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            QCOMPARE(format, mlt_image_rgba);
+            expectColor(pixelAt(image, width, 16, 16), {0, 255, 0, 255}, 4, "circle center");
+            expectColor(pixelAt(image, width, 1, 1), {0, 0, 0, 0}, 4, "circle corner");
+        }
+    }
+
+    void PlaceboMatteShapesAndGradientsInMask()
+    {
+        if (!gpuAvailable)
+            QSKIP("No libplacebo GPU available");
+
+        const char *shapes[] = {"ellipse", "triangle", "diamond"};
+        for (const char *shape : shapes) {
+            Producer producer(profile, "color:#ff0000");
+            QVERIFY(producer.is_valid());
+            Filter maskStart(profile, "mask_start", "placebo.matte");
+            maskStart.set("filter.shape", shape);
+            maskStart.set("filter.rect", "20%/20%:60%x60%");
+            maskStart.set("filter.operation", "overwrite");
+            maskStart.set("filter.softness", 0.0);
+            Filter makeBlue(profile, "placebo.shader");
+            makeBlue.set("shader_text", kMakeBlueHook);
+            Filter maskApply(profile, "mask_apply", "placebo.blend");
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            maskStart.process(*frame);
+            makeBlue.process(*frame);
+            maskApply.process(*frame);
+
+            mlt_image_format format = mlt_image_rgba;
+            int width = 32, height = 32;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            expectColor(pixelAt(image, width, 16, 16), {0, 0, 255, 255}, 6, shape);
+            expectColor(pixelAt(image, width, 1, 1), {255, 0, 0, 255}, 6, shape);
+        }
+
+        // Linear gradient: left side affected (blue), right side unaffected (red), middle blended
+        {
+            Producer producer(profile, "color:#ff0000");
+            QVERIFY(producer.is_valid());
+            Filter maskStart(profile, "mask_start", "placebo.matte");
+            maskStart.set("filter.shape", "linear_gradient");
+            maskStart.set("filter.rect", "0%/0%:100%x100%");
+            maskStart.set("filter.softness", 1.0);
+            maskStart.set("filter.operation", "overwrite");
+            Filter makeBlue(profile, "placebo.shader");
+            makeBlue.set("shader_text", kMakeBlueHook);
+            Filter maskApply(profile, "mask_apply", "placebo.blend");
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            maskStart.process(*frame);
+            makeBlue.process(*frame);
+            maskApply.process(*frame);
+
+            mlt_image_format format = mlt_image_rgba;
+            int width = 32, height = 32;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            Pixel left = pixelAt(image, width, 0, 16);
+            Pixel mid = pixelAt(image, width, 16, 16);
+            Pixel right = pixelAt(image, width, 31, 16);
+            QVERIFY(left.b > 200 && left.r < 30);
+            QVERIFY(right.r > 200 && right.b < 30);
+            QVERIFY(mid.r > 80 && mid.b > 80);
+        }
+    }
+
+    void PlaceboSourceMatteLumaAndAlpha()
+    {
+        if (!gpuAvailable)
+            QSKIP("No libplacebo GPU available");
+
+        // Luma wipe (%luma01.pgm) via placebo.source_matte inside mask_start/mask_apply
+        {
+            Producer producer(profile, "color:#ff0000");
+            QVERIFY(producer.is_valid());
+            Filter maskStart(profile, "mask_start", "placebo.source_matte");
+            maskStart.set("filter.resource", "%luma01.pgm");
+            maskStart.set("filter.use_luminance", 1);
+            maskStart.set("filter.use_mix", 1);
+            maskStart.set("filter.mix", 50.0);
+            maskStart.set("filter.softness", 0.0);
+            Filter makeBlue(profile, "placebo.shader");
+            makeBlue.set("shader_text", kMakeBlueHook);
+            Filter maskApply(profile, "mask_apply", "placebo.blend");
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            maskStart.process(*frame);
+            makeBlue.process(*frame);
+            maskApply.process(*frame);
+
+            mlt_image_format format = mlt_image_rgba;
+            int width = 16, height = 16;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            Pixel left = pixelAt(image, width, 1, 8);
+            Pixel right = pixelAt(image, width, 14, 8);
+            const bool leftBlueRightRed = (left.b > 200 && left.r < 30 && right.r > 200
+                                           && right.b < 30);
+            const bool leftRedRightBlue = (left.r > 200 && left.b < 30 && right.b > 200
+                                           && right.r < 30);
+            QVERIFY2(leftBlueRightRed || leftRedRightBlue,
+                     qPrintable(QString("source_matte luma left=(%1,%2,%3,%4) right=(%5,%6,%7,%8)")
+                                    .arg(left.r)
+                                    .arg(left.g)
+                                    .arg(left.b)
+                                    .arg(left.a)
+                                    .arg(right.r)
+                                    .arg(right.g)
+                                    .arg(right.b)
+                                    .arg(right.a)));
+        }
+
+        // Alpha channel mode (use_luminance=0, use_mix=0) with semi-transparent color producer
+        {
+            Producer producer(profile, "color:#ffff0000");
+            QVERIFY(producer.is_valid());
+            Filter matte(profile, "placebo.source_matte", "color:#80000000");
+            QVERIFY(matte.is_valid());
+            matte.set("use_luminance", 0);
+            matte.set("use_mix", 0);
+            matte.set("operation", "overwrite");
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            matte.process(*frame);
+
+            mlt_image_format format = mlt_image_rgba;
+            int width = 8, height = 8;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            Pixel p = pixelAt(image, width, 4, 4);
+            expectColor(p, {255, 0, 0, 128}, 4, "source_matte alpha");
+        }
+
+        // Luma mix=100% with softness>0 must still reach full alpha on white pixels
+        {
+            Producer producer(profile, "color:#ffff0000");
+            QVERIFY(producer.is_valid());
+            Filter matte(profile, "placebo.source_matte", "color:#ffffffff");
+            QVERIFY(matte.is_valid());
+            matte.set("use_luminance", 1);
+            matte.set("use_mix", 1);
+            matte.set("mix", 100.0);
+            matte.set("softness", 0.5);
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            matte.process(*frame);
+
+            mlt_image_format format = mlt_image_rgba;
+            int width = 8, height = 8;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            expectColor(pixelAt(image, width, 4, 4), {255, 0, 0, 255}, 4, "source_matte mix=100");
+        }
+
+        // Image file loaded via qimage/pixbuf + placebo.scale must not cache a GPU handle as CPU bytes
+        {
+            static const unsigned char kBmp2x1[] = {
+                'B', 'M', 62, 0, 0, 0, 0,    0,    0,    0,    54,   0,    0,  0, 40, 0,
+                0,   0,   2,  0, 0, 0, 1,    0,    0,    0,    1,    0,    24, 0, 0,  0,
+                0,   0,   8,  0, 0, 0, 0,    0,    0,    0,    0,    0,    0,  0, 0,  0,
+                0,   0,   0,  0, 0, 0, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0,  0,
+            };
+            QTemporaryFile tmp(QDir::tempPath() + "/mlt_source_matte_XXXXXX.bmp");
+            QVERIFY(tmp.open());
+            QCOMPARE(tmp.write(reinterpret_cast<const char *>(kBmp2x1), sizeof(kBmp2x1)),
+                     qint64(sizeof(kBmp2x1)));
+            tmp.flush();
+
+            Producer producer(profile, "color:#ffff0000");
+            QVERIFY(producer.is_valid());
+            Filter maskStart(profile, "mask_start", "placebo.source_matte");
+            maskStart.set("filter.resource", tmp.fileName().toUtf8().constData());
+            maskStart.set("filter.use_luminance", 1);
+            maskStart.set("filter.use_mix", 1);
+            maskStart.set("filter.mix", 50.0);
+            maskStart.set("filter.softness", 0.0);
+            Filter makeBlue(profile, "placebo.shader");
+            makeBlue.set("shader_text", kMakeBlueHook);
+            Filter maskApply(profile, "mask_apply", "placebo.blend");
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            maskStart.process(*frame);
+            makeBlue.process(*frame);
+            maskApply.process(*frame);
+
+            mlt_image_format format = mlt_image_rgba;
+            int width = 16, height = 16;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            Pixel left = pixelAt(image, width, 1, 8);
+            Pixel right = pixelAt(image, width, 14, 8);
+            const bool leftBlueRightRed = (left.b > 200 && left.r < 30 && right.r > 200
+                                           && right.b < 30);
+            const bool leftRedRightBlue = (left.r > 200 && left.b < 30 && right.b > 200
+                                           && right.r < 30);
+            QVERIFY(leftBlueRightRed || leftRedRightBlue);
+        }
+    }
+
+    void PlaceboMatteEdgeCasesAndOperations()
+    {
+        if (!gpuAvailable)
+            QSKIP("No libplacebo GPU available");
+
+        // Zero-radius circle must produce completely empty mask (no 1-pixel center dot)
+        {
+            Producer producer(profile, "color:#ff00ff00");
+            QVERIFY(producer.is_valid());
+            Filter matte(profile, "placebo.matte", "circle");
+            matte.set("radius", 0.0);
+            matte.set("operation", "fill");
+            matte.set("color", "#00000000");
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            matte.process(*frame);
+            mlt_image_format format = mlt_image_rgba;
+            int width = 16, height = 16;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            expectColor(pixelAt(image, width, 8, 8), {0, 0, 0, 0}, 1, "zero-radius circle center");
+        }
+
+        // Radial gradient + invert
+        {
+            Producer producer(profile, "color:#ffff0000");
+            QVERIFY(producer.is_valid());
+            Filter matte(profile, "placebo.matte", "radial_gradient");
+            matte.set("rect", "0%/0%:100%x100%");
+            matte.set("softness", 1.0);
+            matte.set("invert", 1);
+            matte.set("operation", "overwrite");
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            matte.process(*frame);
+            mlt_image_format format = mlt_image_rgba;
+            int width = 32, height = 32;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            QVERIFY(pixelAt(image, width, 16, 16).a < 16);
+            QVERIFY(pixelAt(image, width, 0, 0).a > 240);
+        }
+
+        // Alpha subtract operation: opaque source minus left-half rectangle => left alpha=0, right alpha=255
+        {
+            Producer producer(profile, "color:#ffff0000");
+            QVERIFY(producer.is_valid());
+            Filter matte(profile, "placebo.matte", "rectangle");
+            matte.set("rect", "0%/0%:50%x100%");
+            matte.set("operation", "subtract");
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            matte.process(*frame);
+            mlt_image_format format = mlt_image_rgba;
+            int width = 16, height = 16;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            QVERIFY(pixelAt(image, width, 2, 8).a < 4);
+            QVERIFY(pixelAt(image, width, 13, 8).a > 250);
+        }
+    }
 };
 
 QTEST_APPLESS_MAIN(TestPlaceboMask)

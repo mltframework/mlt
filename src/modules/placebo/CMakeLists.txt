@@ -15,10 +15,12 @@ add_library(mltplacebo MODULE
   filter_placebo_crop.c
   filter_placebo_deinterlace.c
   filter_placebo_lut3d.c
+  filter_placebo_matte.c
   filter_placebo_rect.c
   filter_placebo_render.c
   filter_placebo_scale.c
   filter_placebo_shader.c
+  filter_placebo_source_matte.c
   link_placebo_deinterlace.c
   transition_placebo_blend.c
   transition_placebo_luma_mix.c
@@ -86,10 +88,12 @@ set(PLACEBO_YML
   filter_placebo_crop.yml
   filter_placebo_deinterlace.yml
   filter_placebo_lut3d.yml
+  filter_placebo_matte.yml
   filter_placebo_rect.yml
   filter_placebo_render.yml
   filter_placebo_scale.yml
   filter_placebo_shader.yml
+  filter_placebo_source_matte.yml
   resolution_scale.yml
   link_placebo_deinterlace.yml
   transition_placebo_blend.yml
