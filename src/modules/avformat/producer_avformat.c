@@ -4228,7 +4228,13 @@ static int producer_get_audio(mlt_frame frame,
     int ignore[MAX_AUDIO_STREAMS] = {0};
 
     // Flag for paused (silence)
-    double timecode = self->audio_expected > 0 ? real_timecode : FFMAX(real_timecode - 0.25, 0.0);
+    // With producer_consumer_fps (e.g. the monitorspeed filter playing backwards) a seek happens
+    // for every fetch. A plain seek lands up to tens of milliseconds off in MP3/AAC and the decoder
+    // starts with garbage: seek earlier and decode up to the frame, as for the first seek
+    int forced_fps = mlt_properties_get(MLT_FRAME_PROPERTIES(frame), "producer_consumer_fps")
+                     != NULL;
+    double timecode = self->audio_expected > 0 && !forced_fps ? real_timecode
+                                                              : FFMAX(real_timecode - 0.25, 0.0);
     paused = seek_audio(self, position, timecode);
 
     // Initialize ignore for all streams from the seek return value
