@@ -34,6 +34,8 @@
  * \properties \em multitrack holds a reference to the multitrack object that a tractor manages
  * \properties \em field holds a reference to the field object that a tractor manages
  * \properties \em producer holds a reference to an encapsulated producer
+ * \properties \em fx_cut_passthrough set true to forward unmatched video fx_cut frames
+ * onto this tractor's output frame when no lower track supplies video
  */
 
 struct mlt_tractor_s

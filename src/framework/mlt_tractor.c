@@ -427,6 +427,11 @@ static int producer_get_frame(mlt_producer parent, mlt_frame_ptr frame, int trac
             mlt_frame video = NULL;
             mlt_frame first_video = NULL;
 
+            // Used for fx_cut propagation through tractors
+            int fx_cut_passthrough = mlt_properties_get_int(properties, "fx_cut_passthrough");
+            mlt_frame *fx_videos = NULL;
+            int fx_video_count = 0;
+
             // Temporary properties
             mlt_properties temp_properties = NULL;
 
@@ -472,15 +477,26 @@ static int producer_get_frame(mlt_producer parent, mlt_frame_ptr frame, int trac
                 done = mlt_properties_get_int(temp_properties, "last_track");
 
                 // Handle fx only tracks. Hide the dummy when nothing below has
-                // supplied video/audio yet. If a transition already hid this
-                // frame, keep that hide bit — do not overwrite — so tractor
-                // stacking does not re-apply filters to the full composite.
-                // With no transition, leave video visible so the fx_cut can
-                // filter the lower track (classic melt path).
+                // supplied video/audio yet (unless fx_cut_passthrough is set on
+                // the tractor, in which case unhidden video fx_cuts are propagated to
+                // the output frame). If a transition already hid this frame,
+                // keep that hide bit — do not overwrite — so tractor stacking
+                // does not re-apply filters to the full composite. With no
+                // transition, leave video visible so the fx_cut can filter the
+                // lower track (classic melt path).
                 if (mlt_properties_get_int(temp_properties, "fx_cut")) {
                     int hide = mlt_properties_get_int(temp_properties, "hide");
-                    if (video == NULL)
+                    if (video == NULL) {
+                        if (!done && fx_cut_passthrough && !(hide & 1)) {
+                            mlt_frame *new_fx = realloc(fx_videos,
+                                                        (fx_video_count + 1) * sizeof(mlt_frame));
+                            if (new_fx) {
+                                fx_videos = new_fx;
+                                fx_videos[fx_video_count++] = temp;
+                            }
+                        }
                         hide |= 1;
+                    }
                     if (audio == NULL)
                         hide |= 2;
                     mlt_properties_set_int(temp_properties, "hide", hide);
@@ -553,11 +569,25 @@ static int producer_get_frame(mlt_producer parent, mlt_frame_ptr frame, int trac
                                         0,
                                         NULL,
                                         NULL);
+            } else if (fx_video_count > 0) {
+                for (int j = 0; j < fx_video_count; j++) {
+                    mlt_frame_push_image_with_fx_cut(*frame, fx_videos[j]);
+                }
+                mlt_properties_set_int(frame_properties, "fx_cut", 1);
+                mlt_properties_set_data(frame_properties,
+                                        "_producer",
+                                        mlt_frame_get_original_producer(fx_videos[0]),
+                                        0,
+                                        NULL,
+                                        NULL);
             }
 
             mlt_frame_set_position(*frame, mlt_producer_frame(parent));
             mlt_properties_set_int(MLT_FRAME_PROPERTIES(*frame), "test_audio", audio == NULL);
-            mlt_properties_set_int(MLT_FRAME_PROPERTIES(*frame), "test_image", video == NULL);
+            mlt_properties_set_int(MLT_FRAME_PROPERTIES(*frame),
+                                   "test_image",
+                                   video == NULL && fx_video_count == 0);
+            free(fx_videos);
         } else if (producer != NULL) {
             mlt_producer_seek(producer, mlt_producer_frame(parent));
             mlt_producer_set_speed(producer, mlt_producer_get_speed(parent));
