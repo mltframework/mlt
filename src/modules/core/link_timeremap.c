@@ -35,6 +35,7 @@ typedef struct
     mlt_frame prev_frame;
     mlt_filter resample_filter;
     mlt_filter pitch_filter;
+    int pitch_wsola;
 } private_data;
 
 static void property_changed(mlt_service owner, mlt_link self, mlt_event_data event_data)
@@ -301,25 +302,50 @@ static int link_get_audio(mlt_frame frame,
     mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "audio_format", *format);
 
     // Apply pitch compensation if requested
-    int pitch_compensate = mlt_properties_get_int(MLT_LINK_PROPERTIES(self), "pitch");
+    mlt_properties link_properties = MLT_LINK_PROPERTIES(self);
+    int pitch_compensate = mlt_properties_get_int(link_properties, "pitch");
+    int pitch_applied = 0;
     if (pitch_compensate) {
-        if (!pdata->pitch_filter) {
-            pdata->pitch_filter = mlt_factory_filter(mlt_service_profile(MLT_LINK_SERVICE(self)),
-                                                     "rbpitch",
-                                                     NULL);
-        }
-        if (pdata->pitch_filter) {
-            mlt_properties_set_int(MLT_FILTER_PROPERTIES(pdata->pitch_filter), "stretch", 1);
-            // Set the pitchscale to compensate for the difference between the input sampling frequency and the requested sampling frequency.
-            double pitchscale = (double) in_frequency / (double) requested_frequency;
-            mlt_properties_set_double(MLT_FILTER_PROPERTIES(pdata->pitch_filter),
-                                      "pitchscale",
-                                      pitchscale);
-            mlt_filter_process(pdata->pitch_filter, frame);
+        mlt_properties_pass_property(unique_properties, link_properties, "pitch_method");
+        const char *method = mlt_properties_get(unique_properties, "pitch_method");
+        int use_wsola = method && !strcmp(method, "wsola");
+        int explicit_method = method && *method;
+        if (explicit_method && !use_wsola && strcmp(method, "rubberband")) {
+            mlt_log_error(MLT_LINK_SERVICE(self),
+                          "Invalid pitch method %s; using resampling without pitch compensation.\n",
+                          method);
+        } else {
+            mlt_service_lock(MLT_LINK_SERVICE(self));
+            if (pdata->pitch_filter && pdata->pitch_wsola != use_wsola) {
+                mlt_filter_close(pdata->pitch_filter);
+                pdata->pitch_filter = NULL;
+            }
+            if (!pdata->pitch_filter) {
+                pdata->pitch_filter = mlt_factory_filter(mlt_service_profile(MLT_LINK_SERVICE(self)),
+                                                         use_wsola ? "wsola" : "rbpitch",
+                                                         NULL);
+                pdata->pitch_wsola = use_wsola;
+            }
+            if (pdata->pitch_filter) {
+                mlt_properties_set_int(MLT_FILTER_PROPERTIES(pdata->pitch_filter), "stretch", 1);
+                // Set the pitchscale to compensate for the difference between the input sampling frequency and the requested sampling frequency.
+                double pitchscale = (double) in_frequency / (double) requested_frequency;
+                mlt_properties_set_double(MLT_FILTER_PROPERTIES(pdata->pitch_filter),
+                                          "pitchscale",
+                                          pitchscale);
+                mlt_filter_process(pdata->pitch_filter, frame);
+                pitch_applied = 1;
+            }
+            mlt_service_unlock(MLT_LINK_SERVICE(self));
+            if (!pitch_applied) {
+                mlt_log_error(MLT_LINK_SERVICE(self),
+                              "Pitch compensation filter %s is unavailable; using resampling.\n",
+                              use_wsola ? "wsola" : "rbpitch");
+            }
         }
     }
-    // Apply a resampler if rbpitch is not stretching to provide
-    if (!pitch_compensate || !pdata->pitch_filter) {
+    // Apply a resampler when pitch compensation is not available or requested.
+    if (!pitch_applied) {
         if (!pdata->resample_filter) {
             pdata->resample_filter = mlt_factory_filter(mlt_service_profile(MLT_LINK_SERVICE(self)),
                                                         "resample",

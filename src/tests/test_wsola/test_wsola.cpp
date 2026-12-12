@@ -161,6 +161,96 @@ private Q_SLOTS:
         QVERIFY2(qAbs(measured - 2.0 * TONE) < TONE * 0.04, qPrintable(QString::number(measured)));
     }
 
+    void TimeremapPreservesPitch_data()
+    {
+        QTest::addColumn<double>("speed");
+        QTest::newRow("half") << 0.5;
+        QTest::newRow("double") << 2.0;
+        QTest::newRow("triple") << 3.0;
+    }
+
+    void TimeremapPreservesPitch()
+    {
+        QFETCH(double, speed);
+        Profile profile("dv_pal");
+        Producer source(profile, "tone:");
+        Chain chain(profile);
+        Link link("timeremap");
+        QVERIFY(source.is_valid());
+        QVERIFY(chain.is_valid());
+        QVERIFY(link.is_valid());
+        chain.set_source(source);
+        link.set("speed_map", speed);
+        link.set("pitch", 1);
+        link.set("pitch_method", "wsola");
+        QCOMPARE(chain.attach(link), 0);
+
+        int frequency = 0;
+        const std::vector<float> audio = playAudio(chain, &frequency);
+        QCOMPARE(frequency, FREQUENCY);
+        QVERIFY2(longestSilence(audio) < 4, qPrintable(QString::number(longestSilence(audio))));
+        const double measured = pitch(audio, frequency);
+        QVERIFY2(qAbs(measured - TONE) < TONE * 0.02, qPrintable(QString::number(measured)));
+    }
+
+    void TimeremapChangesPitchMethod()
+    {
+        Profile profile("dv_pal");
+        Filter rubberband(profile, "rbpitch");
+        if (!rubberband.is_valid())
+            QSKIP("Rubber Band is unavailable");
+
+        Producer source(profile, "tone:");
+        Chain chain(profile);
+        Link link("timeremap");
+        QVERIFY(source.is_valid());
+        QVERIFY(chain.is_valid());
+        QVERIFY(link.is_valid());
+        chain.set_source(source);
+        link.set("speed_map", 2.0);
+        link.set("pitch", 1);
+        QCOMPARE(chain.attach(link), 0);
+
+        const char *methods[] = {nullptr, "wsola", "rubberband", "wsola"};
+        for (const char *method : methods) {
+            if (method)
+                link.set("pitch_method", method);
+            int frequency = 0;
+            const std::vector<float> audio = playAudio(chain, &frequency);
+            QCOMPARE(frequency, FREQUENCY);
+            const double measured = pitch(audio, frequency);
+            QVERIFY2(qAbs(measured - TONE) < TONE * 0.02, qPrintable(QString::number(measured)));
+        }
+
+        link.set("pitch", 0);
+        int frequency = 0;
+        const std::vector<float> audio = playAudio(chain, &frequency);
+        const double measured = pitch(audio, frequency);
+        QVERIFY2(qAbs(measured - 2.0 * TONE) < TONE * 0.04, qPrintable(QString::number(measured)));
+    }
+
+    void TimeremapInvalidPitchMethodFallsBack()
+    {
+        Profile profile("dv_pal");
+        Producer source(profile, "tone:");
+        Chain chain(profile);
+        Link link("timeremap");
+        QVERIFY(source.is_valid());
+        QVERIFY(chain.is_valid());
+        QVERIFY(link.is_valid());
+        chain.set_source(source);
+        link.set("speed_map", 2.0);
+        link.set("pitch", 1);
+        link.set("pitch_method", "invalid");
+        QCOMPARE(chain.attach(link), 0);
+
+        int frequency = 0;
+        const std::vector<float> audio = playAudio(chain, &frequency, 0, SETTLE_FRAMES + 5);
+        QCOMPARE(frequency, FREQUENCY);
+        const double measured = pitch(audio, frequency);
+        QVERIFY2(qAbs(measured - 2.0 * TONE) < TONE * 0.04, qPrintable(QString::number(measured)));
+    }
+
     void ShiftsPitchOnItsOwn_data()
     {
         QTest::addColumn<QByteArray>("property");

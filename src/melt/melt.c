@@ -20,8 +20,10 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <errno.h>
 #include <libgen.h>
 #include <locale.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +48,13 @@
 
 static mlt_producer melt = NULL;
 static volatile sig_atomic_t stop_signum = 0;
+
+typedef struct
+{
+    mlt_link link;
+    mlt_position source_length;
+    double speed;
+} playback_data;
 
 static void stop_handler(int signum)
 {
@@ -117,6 +126,97 @@ static void set_transport_speed(mlt_producer producer,
     }
 }
 
+static int set_playback_speed(mlt_producer producer,
+                              mlt_consumer consumer,
+                              mlt_properties jack,
+                              double speed,
+                              int restart)
+{
+    mlt_properties properties = MLT_PRODUCER_PROPERTIES(producer);
+    playback_data *playback = mlt_properties_get_data(properties, "_melt_playback", NULL);
+    if (!playback) {
+        set_transport_speed(producer, consumer, jack, speed);
+        return 0;
+    }
+    if (speed == 0.0) {
+        set_transport_speed(producer, consumer, jack, 0.0);
+        return 0;
+    }
+
+    mlt_service_lock(MLT_PRODUCER_SERVICE(producer));
+    int wait_for_jack = jack && speed == 1.0 && !restart
+                        && mlt_producer_get_speed(producer) == 0.0;
+    mlt_properties link_properties = MLT_LINK_PROPERTIES(playback->link);
+    mlt_position in = mlt_producer_get_in(producer);
+    mlt_position position = restart ? in : mlt_consumer_position(consumer);
+    if (position < in)
+        position = in;
+    if (position > mlt_producer_get_out(producer))
+        position = mlt_producer_get_out(producer);
+    double fps = mlt_producer_get_fps(producer);
+    double source_time = mlt_properties_anim_get_double(link_properties, "time_map", position, 0);
+    double source_frame = source_time * fps;
+    if (source_frame < 0)
+        source_frame = 0;
+    if (source_frame >= playback->source_length)
+        source_frame = playback->source_length - 1;
+    source_time = source_frame / fps;
+
+    double remaining = speed > 0.0 ? (playback->source_length - source_frame) / speed
+                                   : source_frame / -speed;
+    if (!isfinite(remaining) || remaining >= INT32_MAX - position) {
+        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+        fprintf(stderr, "Error: Playback speed produces an invalid duration.\n");
+        return 1;
+    }
+    int64_t frames = (int64_t) remaining;
+    if (speed < 0.0 || frames < remaining)
+        frames++;
+    mlt_position end = position + frames;
+    if (end <= position) {
+        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+        fprintf(stderr, "Error: Playback speed produces an invalid duration.\n");
+        return 1;
+    }
+
+    mlt_animation animation = mlt_properties_get_animation(link_properties, "time_map");
+    struct mlt_animation_item_s item = {0};
+    while (animation && !mlt_animation_next_key(animation, &item, position + 1))
+        mlt_animation_remove(animation, item.frame);
+    int error = mlt_properties_anim_set_double(
+        link_properties, "time_map", source_time, position, 0, mlt_keyframe_linear);
+    if (!error)
+        error = mlt_properties_anim_set_double(link_properties,
+                                               "time_map",
+                                               source_time + (end - position) * speed / fps,
+                                               end,
+                                               0,
+                                               mlt_keyframe_linear);
+    if (error) {
+        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+        fprintf(stderr, "Error: Could not update playback speed.\n");
+        return 1;
+    }
+
+    mlt_properties_set_position(properties, "length", end);
+    int consumer_out = mlt_properties_get_int(MLT_CONSUMER_PROPERTIES(consumer), "out");
+    mlt_position out = end - 1;
+    if (consumer_out > 0 && consumer_out < out)
+        out = consumer_out;
+    mlt_producer_set_in_and_out(producer, in, out);
+    mlt_producer_seek(producer, position - in);
+    if (!wait_for_jack)
+        mlt_producer_set_speed(producer, 1.0);
+    playback->speed = speed;
+    mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+
+    mlt_consumer_purge(consumer);
+    mlt_events_fire(jack, "jack-start", mlt_event_data_none());
+    if (restart)
+        fire_jack_seek_event(jack, position);
+    return 0;
+}
+
 static void transport_action(mlt_producer producer, char *value)
 {
     mlt_properties properties = MLT_PRODUCER_PROPERTIES(producer);
@@ -126,6 +226,7 @@ static void transport_action(mlt_producer producer, char *value)
                                                   "jack_filter",
                                                   NULL);
     mlt_position position = producer ? mlt_producer_position(producer) : 0;
+    playback_data *playback = mlt_properties_get_data(properties, "_melt_playback", NULL);
 
     mlt_properties_set_int(properties, "stats_off", 1);
 
@@ -137,6 +238,10 @@ static void transport_action(mlt_producer producer, char *value)
             mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
             break;
         case '0':
+            if (playback) {
+                set_playback_speed(producer, consumer, jack, 1.0, 1);
+                break;
+            }
             position = 0;
             mlt_producer_set_speed(producer, 1);
             mlt_producer_seek(producer, position);
@@ -144,43 +249,50 @@ static void transport_action(mlt_producer producer, char *value)
             fire_jack_seek_event(jack, position);
             break;
         case '1':
-            set_transport_speed(producer, consumer, jack, -10);
+            set_playback_speed(producer, consumer, jack, -10, 0);
             break;
         case '2':
-            set_transport_speed(producer, consumer, jack, -5);
+            set_playback_speed(producer, consumer, jack, -5, 0);
             break;
         case '3':
-            set_transport_speed(producer, consumer, jack, -2);
+            set_playback_speed(producer, consumer, jack, -2, 0);
             break;
         case '4':
-            set_transport_speed(producer, consumer, jack, -1);
+            set_playback_speed(producer, consumer, jack, -1, 0);
             break;
         case '5':
             set_transport_speed(producer, consumer, jack, 0);
             break;
         case '6':
         case ' ':
+            if (playback) {
+                set_playback_speed(producer, consumer, jack, 1.0, 0);
+                break;
+            }
             if (!jack || mlt_producer_get_speed(producer) != 0)
                 mlt_producer_set_speed(producer, 1);
             mlt_consumer_purge(consumer);
             mlt_events_fire(jack, "jack-start", mlt_event_data_none());
             break;
         case '7':
-            set_transport_speed(producer, consumer, jack, 2);
+            set_playback_speed(producer, consumer, jack, 2, 0);
             break;
         case '8':
-            set_transport_speed(producer, consumer, jack, 5);
+            set_playback_speed(producer, consumer, jack, 5, 0);
             break;
         case '9':
-            set_transport_speed(producer, consumer, jack, 10);
+            set_playback_speed(producer, consumer, jack, 10, 0);
             break;
         case '[':
         case ']':
-            set_transport_speed(producer,
-                                consumer,
-                                jack,
-                                step_speed(mlt_producer_get_speed(producer),
-                                           value[0] == ']' ? 1 : -1));
+            set_playback_speed(producer,
+                               consumer,
+                               jack,
+                               step_speed(playback && mlt_producer_get_speed(producer) != 0
+                                              ? playback->speed
+                                              : mlt_producer_get_speed(producer),
+                                          value[0] == ']' ? 1 : -1),
+                               0);
             break;
         case 'd':
             if (multitrack != NULL) {
@@ -343,6 +455,82 @@ static int consumer_is_xml(mlt_consumer consumer)
     mlt_properties properties = consumer ? MLT_CONSUMER_PROPERTIES(consumer) : NULL;
     const char *service = properties ? mlt_properties_get(properties, "mlt_service") : NULL;
     return service && !strcmp(service, "xml");
+}
+
+static mlt_chain create_playback_chain(mlt_profile profile,
+                                       mlt_producer source,
+                                       double speed,
+                                       const char *pitch)
+{
+    mlt_position source_length = mlt_producer_get_playtime(source);
+    double duration = source_length / speed;
+    if (!isfinite(duration) || duration > INT32_MAX || duration <= 0) {
+        fprintf(stderr, "Error: Playback speed produces an invalid duration.\n");
+        return NULL;
+    }
+    int64_t frames = (int64_t) duration;
+    if (frames < duration)
+        frames++;
+
+    if (pitch) {
+        mlt_filter filter = mlt_factory_filter(profile,
+                                               !strcmp(pitch, "wsola") ? "wsola" : "rbpitch",
+                                               NULL);
+        if (!filter) {
+            fprintf(stderr, "Error: %s pitch compensation is unavailable.\n", pitch);
+            return NULL;
+        }
+        mlt_filter_close(filter);
+    }
+
+    mlt_chain chain = mlt_chain_init(profile);
+    mlt_link link = mlt_factory_link("timeremap", NULL);
+    if (!chain || !link || mlt_chain_attach(chain, link)) {
+        fprintf(stderr, "Error: Could not create the playback timeremap chain.\n");
+        mlt_link_close(link);
+        mlt_chain_close(chain);
+        return NULL;
+    }
+    playback_data *playback = calloc(1, sizeof(*playback));
+    if (!playback
+        || mlt_properties_anim_set_double(
+            MLT_LINK_PROPERTIES(link), "time_map", 0.0, 0, 0, mlt_keyframe_linear)
+        || mlt_properties_anim_set_double(MLT_LINK_PROPERTIES(link),
+                                          "time_map",
+                                          frames * speed / mlt_profile_fps(profile),
+                                          (int) frames,
+                                          0,
+                                          mlt_keyframe_linear)) {
+        fprintf(stderr, "Error: Could not initialize playback speed.\n");
+        free(playback);
+        mlt_link_close(link);
+        mlt_chain_close(chain);
+        return NULL;
+    }
+    playback->link = link;
+    playback->source_length = source_length;
+    playback->speed = speed;
+    mlt_properties_set_int(MLT_LINK_PROPERTIES(link), "pitch", pitch != NULL);
+    if (pitch)
+        mlt_properties_set(MLT_LINK_PROPERTIES(link), "pitch_method", pitch);
+    mlt_link_close(link);
+
+    mlt_chain_set_source(chain, source);
+    mlt_producer producer = MLT_CHAIN_PRODUCER(chain);
+    if (mlt_properties_set_data(MLT_PRODUCER_PROPERTIES(producer),
+                                "_melt_playback",
+                                playback,
+                                0,
+                                free,
+                                NULL)) {
+        fprintf(stderr, "Error: Could not initialize playback controls.\n");
+        free(playback);
+        mlt_chain_close(chain);
+        return NULL;
+    }
+    mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(producer), "length", (mlt_position) frames);
+    mlt_producer_set_in_and_out(producer, 0, (mlt_position) frames - 1);
+    return chain;
 }
 
 /* True when an argument is a placebo service id, including "placebo.name:arg". */
@@ -536,10 +724,15 @@ void report_progress(
                 *last_position = current_position;
             }
         } else {
+            playback_data *playback
+                = mlt_properties_get_data(MLT_PRODUCER_PROPERTIES(producer), "_melt_playback", NULL);
+            double speed = mlt_producer_get_speed(producer);
+            if (playback && speed != 0.0)
+                speed = playback->speed;
             fprintf(stderr,
                     "Current Position: %10d, Speed: %6.2fx\r",
                     (int) mlt_consumer_position(consumer),
-                    mlt_producer_get_speed(producer));
+                    speed);
         }
         fflush(stderr);
     }
@@ -638,6 +831,8 @@ static void show_usage(char *program_name)
         "  -mix length                              Add a mix between the last two cuts\n"
         "  -mixer transition                        Add a transition to the mix\n"
         "  -null-track | -hide-track                Add a hidden track\n"
+        "  -playback-pitch off | rubberband | wsola Pitch compensation (default: off)\n"
+        "  -playback-speed factor                   Output playback speed (positive)\n"
         "  -profile name                            Set the processing settings\n"
         "  -progress                                Display progress along with position\n"
         "  -progress2                               Display progress along with position on a new "
@@ -668,6 +863,8 @@ static void show_usage(char *program_name)
         "  -timings                                 Set the logging level to timings\n"
         "  -version                                 Show the version and copyright\n"
         "  -video-track | -hide-audio               Add a video-only track\n"
+        "With playback speed, consumer in/out points refer to output frames;\n"
+        "audio is silent below 0.1x or above 10x.\n"
         "For more help: <https://www.mltframework.org/>\n",
         basename(program_name));
 }
@@ -893,6 +1090,65 @@ int main(int argc, char **argv)
     const char *repo_path = NULL;
     int is_consumer_explicit = 0;
     int is_setlocale = 0;
+    double playback_speed = 0.0;
+    const char *playback_pitch = NULL;
+    int playback_pitch_set = 0;
+    mlt_producer playback_source = NULL;
+    char **filtered_argv = NULL;
+
+    // These options belong to melt, not the producer's command-line parser.
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-playback-speed") || !strcmp(argv[i], "-playback-pitch")) {
+            filtered_argv = calloc(argc + 1, sizeof(*filtered_argv));
+            if (!filtered_argv) {
+                fprintf(stderr, "Error: Could not allocate playback arguments.\n");
+                return EXIT_FAILURE;
+            }
+            break;
+        }
+    }
+    int arg_out = 1;
+    if (filtered_argv)
+        filtered_argv[0] = argv[0];
+    for (i = 1; filtered_argv && i < argc; i++) {
+        if (!strcmp(argv[i], "-playback-speed")) {
+            if (++i >= argc) {
+                fprintf(stderr, "Error: -playback-speed requires a positive factor.\n");
+                free(filtered_argv);
+                return EXIT_FAILURE;
+            }
+            char *end = NULL;
+            errno = 0;
+            playback_speed = strtod(argv[i], &end);
+            if (errno == ERANGE || end == argv[i] || *end || !isfinite(playback_speed)
+                || playback_speed <= 0.0) {
+                fprintf(stderr, "Error: Invalid playback speed: %s\n", argv[i]);
+                free(filtered_argv);
+                return EXIT_FAILURE;
+            }
+        } else if (!strcmp(argv[i], "-playback-pitch")) {
+            if (++i >= argc
+                || (strcmp(argv[i], "off") && strcmp(argv[i], "rubberband")
+                    && strcmp(argv[i], "wsola"))) {
+                fprintf(stderr, "Error: -playback-pitch requires off, rubberband, or wsola.\n");
+                free(filtered_argv);
+                return EXIT_FAILURE;
+            }
+            playback_pitch = strcmp(argv[i], "off") ? argv[i] : NULL;
+            playback_pitch_set = 1;
+        } else {
+            filtered_argv[arg_out++] = argv[i];
+        }
+    }
+    if (filtered_argv) {
+        argv = filtered_argv;
+        argc = arg_out;
+    }
+    if (playback_pitch_set && playback_speed == 0.0) {
+        fprintf(stderr, "Error: -playback-pitch requires -playback-speed.\n");
+        free(filtered_argv);
+        return EXIT_FAILURE;
+    }
 
     // Handle abnormal exit situations.
     signal(SIGSEGV, abnormal_exit_handler);
@@ -998,6 +1254,7 @@ int main(int argc, char **argv)
                         "# -query <type>=<identifier>\n"
                         "# where <type> is one of: consumer, filter, producer, or transition.\n");
             }
+            free(filtered_argv);
             return error;
         } else if (!strcmp(argv[i], "-silent")) {
             is_silent = 1;
@@ -1010,6 +1267,7 @@ int main(int argc, char **argv)
             mlt_log_set_level(MLT_LOG_TIMINGS);
         } else if (!strncmp(argv[i], "-h", 2) || !strcmp(argv[i], "--help")) {
             show_usage(argv[0]);
+            free(filtered_argv);
             return error;
         } else if (!strcmp(argv[i], "-version") || !strcmp(argv[i], "--version")) {
             fprintf(stdout,
@@ -1019,6 +1277,7 @@ int main(int argc, char **argv)
                     "This is free software; see the source for copying conditions.  There is NO\n"
                     "warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n",
                     basename(argv[0]));
+            free(filtered_argv);
             return error;
         } else if (!strcmp(argv[i], "-debug")) {
             mlt_log_set_level(MLT_LOG_DEBUG);
@@ -1083,6 +1342,7 @@ int main(int argc, char **argv)
 
     if (load_consumer(&consumer, profile, argc, argv) != EXIT_SUCCESS) {
         save_placebo_cache();
+        free(filtered_argv);
         return error;
     }
 
@@ -1152,6 +1412,16 @@ int main(int argc, char **argv)
             consumer = create_consumer(profile, NULL);
     }
 
+    if (melt && consumer && !store && playback_speed > 0.0) {
+        mlt_chain chain = create_playback_chain(profile, melt, playback_speed, playback_pitch);
+        if (!chain) {
+            free(filtered_argv);
+            return EXIT_FAILURE;
+        }
+        playback_source = melt;
+        melt = MLT_CHAIN_PRODUCER(chain);
+    }
+
     // Set transport properties on consumer and produder
     if (consumer != NULL && melt != NULL) {
         mlt_properties_set_data(MLT_CONSUMER_PROPERTIES(consumer),
@@ -1200,7 +1470,8 @@ int main(int argc, char **argv)
 
         if (consumer != NULL && store == NULL) {
             // Get melt's properties
-            mlt_properties melt_props = MLT_PRODUCER_PROPERTIES(melt);
+            mlt_properties melt_props = MLT_PRODUCER_PROPERTIES(playback_source ? playback_source
+                                                                                : melt);
             mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer);
 
             if (is_consumer_explicit) {
@@ -1272,5 +1543,6 @@ int main(int argc, char **argv)
     }
 
     save_placebo_cache();
+    free(filtered_argv);
     return error;
 }
