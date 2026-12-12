@@ -89,6 +89,14 @@
  * \properties \em mlt_audio_format the audio format to request in rendering threads, defaults to f32le
  * \properties \em audio_off set non-zero to disable audio processing
  * \properties \em video_off set non-zero to disable video processing
+ * \properties \em playback_speed enable timeremap playback; may be set after
+ * connection and changed during playback (negative reverses, zero pauses).
+ * Purge buffered frames after changing it. Changes are anchored to the last
+ * consumer-frame-show position. Once enabled, the source's length, in, out,
+ * position, and speed are temporarily changed and restored on disconnect.
+ * Stop the consumer before disconnecting or reconnecting.
+ * \properties \em playback_pitch pitch compensation method: off, rubberband, or wsola;
+ * set before connecting the producer, defaults to off
  * \properties \em drop_count the number of video frames not rendered since starting consumer
  * \properties \em color_range the color range as tv/mpeg (limited) or pc/jpeg (full); default is unset, which implies tv/mpeg
  * \properties \em color_trc the color transfer characteristic (gamma), default is unset, use mlt_color_trc string values

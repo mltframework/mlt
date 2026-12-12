@@ -20,8 +20,10 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <errno.h>
 #include <libgen.h>
 #include <locale.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,6 +99,13 @@ static void set_transport_speed(mlt_producer producer,
                                 mlt_properties jack,
                                 double speed)
 {
+    mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer);
+    if (mlt_properties_exists(properties, "playback_speed")) {
+        mlt_properties_set_double(properties, "playback_speed", speed);
+        mlt_consumer_purge(consumer);
+        mlt_events_fire(jack, speed == 0.0 ? "jack-stop" : "jack-start", mlt_event_data_none());
+        return;
+    }
     double current = mlt_producer_get_speed(producer);
     if (speed == current)
         return;
@@ -137,6 +146,12 @@ static void transport_action(mlt_producer producer, char *value)
             mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
             break;
         case '0':
+            if (mlt_properties_exists(MLT_CONSUMER_PROPERTIES(consumer), "playback_speed")) {
+                mlt_properties_set_int(MLT_CONSUMER_PROPERTIES(consumer), "_playback_restart", 1);
+                set_transport_speed(producer, consumer, jack, 1.0);
+                fire_jack_seek_event(jack, 0);
+                break;
+            }
             position = 0;
             mlt_producer_set_speed(producer, 1);
             mlt_producer_seek(producer, position);
@@ -160,6 +175,10 @@ static void transport_action(mlt_producer producer, char *value)
             break;
         case '6':
         case ' ':
+            if (mlt_properties_exists(MLT_CONSUMER_PROPERTIES(consumer), "playback_speed")) {
+                set_transport_speed(producer, consumer, jack, 1.0);
+                break;
+            }
             if (!jack || mlt_producer_get_speed(producer) != 0)
                 mlt_producer_set_speed(producer, 1);
             mlt_consumer_purge(consumer);
@@ -179,7 +198,11 @@ static void transport_action(mlt_producer producer, char *value)
             set_transport_speed(producer,
                                 consumer,
                                 jack,
-                                step_speed(mlt_producer_get_speed(producer),
+                                step_speed(mlt_properties_exists(MLT_CONSUMER_PROPERTIES(consumer),
+                                                                 "playback_speed")
+                                               ? mlt_properties_get_double(
+                                                   MLT_CONSUMER_PROPERTIES(consumer), "playback_speed")
+                                               : mlt_producer_get_speed(producer),
                                            value[0] == ']' ? 1 : -1));
             break;
         case 'd':
@@ -536,10 +559,14 @@ void report_progress(
                 *last_position = current_position;
             }
         } else {
+            double speed = mlt_properties_exists(MLT_CONSUMER_PROPERTIES(consumer), "playback_speed")
+                               ? mlt_properties_get_double(MLT_CONSUMER_PROPERTIES(consumer),
+                                                           "playback_speed")
+                               : mlt_producer_get_speed(producer);
             fprintf(stderr,
                     "Current Position: %10d, Speed: %6.2fx\r",
                     (int) mlt_consumer_position(consumer),
-                    mlt_producer_get_speed(producer));
+                    speed);
         }
         fflush(stderr);
     }
@@ -638,6 +665,8 @@ static void show_usage(char *program_name)
         "  -mix length                              Add a mix between the last two cuts\n"
         "  -mixer transition                        Add a transition to the mix\n"
         "  -null-track | -hide-track                Add a hidden track\n"
+        "  -playback-pitch off | rubberband | wsola Pitch compensation (default: off)\n"
+        "  -playback-speed factor                   Output playback speed (positive)\n"
         "  -profile name                            Set the processing settings\n"
         "  -progress                                Display progress along with position\n"
         "  -progress2                               Display progress along with position on a new "
@@ -893,6 +922,64 @@ int main(int argc, char **argv)
     const char *repo_path = NULL;
     int is_consumer_explicit = 0;
     int is_setlocale = 0;
+    double playback_speed = 0.0;
+    const char *playback_pitch = NULL;
+    int playback_pitch_set = 0;
+    mlt_producer playback_source = NULL;
+    char **filtered_argv = NULL;
+
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-playback-speed") || !strcmp(argv[i], "-playback-pitch")) {
+            filtered_argv = calloc(argc + 1, sizeof(*filtered_argv));
+            if (!filtered_argv) {
+                fprintf(stderr, "Error: Could not allocate playback arguments.\n");
+                return EXIT_FAILURE;
+            }
+            break;
+        }
+    }
+    int arg_out = 1;
+    if (filtered_argv)
+        filtered_argv[0] = argv[0];
+    for (i = 1; filtered_argv && i < argc; i++) {
+        if (!strcmp(argv[i], "-playback-speed")) {
+            if (++i >= argc) {
+                fprintf(stderr, "Error: -playback-speed requires a positive factor.\n");
+                free(filtered_argv);
+                return EXIT_FAILURE;
+            }
+            char *end = NULL;
+            errno = 0;
+            playback_speed = strtod(argv[i], &end);
+            if (errno == ERANGE || end == argv[i] || *end || !isfinite(playback_speed)
+                || playback_speed <= 0.0) {
+                fprintf(stderr, "Error: Invalid playback speed: %s\n", argv[i]);
+                free(filtered_argv);
+                return EXIT_FAILURE;
+            }
+        } else if (!strcmp(argv[i], "-playback-pitch")) {
+            if (++i >= argc
+                || (strcmp(argv[i], "off") && strcmp(argv[i], "rubberband")
+                    && strcmp(argv[i], "wsola"))) {
+                fprintf(stderr, "Error: -playback-pitch requires off, rubberband, or wsola.\n");
+                free(filtered_argv);
+                return EXIT_FAILURE;
+            }
+            playback_pitch = argv[i];
+            playback_pitch_set = 1;
+        } else {
+            filtered_argv[arg_out++] = argv[i];
+        }
+    }
+    if (filtered_argv) {
+        argv = filtered_argv;
+        argc = arg_out;
+    }
+    if (playback_pitch_set && playback_speed == 0.0) {
+        fprintf(stderr, "Error: -playback-pitch requires -playback-speed.\n");
+        free(filtered_argv);
+        return EXIT_FAILURE;
+    }
 
     // Handle abnormal exit situations.
     signal(SIGSEGV, abnormal_exit_handler);
@@ -998,6 +1085,7 @@ int main(int argc, char **argv)
                         "# -query <type>=<identifier>\n"
                         "# where <type> is one of: consumer, filter, producer, or transition.\n");
             }
+            free(filtered_argv);
             return error;
         } else if (!strcmp(argv[i], "-silent")) {
             is_silent = 1;
@@ -1010,6 +1098,7 @@ int main(int argc, char **argv)
             mlt_log_set_level(MLT_LOG_TIMINGS);
         } else if (!strncmp(argv[i], "-h", 2) || !strcmp(argv[i], "--help")) {
             show_usage(argv[0]);
+            free(filtered_argv);
             return error;
         } else if (!strcmp(argv[i], "-version") || !strcmp(argv[i], "--version")) {
             fprintf(stdout,
@@ -1019,6 +1108,7 @@ int main(int argc, char **argv)
                     "This is free software; see the source for copying conditions.  There is NO\n"
                     "warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n",
                     basename(argv[0]));
+            free(filtered_argv);
             return error;
         } else if (!strcmp(argv[i], "-debug")) {
             mlt_log_set_level(MLT_LOG_DEBUG);
@@ -1083,6 +1173,7 @@ int main(int argc, char **argv)
 
     if (load_consumer(&consumer, profile, argc, argv) != EXIT_SUCCESS) {
         save_placebo_cache();
+        free(filtered_argv);
         return error;
     }
 
@@ -1211,22 +1302,41 @@ int main(int argc, char **argv)
 
             int in = mlt_properties_get_int(properties, "in");
             int out = mlt_properties_get_int(properties, "out");
-            if (in > 0 || out > 0) {
+            if (!playback_speed && (in > 0 || out > 0)) {
                 if (out == 0) {
                     out = mlt_producer_get_length(melt) - 1;
                 }
                 mlt_producer_set_in_and_out(melt, in, out);
                 mlt_producer_seek(melt, 0);
             }
+            if (playback_speed) {
+                mlt_properties_set_double(properties, "playback_speed", playback_speed);
+                mlt_properties_set(properties, "playback_pitch", playback_pitch ? playback_pitch : "off");
+                playback_source = melt;
+            }
             // Connect consumer to melt
-            mlt_consumer_connect(consumer, MLT_PRODUCER_SERVICE(melt));
+            if (mlt_consumer_connect(consumer, MLT_PRODUCER_SERVICE(melt))) {
+                fprintf(stderr, "Error: Could not connect consumer to producer.\n");
+                error = EXIT_FAILURE;
+            } else if (playback_speed) {
+                melt = MLT_PRODUCER(mlt_service_producer(MLT_CONSUMER_SERVICE(consumer)));
+                mlt_properties_set_data(properties, "transport_producer", melt, 0, NULL, NULL);
+                mlt_properties_set_data(MLT_PRODUCER_PROPERTIES(melt),
+                                        "transport_consumer", consumer, 0, NULL, NULL);
+                if (in > 0 || out > 0) {
+                    if (out == 0)
+                        out = mlt_producer_get_length(melt) - 1;
+                    mlt_producer_set_in_and_out(melt, in, out);
+                    mlt_producer_seek(melt, 0);
+                }
+            }
 
             // Start the consumer
             mlt_events_listen(properties,
                               consumer,
                               "consumer-fatal-error",
                               (mlt_listener) on_fatal_error);
-            if (mlt_consumer_start(consumer) == 0) {
+            if (!error && mlt_consumer_start(consumer) == 0) {
                 // Try to exit gracefully upon these signals
                 signal(SIGINT, stop_handler);
                 signal(SIGTERM, stop_handler);
@@ -1255,6 +1365,8 @@ int main(int argc, char **argv)
     if (consumer && !error) {
         error = mlt_properties_get_int(MLT_CONSUMER_PROPERTIES(consumer), "melt_error");
         mlt_consumer_connect(consumer, NULL);
+        if (playback_source)
+            melt = playback_source;
     }
 
     // Flush all open writable streams
@@ -1272,5 +1384,6 @@ int main(int argc, char **argv)
     }
 
     save_placebo_cache();
+    free(filtered_argv);
     return error;
 }

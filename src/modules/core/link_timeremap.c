@@ -35,6 +35,7 @@ typedef struct
     mlt_frame prev_frame;
     mlt_filter resample_filter;
     mlt_filter pitch_filter;
+    int pitch_wsola;
 } private_data;
 
 static void property_changed(mlt_service owner, mlt_link self, mlt_event_data event_data)
@@ -301,12 +302,23 @@ static int link_get_audio(mlt_frame frame,
     mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "audio_format", *format);
 
     // Apply pitch compensation if requested
-    int pitch_compensate = mlt_properties_get_int(MLT_LINK_PROPERTIES(self), "pitch");
+    int pitch_compensate = mlt_properties_get_int(unique_properties, "pitch");
+    int pitch_applied = 0;
+    mlt_service_lock(MLT_LINK_SERVICE(self));
     if (pitch_compensate) {
+        const char *method = mlt_properties_get(unique_properties, "pitch_method");
+        int wsola = method && !strcmp(method, "wsola");
+        if (method && strcmp(method, "rubberband") && !wsola)
+            mlt_log_error(MLT_LINK_SERVICE(self), "Unknown pitch method: %s\n", method);
+        if (pdata->pitch_filter && pdata->pitch_wsola != wsola) {
+            mlt_filter_close(pdata->pitch_filter);
+            pdata->pitch_filter = NULL;
+        }
         if (!pdata->pitch_filter) {
             pdata->pitch_filter = mlt_factory_filter(mlt_service_profile(MLT_LINK_SERVICE(self)),
-                                                     "rbpitch",
+                                                     wsola ? "wsola" : "rbpitch",
                                                      NULL);
+            pdata->pitch_wsola = wsola;
         }
         if (pdata->pitch_filter) {
             mlt_properties_set_int(MLT_FILTER_PROPERTIES(pdata->pitch_filter), "stretch", 1);
@@ -316,10 +328,13 @@ static int link_get_audio(mlt_frame frame,
                                       "pitchscale",
                                       pitchscale);
             mlt_filter_process(pdata->pitch_filter, frame);
+            pitch_applied = 1;
         }
+        if (!pitch_applied)
+            mlt_log_error(MLT_LINK_SERVICE(self), "Pitch compensation filter is unavailable.\n");
     }
-    // Apply a resampler if rbpitch is not stretching to provide
-    if (!pitch_compensate || !pdata->pitch_filter) {
+    // Apply a resampler when pitch compensation is not available or requested.
+    if (!pitch_applied) {
         if (!pdata->resample_filter) {
             pdata->resample_filter = mlt_factory_filter(mlt_service_profile(MLT_LINK_SERVICE(self)),
                                                         "resample",
@@ -340,6 +355,7 @@ static int link_get_audio(mlt_frame frame,
     *frequency = requested_frequency;
     *samples = requested_samples;
     int error = mlt_frame_get_audio(frame, audio, format, frequency, channels, samples);
+    mlt_service_unlock(MLT_LINK_SERVICE(self));
 
     return error;
 }
@@ -541,6 +557,8 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
     *frame = mlt_frame_init(MLT_LINK_SERVICE(self));
     mlt_frame_set_position(*frame, mlt_producer_position(MLT_LINK_PRODUCER(self)));
     mlt_properties unique_properties = mlt_frame_unique_properties(*frame, MLT_LINK_SERVICE(self));
+    mlt_properties_pass_property(unique_properties, properties, "pitch");
+    mlt_properties_pass_property(unique_properties, properties, "pitch_method");
 
     // Calculate the frames from the next link to be used
     if (mlt_properties_exists(properties, "speed_map")) {

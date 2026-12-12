@@ -130,8 +130,9 @@ void mlt_chain_set_source(mlt_chain self, mlt_producer source)
         // Save the native source producer frame rate
         base->source_profile = mlt_profile_clone(mlt_service_profile(MLT_CHAIN_SERVICE(self)));
         mlt_frame frame = NULL;
-        if (!mlt_properties_exists(source_properties, "meta.media.frame_rate_num")
-            || !mlt_properties_exists(source_properties, "meta.media.frame_rate_den")) {
+        if (!mlt_properties_get_int(MLT_CHAIN_PROPERTIES(self), "_consumer_project_profile")
+            && (!mlt_properties_exists(source_properties, "meta.media.frame_rate_num")
+                || !mlt_properties_exists(source_properties, "meta.media.frame_rate_den"))) {
             mlt_service_get_frame(MLT_PRODUCER_SERVICE(source), &frame, 0);
             mlt_frame_close(frame);
         }
@@ -147,7 +148,8 @@ void mlt_chain_set_source(mlt_chain self, mlt_producer source)
         // they can be passed between the source producer and this chain.
         base->source_parameters = mlt_properties_new();
         mlt_repository repository = mlt_factory_repository();
-        char *source_metadata_name = strdup(mlt_properties_get(source_properties, "mlt_service"));
+        const char *service_name = mlt_properties_get(source_properties, "mlt_service");
+        char *source_metadata_name = strdup(service_name ? service_name : "");
         // If the service name ends in "-novalidate", then drop the ending and search for the metadata of the main service.
         // E.g. "avformat-novalidate" -> "avformat"
         char *novalidate_ptr = strstr(source_metadata_name, "-novalidate");
@@ -206,10 +208,13 @@ void mlt_chain_set_source(mlt_chain self, mlt_producer source)
                           (mlt_listener) source_property_changed);
 
         // This chain will control the speed and in/out
-        mlt_producer_set_speed(base->source, 0.0);
-        // Approximate infinite length
-        mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(base->source), "length", 0x7fffffff);
-        mlt_producer_set_in_and_out(base->source, 0, mlt_producer_get_length(base->source) - 1);
+        // The consumer saves and configures its source when playback is enabled.
+        if (!mlt_properties_get_int(MLT_CHAIN_PROPERTIES(self), "_consumer_project_profile")) {
+            mlt_producer_set_speed(base->source, 0.0);
+            // Approximate infinite length
+            mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(base->source), "length", 0x7fffffff);
+            mlt_producer_set_in_and_out(base->source, 0, mlt_producer_get_length(base->source) - 1);
+        }
 
         // Reconfigure the chain
         base->relink_required = 1;
@@ -565,7 +570,8 @@ static void relink_chain(mlt_chain self)
                 base->frc = mlt_factory_link("timeremap", NULL);
             }
         }
-    } else if (frc_link && base->source_profile) {
+    } else if (frc_link && base->source_profile
+               && !mlt_properties_get_int(MLT_CHAIN_PROPERTIES(self), "_consumer_project_profile")) {
         // Set the producer to be in native frame rate
         mlt_service_set_profile(MLT_PRODUCER_SERVICE(base->source), base->source_profile);
     } else {

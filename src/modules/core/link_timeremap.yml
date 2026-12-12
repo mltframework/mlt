@@ -2,7 +2,7 @@ schema_version: 7.2
 type: link
 identifier: timeremap
 title: Time Remap
-version: 4
+version: 5
 copyright: Meltytech, LLC
 license: LGPLv2.1
 language: en
@@ -61,3 +61,13 @@ parameters:
     title: Pitch Compensation
     type: boolean
     default: 0
+
+  - identifier: pitch_method
+    title: Pitch Compensation Method
+    type: string
+    description: The filter used for pitch compensation when enabled.
+    values:
+      - rubberband
+      - wsola
+    default: rubberband
+    mutable: yes
