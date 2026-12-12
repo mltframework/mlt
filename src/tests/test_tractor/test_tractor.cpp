@@ -16,6 +16,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <cmath>
 #include <QString>
 #include <QtTest>
 
@@ -69,6 +70,24 @@ static bool sampleCenterRgb(Frame *frame, int &r, int &g, int &b)
         b = qBound(0, (int) (1.164 * (yy - 16) + 2.018 * (u - 128)), 255);
     } else {
         return false;
+    }
+    return true;
+}
+
+static bool sampleAudioPeak(Frame *frame, float &peak)
+{
+    mlt_audio_format fmt = mlt_audio_f32le;
+    int frequency = 48000;
+    int channels = 2;
+    int samples = 0;
+    const float *audio = (const float *) frame->get_audio(fmt, frequency, channels, samples);
+    if (!audio || fmt != mlt_audio_f32le || samples <= 0 || channels <= 0)
+        return false;
+    peak = 0.0f;
+    for (int i = 0; i < samples * channels; i++) {
+        float v = std::fabs(audio[i]);
+        if (v > peak)
+            peak = v;
     }
     return true;
 }
@@ -1144,6 +1163,167 @@ private Q_SLOTS:
         QVERIFY2(g > 200, qPrintable(pixel));
         QVERIFY2(b < 40, qPrintable(pixel));
         delete frame;
+    }
+
+    void FxCutPassthroughPreservesRealAudio()
+    {
+        Filter brightness(profile, "brightness");
+        Producer toneTest(profile, "tone");
+        Transition compositeTest(profile, "composite");
+        Transition mixTest(profile, "mix");
+        if (!brightness.is_valid() || !toneTest.is_valid() || !compositeTest.is_valid()
+            || !mixTest.is_valid())
+            QSKIP("brightness, tone, composite, or mix not available");
+        brightness.set("level", 0.0);
+
+        auto makeTone = [&](double phase) {
+            Producer tone(profile, "tone");
+            tone.set("length", 10);
+            tone.set_in_and_out(0, 9);
+            tone.set("frequency", 1000.0);
+            tone.set("level", -6.0);
+            tone.set("phase", phase);
+            return tone;
+        };
+
+        // Parent tractor has no lower audio, real audio from the passthrough
+        // tractor's audio-only track must not be hidden.
+        {
+            Transition blend(profile, "composite");
+            Producer red = makeColor(profile, "0xff0000ff");
+            Producer fx = makeFxCut(profile, brightness);
+            Producer tone = makeTone(0.0);
+
+            Playlist p_fx(profile), p_audio(profile);
+            p_fx.set("hide", 2);
+            p_fx.append(fx);
+            p_audio.set("hide", 1);
+            p_audio.append(tone);
+
+            Tractor tr(profile);
+            tr.set_track(p_fx, 0);
+            tr.set_track(p_audio, 1);
+            tr.set("fx_cut_passthrough", 1);
+
+            Tractor outer(profile);
+            outer.set_track(red, 0);
+            outer.set_track(tr, 1);
+            outer.plant_transition(blend, 0, 1);
+
+            Frame *frame = outer.get_frame();
+            QVERIFY(frame != NULL);
+            int r = 0, g = 0, b = 0;
+            QVERIFY(sampleCenterRgb(frame, r, g, b));
+            QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+            QVERIFY2(r < 40, qPrintable(pixel));
+            QVERIFY2(g < 40, qPrintable(pixel));
+            QVERIFY2(b < 40, qPrintable(pixel));
+            QCOMPARE(frame->get_int("test_audio"), 0);
+            float peak = 0.0f;
+            QVERIFY(sampleAudioPeak(frame, peak));
+            QVERIFY2(peak > 0.2f, qPrintable(QString("peak=%1").arg(peak)));
+            delete frame;
+        }
+
+        // Audio mix transition without accepts_blanks (passthrough tractor as b_track),
+        // out-of-phase tones must mix and cancel instead of skipping b_frame.
+        {
+            Transition blend(profile, "composite");
+            Transition mix(profile, "mix");
+            mix.set("sum", 1);
+            mix.set("accepts_blanks", 0);
+
+            Producer red = makeColor(profile, "0xff0000ff");
+            Producer fx = makeFxCut(profile, brightness);
+            Producer tone1 = makeTone(0.0);
+            Producer tone2 = makeTone(180.0);
+
+            Playlist p1(profile);
+            p1.set("hide", 1);
+            p1.append(tone1);
+
+            Playlist p_fx(profile), p_audio(profile);
+            p_fx.set("hide", 2);
+            p_fx.append(fx);
+            p_audio.set("hide", 1);
+            p_audio.append(tone2);
+
+            Tractor tr(profile);
+            tr.set_track(p_fx, 0);
+            tr.set_track(p_audio, 1);
+            tr.set("fx_cut_passthrough", 1);
+
+            Tractor outer(profile);
+            outer.set_track(red, 0);
+            outer.set_track(p1, 1);
+            outer.set_track(tr, 2);
+            outer.plant_transition(blend, 0, 2);
+            outer.plant_transition(mix, 1, 2);
+
+            Frame *frame = outer.get_frame();
+            QVERIFY(frame != NULL);
+            int r = 0, g = 0, b = 0;
+            QVERIFY(sampleCenterRgb(frame, r, g, b));
+            QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+            QVERIFY2(r < 40, qPrintable(pixel));
+            QVERIFY2(g < 40, qPrintable(pixel));
+            QVERIFY2(b < 40, qPrintable(pixel));
+            QCOMPARE(frame->get_int("test_audio"), 0);
+            float peak = 0.0f;
+            QVERIFY(sampleAudioPeak(frame, peak));
+            QVERIFY2(peak < 0.01f, qPrintable(QString("peak=%1").arg(peak)));
+            delete frame;
+        }
+
+        // Audio mix transition without accepts_blanks (passthrough tractor as a_track),
+        // a_frame hunting must select the passthrough tractor's real audio instead of skipping it.
+        {
+            Transition blend(profile, "composite");
+            Transition mix(profile, "mix");
+            mix.set("sum", 1);
+            mix.set("accepts_blanks", 0);
+
+            Producer red = makeColor(profile, "0xff0000ff");
+            Producer fx = makeFxCut(profile, brightness);
+            Producer tone1 = makeTone(0.0);
+            Producer tone2 = makeTone(180.0);
+
+            Playlist p_fx(profile), p_audio(profile);
+            p_fx.set("hide", 2);
+            p_fx.append(fx);
+            p_audio.set("hide", 1);
+            p_audio.append(tone2);
+
+            Tractor tr(profile);
+            tr.set_track(p_fx, 0);
+            tr.set_track(p_audio, 1);
+            tr.set("fx_cut_passthrough", 1);
+
+            Playlist p2(profile);
+            p2.set("hide", 1);
+            p2.append(tone1);
+
+            Tractor outer(profile);
+            outer.set_track(red, 0);
+            outer.set_track(tr, 1);
+            outer.set_track(p2, 2);
+            outer.plant_transition(blend, 0, 1);
+            outer.plant_transition(mix, 1, 2);
+
+            Frame *frame = outer.get_frame();
+            QVERIFY(frame != NULL);
+            int r = 0, g = 0, b = 0;
+            QVERIFY(sampleCenterRgb(frame, r, g, b));
+            QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+            QVERIFY2(r < 40, qPrintable(pixel));
+            QVERIFY2(g < 40, qPrintable(pixel));
+            QVERIFY2(b < 40, qPrintable(pixel));
+            QCOMPARE(frame->get_int("test_audio"), 0);
+            float peak = 0.0f;
+            QVERIFY(sampleAudioPeak(frame, peak));
+            QVERIFY2(peak < 0.01f, qPrintable(QString("peak=%1").arg(peak)));
+            delete frame;
+        }
     }
 };
 

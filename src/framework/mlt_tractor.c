@@ -497,7 +497,8 @@ static int producer_get_frame(mlt_producer parent, mlt_frame_ptr frame, int trac
                         }
                         hide |= 1;
                     }
-                    if (audio == NULL)
+                    if (audio == NULL
+                        && !mlt_properties_get_int(temp_properties, "_fx_cut_has_audio"))
                         hide |= 2;
                     mlt_properties_set_int(temp_properties, "hide", hide);
                 }
@@ -574,6 +575,8 @@ static int producer_get_frame(mlt_producer parent, mlt_frame_ptr frame, int trac
                     mlt_frame_push_image_with_fx_cut(*frame, fx_videos[j]);
                 }
                 mlt_properties_set_int(frame_properties, "fx_cut", 1);
+                if (audio != NULL)
+                    mlt_properties_set_int(frame_properties, "_fx_cut_has_audio", 1);
                 mlt_properties_set_data(frame_properties,
                                         "_producer",
                                         mlt_frame_get_original_producer(fx_videos[0]),

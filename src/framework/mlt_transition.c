@@ -580,7 +580,7 @@ static int transition_get_frame(mlt_service service, mlt_frame_ptr frame, int in
                 while (a_frame <= b_frame) {
                     mlt_properties a_props = MLT_FRAME_PROPERTIES(self->frames[a_frame]);
                     if (!invalid(self->frames[a_frame])
-                        && !mlt_properties_get_int(a_props, "fx_cut")
+                        && !frame_is_fx_cut(self->frames[a_frame], type)
                         && !(mlt_properties_get_int(a_props, "hide") & type))
                         break;
                     a_frame++;
@@ -588,9 +588,8 @@ static int transition_get_frame(mlt_service service, mlt_frame_ptr frame, int in
 
                 // Determine if we're active now
                 // fx_cut is not composited; apply_fx_cuts wraps it
-                mlt_properties b_props = MLT_FRAME_PROPERTIES(self->frames[b_frame]);
                 active = a_frame != b_frame && !invalid(self->frames[b_frame])
-                         && !mlt_properties_get_int(b_props, "fx_cut");
+                         && !frame_is_fx_cut(self->frames[b_frame], type);
             }
             break;
 
