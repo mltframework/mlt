@@ -1359,7 +1359,7 @@ private Q_SLOTS:
             delete frame;
         }
 
-        // Outer tractor with no transitions, the forwarded fx_cut must still wrap 
+        // Outer tractor with no transitions, the forwarded fx_cut must still wrap
         // and filter the lower video track.
         {
             Producer red = makeColor(profile, "0xff0000ff");
