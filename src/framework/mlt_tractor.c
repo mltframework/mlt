@@ -522,7 +522,9 @@ static int producer_get_frame(mlt_producer parent, mlt_frame_ptr frame, int trac
                     }
                     audio = temp;
                 }
-                if (!done && !mlt_frame_is_test_card(temp)
+                if (!done
+                    && (!mlt_frame_is_test_card(temp)
+                        || (video != NULL && mlt_properties_get_int(temp_properties, "fx_cut")))
                     && !(mlt_properties_get_int(temp_properties, "hide") & 1)) {
                     if (video != NULL)
                         mlt_frame_prepend_image_from_service(temp, video);
@@ -587,9 +589,7 @@ static int producer_get_frame(mlt_producer parent, mlt_frame_ptr frame, int trac
 
             mlt_frame_set_position(*frame, mlt_producer_frame(parent));
             mlt_properties_set_int(MLT_FRAME_PROPERTIES(*frame), "test_audio", audio == NULL);
-            mlt_properties_set_int(MLT_FRAME_PROPERTIES(*frame),
-                                   "test_image",
-                                   video == NULL && fx_video_count == 0);
+            mlt_properties_set_int(MLT_FRAME_PROPERTIES(*frame), "test_image", video == NULL);
             free(fx_videos);
         } else if (producer != NULL) {
             mlt_producer_seek(producer, mlt_producer_frame(parent));

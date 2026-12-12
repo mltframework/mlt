@@ -1325,6 +1325,72 @@ private Q_SLOTS:
             delete frame;
         }
     }
+
+    void FxCutPassthroughAlonePreservesTestImageAndNoError()
+    {
+        Filter brightness(profile, "brightness");
+        if (!brightness.is_valid())
+            QSKIP("brightness not available");
+        brightness.set("level", 0.0);
+
+        // Standalone passthrough tractor with only fx_cut(s) and no base video,
+        // test_image must remain 1 and fetching the image must not set get_image_error.
+        {
+            Producer fx = makeFxCut(profile, brightness);
+            Playlist p0(profile), p1(profile);
+            p0.set("hide", 2);
+            p1.set("hide", 2);
+            p0.append(fx);
+
+            Tractor tr(profile);
+            tr.set_track(p0, 0);
+            tr.set_track(p1, 1);
+            tr.set("fx_cut_passthrough", 1);
+
+            Frame *frame = tr.get_frame();
+            QVERIFY(frame != NULL);
+            QCOMPARE(frame->get_int("fx_cut"), 1);
+            QCOMPARE(frame->get_int("test_image"), 1);
+            mlt_image_format fmt = mlt_image_rgb;
+            int w = 0, h = 0;
+            uint8_t *image = frame->get_image(fmt, w, h, 0);
+            QVERIFY(image != NULL);
+            QCOMPARE(frame->get_int("get_image_error"), 0);
+            delete frame;
+        }
+
+        // Outer tractor with no transitions, the forwarded fx_cut must still wrap 
+        // and filter the lower video track.
+        {
+            Producer red = makeColor(profile, "0xff0000ff");
+            Producer fx = makeFxCut(profile, brightness);
+            Playlist p0(profile), p1(profile);
+            p0.set("hide", 2);
+            p1.set("hide", 2);
+            p0.append(fx);
+
+            Tractor tr(profile);
+            tr.set_track(p0, 0);
+            tr.set_track(p1, 1);
+            tr.set("fx_cut_passthrough", 1);
+
+            Tractor outer(profile);
+            outer.set_track(red, 0);
+            outer.set_track(tr, 1);
+
+            Frame *frame = outer.get_frame();
+            QVERIFY(frame != NULL);
+            QCOMPARE(frame->get_int("test_image"), 0);
+            int r = 0, g = 0, b = 0;
+            QVERIFY(sampleCenterRgb(frame, r, g, b));
+            QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+            QVERIFY2(r < 40, qPrintable(pixel));
+            QVERIFY2(g < 40, qPrintable(pixel));
+            QVERIFY2(b < 40, qPrintable(pixel));
+            QCOMPARE(frame->get_int("get_image_error"), 0);
+            delete frame;
+        }
+    }
 };
 
 QTEST_APPLESS_MAIN(TestTractor)
