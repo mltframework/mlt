@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2015 Meltytech, LLC
+ * Copyright (C) 2015-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -16,9 +16,15 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <cstring>
+#include <memory>
 #include <mlt++/Mlt.h>
 #include <QtTest>
+
 using namespace Mlt;
+
+using FramePtr = std::unique_ptr<mlt_frame_s, decltype(&mlt_frame_close)>;
+using FilterPtr = std::unique_ptr<mlt_filter_s, decltype(&mlt_filter_close)>;
 
 class TestFilter : public QObject
 {
@@ -70,6 +76,118 @@ private Q_SLOTS:
         QCOMPARE(width, 360);
 
         delete frame;
+    }
+
+    void MirrorPreservesPatternedOutput()
+    {
+        Profile profile("dv_ntsc");
+        const int widths[] = {2, 6, 8, 10, 12, 14, 66};
+        const char *modes[] = {"horizontal", "flip"};
+        const int height = 4;
+
+        for (const char *mode : modes) {
+            for (int width : widths) {
+                for (int reverse = 0; reverse < 2; reverse++) {
+                    for (int hasAlpha = 0; hasAlpha < 2; hasAlpha++) {
+                        QByteArray image(width * height * 2, '\0');
+                        QByteArray alpha(width * height, '\0');
+                        for (int i = 0; i < image.size(); i++)
+                            image[i] = char((i * 73 + i / 17 * 19 + 27) & 255);
+                        for (int i = 0; i < alpha.size(); i++)
+                            alpha[i] = char((i * 31 + i / 11 * 13 + 91) & 255);
+                        QByteArray expectedImage = image;
+                        QByteArray expectedAlpha = alpha;
+                        const bool horizontal = !std::strcmp(mode, "horizontal");
+
+                        for (int y = 0; y < height; y++) {
+                            int row = y * width * 2;
+                            int pairs = width / 2;
+                            for (int pair = 0; pair < pairs; pair++) {
+                                int other = pairs - pair - 1;
+                                if (horizontal
+                                    && ((!reverse && pair >= pairs / 2)
+                                        || (reverse && pair < (pairs + 1) / 2)))
+                                    continue;
+                                int dst = row + pair * 4;
+                                int src = row + other * 4;
+                                expectedImage[dst] = image[src + 2];
+                                expectedImage[dst + 1] = image[src + 1];
+                                expectedImage[dst + 2] = image[src];
+                                expectedImage[dst + 3] = image[src + 3];
+                            }
+                            if (horizontal && pairs % 2) {
+                                int middle = row + (pairs / 2) * 4;
+                                char luma = image[middle + (reverse ? 0 : 2)];
+                                expectedImage[middle] = luma;
+                                expectedImage[middle + 2] = luma;
+                            }
+
+                            int a = y * width;
+                            int b = a + width - 1;
+                            if (horizontal) {
+                                while (a < b) {
+                                    if (!reverse) {
+                                        expectedAlpha[a++] = expectedAlpha[b--];
+                                        expectedAlpha[a++] = expectedAlpha[b--];
+                                    } else {
+                                        expectedAlpha[b--] = expectedAlpha[a++];
+                                        expectedAlpha[b--] = expectedAlpha[a++];
+                                    }
+                                }
+                            } else {
+                                for (int x = 0; x < width; x++)
+                                    expectedAlpha[y * width + x] = alpha[y * width + width - x - 1];
+                            }
+                        }
+
+                        FramePtr frame(mlt_frame_init(nullptr), mlt_frame_close);
+                        FilterPtr filter(mlt_factory_filter(profile.get_profile(), "mirror", mode),
+                                         mlt_filter_close);
+                        QVERIFY(frame);
+                        QVERIFY(filter);
+                        mlt_properties properties = MLT_FRAME_PROPERTIES(frame.get());
+                        mlt_properties_set_int(properties, "width", width);
+                        mlt_properties_set_int(properties, "height", height);
+                        mlt_properties_set_int(properties, "format", mlt_image_yuv422);
+                        mlt_frame_set_image(frame.get(),
+                                            reinterpret_cast<uint8_t *>(image.data()),
+                                            image.size(),
+                                            nullptr);
+                        if (hasAlpha)
+                            mlt_frame_set_alpha(frame.get(),
+                                                reinterpret_cast<uint8_t *>(alpha.data()),
+                                                alpha.size(),
+                                                nullptr);
+                        mlt_properties_set_int(MLT_FILTER_PROPERTIES(filter.get()),
+                                               "reverse",
+                                               reverse);
+                        mlt_filter_process(filter.get(), frame.get());
+                        uint8_t *pixels = nullptr;
+                        mlt_image_format format = mlt_image_yuv422;
+                        int actualWidth = width;
+                        int actualHeight = height;
+                        QCOMPARE(mlt_frame_get_image(frame.get(),
+                                                     &pixels,
+                                                     &format,
+                                                     &actualWidth,
+                                                     &actualHeight,
+                                                     0),
+                                 0);
+                        QCOMPARE(actualWidth, width);
+                        QCOMPARE(actualHeight, height);
+                        QVERIFY(pixels);
+                        QCOMPARE(QByteArray(reinterpret_cast<char *>(pixels), image.size()),
+                                 expectedImage);
+                        if (hasAlpha) {
+                            uint8_t *actualAlpha = mlt_frame_get_alpha(frame.get());
+                            QVERIFY(actualAlpha);
+                            QCOMPARE(QByteArray(reinterpret_cast<char *>(actualAlpha), alpha.size()),
+                                     expectedAlpha);
+                        }
+                    }
+                }
+            }
+        }
     }
 };
 
