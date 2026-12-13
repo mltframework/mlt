@@ -1,6 +1,6 @@
 /*
  * filter_transition.c -- Convert any transition into a filter
- * Copyright (C) 2005-2026 Meltytech, LLC
+ * Copyright (C) 2005-2014 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -97,9 +97,7 @@ static mlt_frame filter_process(mlt_filter filter, mlt_frame frame)
                             MLT_FILTER_PROPERTIES(filter),
                             "transition.");
 
-        if (type & 1
-            && (!mlt_frame_is_test_card(frame)
-                || mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "fx_cut"))
+        if (type & 1 && !mlt_frame_is_test_card(frame)
             && !(mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "hide") & 1)) {
             mlt_frame_push_service(frame, transition);
             mlt_frame_push_get_image(frame, filter_get_image);
