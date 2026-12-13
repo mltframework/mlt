@@ -1252,7 +1252,8 @@ static void copy_image_state(mlt_frame dst, mlt_frame src)
 
     data = mlt_frame_get_alpha_size(src, &size);
     share_data(dst_properties, "alpha", data, size);
-    dst->convert_audio = src->convert_audio;
+    if (!dst->convert_audio && src->convert_audio)
+        dst->convert_audio = src->convert_audio;
     mlt_frame_copy_convert_image(dst, src);
 }
 

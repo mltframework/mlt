@@ -1391,6 +1391,120 @@ private Q_SLOTS:
             delete frame;
         }
     }
+
+    void FxCutPassthroughPreservesConvertAudioAcrossImageThenAudioFormatChange()
+    {
+        Transition blendTest(profile, "composite");
+        Filter brightness(profile, "brightness");
+        Producer toneTest(profile, "tone");
+        if (!blendTest.is_valid() || !brightness.is_valid() || !toneTest.is_valid())
+            QSKIP("composite, brightness, or tone not available");
+        brightness.set("level", 0.0);
+
+        Producer red = makeColor(profile, "0xff0000ff");
+        Producer fx = makeFxCut(profile, brightness);
+        Producer tone(profile, "tone");
+        tone.set("length", 10);
+        tone.set_in_and_out(0, 9);
+        tone.set("frequency", 1000.0);
+        tone.set("level", -6.0);
+
+        Playlist p_fx(profile), p_audio(profile);
+        p_fx.set("hide", 2);
+        p_fx.append(fx);
+        p_audio.set("hide", 1);
+        p_audio.append(tone);
+
+        Tractor tr(profile);
+        tr.set_track(p_fx, 0);
+        tr.set_track(p_audio, 1);
+        tr.set("fx_cut_passthrough", 1);
+
+        Transition blend(profile, "composite");
+        Tractor outer(profile);
+        outer.set_track(red, 0);
+        outer.set_track(tr, 1);
+        outer.plant_transition(blend, 0, 1);
+
+        Frame *frame = outer.get_frame();
+        QVERIFY(frame != NULL);
+
+        int r = 0, g = 0, b = 0;
+        QVERIFY(sampleCenterRgb(frame, r, g, b));
+        QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+        QVERIFY2(r < 40, qPrintable(pixel));
+        QVERIFY2(g < 40, qPrintable(pixel));
+        QVERIFY2(b < 40, qPrintable(pixel));
+
+        mlt_audio_format fmt1 = mlt_audio_f32le;
+        int freq1 = 48000, ch1 = 2, samples1 = 0;
+        void *buf1 = frame->get_audio(fmt1, freq1, ch1, samples1);
+        QVERIFY(buf1 != NULL);
+        QCOMPARE(fmt1, mlt_audio_f32le);
+        QVERIFY(samples1 > 0);
+
+        mlt_audio_format fmt2 = mlt_audio_s16;
+        int freq2 = 48000, ch2 = 2, samples2 = 0;
+        const int16_t *pcm = (const int16_t *) frame->get_audio(fmt2, freq2, ch2, samples2);
+        QVERIFY(pcm != NULL);
+        QCOMPARE(fmt2, mlt_audio_s16);
+        QVERIFY(samples2 > 0);
+        int peak = 0;
+        for (int i = 0; i < samples2 * ch2; i++) {
+            int v = std::abs((int) pcm[i]);
+            if (v > peak)
+                peak = v;
+        }
+        QVERIFY2(peak > 6000, qPrintable(QString("peak=%1").arg(peak)));
+        delete frame;
+    }
+
+    void FxCutPassthroughSupportsMaskedTrackEffect()
+    {
+        Filter maskStart(profile, "mask_start", "brightness");
+        Filter brightness(profile, "brightness");
+        Filter maskApply(profile, "mask_apply", "composite");
+        Transition blend(profile, "composite");
+        if (!maskStart.is_valid() || !brightness.is_valid() || !maskApply.is_valid()
+            || !blend.is_valid())
+            QSKIP("mask_start, brightness, mask_apply, or composite not available");
+
+        maskStart.set("filter.alpha", 0.0);
+        brightness.set("level", 0.0);
+
+        Producer red = makeColor(profile, "0xff0000ff");
+        Producer fx = makeColor(profile, "0x00000000");
+        fx.set("mlt_image_format", "rgba");
+        fx.set("meta.fx_cut", 1);
+
+        Playlist p0(profile), p1(profile);
+        p0.set("hide", 2);
+        p1.set("hide", 2);
+        p0.append(fx);
+
+        Tractor tr(profile);
+        tr.set_track(p0, 0);
+        tr.set_track(p1, 1);
+        tr.set("fx_cut_passthrough", 1);
+        tr.attach(maskStart);
+        tr.attach(brightness);
+        tr.attach(maskApply);
+
+        Tractor outer(profile);
+        outer.set_track(red, 0);
+        outer.set_track(tr, 1);
+        outer.plant_transition(blend, 0, 1);
+
+        Frame *frame = outer.get_frame();
+        QVERIFY(frame != NULL);
+        int r = 0, g = 0, b = 0;
+        QVERIFY(sampleCenterRgb(frame, r, g, b));
+        QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+        QVERIFY2(r > 200, qPrintable(pixel));
+        QVERIFY2(g < 40, qPrintable(pixel));
+        QVERIFY2(b < 40, qPrintable(pixel));
+        delete frame;
+    }
 };
 
 QTEST_APPLESS_MAIN(TestTractor)

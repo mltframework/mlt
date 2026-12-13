@@ -1,6 +1,6 @@
 /*
  * filter_mask_apply.c -- composite atop a cloned frame made by mask_start
- * Copyright (C) 2018-2025 Meltytech, LLC
+ * Copyright (C) 2018-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -104,7 +104,10 @@ static mlt_frame process(mlt_filter filter, mlt_frame frame)
         mlt_properties_pass(transition_props, properties, "transition.");
 
         // Only if video transition on visible track.
-        if ((type & 1) && !mlt_frame_is_test_card(frame) && !(hide & 1)) {
+        if ((type & 1)
+            && (!mlt_frame_is_test_card(frame)
+                || mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "fx_cut"))
+            && !(hide & 1)) {
             mlt_frame_push_service_int(frame,
                                        mlt_image_format_id(
                                            mlt_properties_get(properties, "mlt_image_format")));
