@@ -384,9 +384,7 @@ static int init_videotoolbox_image(mlt_properties properties, AVCodecContext *co
         return 0;
     adopted = avformat_vulkan_adopt_placebo(0, 0);
     if (!adopted) {
-        mlt_log_error(NULL,
-                      "mlt_image_format vulkan requires the shared placebo Vulkan device with an "
-                      "encode queue\n");
+        mlt_log_error(NULL, "mlt_image_format vulkan requires the shared placebo Vulkan device\n");
         return -1;
     }
     if (!avformat_vulkan_has_metal_objects(adopted)) {
@@ -1241,6 +1239,9 @@ static AVStream *add_video_stream(mlt_consumer consumer,
                              : AV_PIX_FMT_YUV420P;
 #endif
 
+#if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
+        enum AVPixelFormat vt_fallback_pix_fmt = c->pix_fmt;
+#endif
         if (strstr(codec->name, "_vaapi"))
             c->pix_fmt = AV_PIX_FMT_VAAPI;
 #if HAVE_FFMPEG_VULKAN
@@ -1293,10 +1294,13 @@ static AVStream *add_video_stream(mlt_consumer consumer,
 #if defined(__APPLE__) && HAVE_FFMPEG_VULKAN_QF
         else if (AV_PIX_FMT_VIDEOTOOLBOX == c->pix_fmt) {
             int result = init_videotoolbox_image(properties, c);
-            if (result < 0)
+            if (result < 0) {
                 mlt_log_error(MLT_CONSUMER_SERVICE(consumer),
                               "Failed to initialize VideoToolbox Vulkan import: %d\n",
                               result);
+                c->pix_fmt = vt_fallback_pix_fmt;
+                c->sw_pix_fmt = AV_PIX_FMT_NONE;
+            }
         }
 #endif
 

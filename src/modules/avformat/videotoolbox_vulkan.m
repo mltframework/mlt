@@ -26,6 +26,7 @@
 #import <Metal/Metal.h>
 #import <TargetConditionals.h>
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -88,6 +89,12 @@ static const vt_vk_format vt_vk_formats[] = {
      {MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid},
      {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED},
      {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED}},
+    {kCVPixelFormatType_64RGBAHalf,
+     AV_PIX_FMT_RGBAF16,
+     1,
+     {MTLPixelFormatRGBA16Float, MTLPixelFormatInvalid},
+     {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_UNDEFINED},
+     {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_UNDEFINED}},
 };
 
 typedef struct
@@ -111,6 +118,8 @@ typedef struct
     PFN_vkQueueSubmit queue_submit;
     PFN_vkCreateFence create_fence;
     PFN_vkDestroyFence destroy_fence;
+    PFN_vkResetFences reset_fences;
+    PFN_vkResetCommandBuffer reset_command_buffer;
     PFN_vkWaitForFences wait_for_fences;
 } vt_vk_procs;
 
@@ -328,6 +337,8 @@ static int load_procs(AVVulkanDeviceContext *vk, vt_vk_procs *procs)
     LOAD(queue_submit, vkQueueSubmit)
     LOAD(create_fence, vkCreateFence)
     LOAD(destroy_fence, vkDestroyFence)
+    LOAD(reset_fences, vkResetFences)
+    LOAD(reset_command_buffer, vkResetCommandBuffer)
     LOAD(wait_for_fences, vkWaitForFences)
 #undef LOAD
     return 0;
@@ -580,8 +591,10 @@ void avformat_vt_vulkan_close(avformat_vt_vulkan *cache)
         return;
     for (i = 0; i < cache->nslots; i++)
         av_buffer_unref(&cache->slots[i].frames);
-    if (cache->textures)
+    if (cache->textures) {
+        CVMetalTextureCacheFlush(cache->textures, 0);
         CFRelease(cache->textures);
+    }
     av_buffer_unref(&cache->device);
     free(cache);
 }
@@ -654,6 +667,7 @@ int avformat_vt_frame_to_vulkan(avformat_vt_vulkan *cache, AVFrame *vt_frame, AV
         goto done;
     }
 
+    CVMetalTextureCacheFlush(cache->textures, 0);
     device_lock(cache->device);
     vkf->tiling = VK_IMAGE_TILING_OPTIMAL;
     for (i = 0; i < fmt->nb_planes; i++) {
@@ -883,6 +897,121 @@ static void barrier_image(const vt_vk_procs *procs,
                                 &barrier);
 }
 
+static VkDevice s_cmd_device;
+static uint32_t s_cmd_family;
+static VkCommandPool s_cmd_pool;
+static VkCommandBuffer s_cmd_buffer;
+static VkFence s_cmd_fence;
+static vt_vk_procs s_cmd_procs;
+static pthread_mutex_t s_cmd_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static VkDevice s_texture_device;
+static CVMetalTextureCacheRef s_texture_cache;
+static pthread_mutex_t s_texture_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static AVBufferRef *s_preview_device;
+static pthread_mutex_t s_preview_device_mutex = PTHREAD_MUTEX_INITIALIZER;
+static AVBufferRef *s_preview_frames;
+static pthread_mutex_t s_preview_frames_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void destroy_copy_commands(const vt_vk_procs *procs)
+{
+    if (s_cmd_device && procs) {
+        if (s_cmd_pool && procs->destroy_command_pool)
+            procs->destroy_command_pool(s_cmd_device, s_cmd_pool, NULL);
+        if (s_cmd_fence && procs->destroy_fence)
+            procs->destroy_fence(s_cmd_device, s_cmd_fence, NULL);
+    }
+    s_cmd_pool = VK_NULL_HANDLE;
+    s_cmd_buffer = VK_NULL_HANDLE;
+    s_cmd_fence = VK_NULL_HANDLE;
+    s_cmd_device = VK_NULL_HANDLE;
+    memset(&s_cmd_procs, 0, sizeof(s_cmd_procs));
+}
+
+/* Called by placebo before pl_vulkan_destroy(), while the VkDevice is still alive. */
+void avformat_vt_vulkan_device_cleanup(void)
+{
+    pthread_mutex_lock(&s_cmd_mutex);
+    destroy_copy_commands(&s_cmd_procs);
+    pthread_mutex_unlock(&s_cmd_mutex);
+
+    pthread_mutex_lock(&s_texture_mutex);
+    if (s_texture_cache) {
+        CVMetalTextureCacheFlush(s_texture_cache, 0);
+        CFRelease(s_texture_cache);
+        s_texture_cache = NULL;
+    }
+    s_texture_device = VK_NULL_HANDLE;
+    pthread_mutex_unlock(&s_texture_mutex);
+
+    pthread_mutex_lock(&s_preview_frames_mutex);
+    av_buffer_unref(&s_preview_frames);
+    pthread_mutex_unlock(&s_preview_frames_mutex);
+
+    pthread_mutex_lock(&s_preview_device_mutex);
+    av_buffer_unref(&s_preview_device);
+    pthread_mutex_unlock(&s_preview_device_mutex);
+}
+
+static int copy_commands(const vt_vk_procs *procs,
+                         VkDevice device,
+                         uint32_t family,
+                         VkCommandBuffer *cmd)
+{
+    if (!procs->reset_command_buffer || !procs->reset_fences)
+        return AVERROR(ENOSYS);
+    if (s_cmd_pool) {
+        if (s_cmd_device != device) {
+            /* The old VkDevice may already be gone; never call into it. */
+            s_cmd_pool = VK_NULL_HANDLE;
+            s_cmd_buffer = VK_NULL_HANDLE;
+            s_cmd_fence = VK_NULL_HANDLE;
+            s_cmd_device = VK_NULL_HANDLE;
+            memset(&s_cmd_procs, 0, sizeof(s_cmd_procs));
+        } else if (s_cmd_family != family) {
+            destroy_copy_commands(procs);
+        }
+    }
+    if (!s_cmd_pool) {
+        VkCommandPoolCreateInfo pool_info;
+        VkCommandBufferAllocateInfo alloc_info;
+        VkFenceCreateInfo fence_info;
+
+        memset(&pool_info, 0, sizeof(pool_info));
+        pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pool_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT
+                          | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        pool_info.queueFamilyIndex = family;
+        if (procs->create_command_pool(device, &pool_info, NULL, &s_cmd_pool) != VK_SUCCESS)
+            return AVERROR_EXTERNAL;
+        s_cmd_device = device;
+        s_cmd_family = family;
+        s_cmd_procs = *procs;
+        memset(&alloc_info, 0, sizeof(alloc_info));
+        alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        alloc_info.commandPool = s_cmd_pool;
+        alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc_info.commandBufferCount = 1;
+        if (procs->allocate_command_buffers(device, &alloc_info, &s_cmd_buffer) != VK_SUCCESS) {
+            destroy_copy_commands(procs);
+            return AVERROR_EXTERNAL;
+        }
+        memset(&fence_info, 0, sizeof(fence_info));
+        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        fence_info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        if (procs->create_fence(device, &fence_info, NULL, &s_cmd_fence) != VK_SUCCESS) {
+            destroy_copy_commands(procs);
+            return AVERROR_EXTERNAL;
+        }
+    }
+    if (procs->reset_fences(device, 1, &s_cmd_fence) != VK_SUCCESS
+        || procs->reset_command_buffer(s_cmd_buffer, 0) != VK_SUCCESS)
+        return AVERROR_EXTERNAL;
+    *cmd = s_cmd_buffer;
+    return 0;
+}
+
 static int gpu_copy_to_pixbuf(AVBufferRef *device,
                               const vt_vk_procs *procs,
                               CVMetalTextureCacheRef textures,
@@ -897,9 +1026,7 @@ static int gpu_copy_to_pixbuf(AVBufferRef *device,
     const AVPixFmtDescriptor *desc;
     VkImage dest_images[VT_VK_PLANES];
     CVMetalTextureRef dest_textures[VT_VK_PLANES];
-    VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     VkSemaphore wait_sems[VT_VK_PLANES];
     uint64_t wait_values[VT_VK_PLANES];
@@ -933,7 +1060,8 @@ static int gpu_copy_to_pixbuf(AVBufferRef *device,
     if (graphics_family(vk, &family) < 0)
         return AVERROR(ENOSYS);
     for (i = 0; i < planes; i++) {
-        if (!vkf->img[i] || !vkf->sem[i] || vkfc->format[i] != fmt->vk[i])
+        if (!vkf->img[i] || !vkf->sem[i]
+            || (vkfc->format[i] != fmt->vk[i] && vkfc->format[i] != fmt->describe[i]))
             return AVERROR(ENOTSUP);
         /* A layout change would have to be published on the source semaphore.
            Leave that frame alone and download it instead. */
@@ -985,34 +1113,24 @@ static int gpu_copy_to_pixbuf(AVBufferRef *device,
         src_layout[i] = (VkImageLayout) vkf->layout[i];
     }
 
+    /* The command mutex is held through the fence wait so another thread cannot
+       reset this command buffer. The device lock is dropped before the wait.
+       Do not take the device lock while the command mutex is held. */
+    pthread_mutex_lock(&s_cmd_mutex);
+    err = copy_commands(procs, vk->act_dev, family, &cmd);
+    if (err < 0) {
+        pthread_mutex_unlock(&s_cmd_mutex);
+        goto done;
+    }
     {
-        VkCommandPoolCreateInfo pool_info;
-        VkCommandBufferAllocateInfo alloc_info;
         VkCommandBufferBeginInfo begin_info;
-        VkFenceCreateInfo fence_info;
 
-        memset(&pool_info, 0, sizeof(pool_info));
-        pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-        pool_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-        pool_info.queueFamilyIndex = family;
-        if (procs->create_command_pool(vk->act_dev, &pool_info, NULL, &pool) != VK_SUCCESS) {
-            err = AVERROR_EXTERNAL;
-            goto done;
-        }
-        memset(&alloc_info, 0, sizeof(alloc_info));
-        alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        alloc_info.commandPool = pool;
-        alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        alloc_info.commandBufferCount = 1;
-        if (procs->allocate_command_buffers(vk->act_dev, &alloc_info, &cmd) != VK_SUCCESS) {
-            err = AVERROR_EXTERNAL;
-            goto done;
-        }
         memset(&begin_info, 0, sizeof(begin_info));
         begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if (procs->begin_command_buffer(cmd, &begin_info) != VK_SUCCESS) {
             err = AVERROR_EXTERNAL;
+            pthread_mutex_unlock(&s_cmd_mutex);
             goto done;
         }
         for (i = 0; i < planes; i++) {
@@ -1050,12 +1168,7 @@ static int gpu_copy_to_pixbuf(AVBufferRef *device,
         }
         if (procs->end_command_buffer(cmd) != VK_SUCCESS) {
             err = AVERROR_EXTERNAL;
-            goto done;
-        }
-        memset(&fence_info, 0, sizeof(fence_info));
-        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        if (procs->create_fence(vk->act_dev, &fence_info, NULL, &fence) != VK_SUCCESS) {
-            err = AVERROR_EXTERNAL;
+            pthread_mutex_unlock(&s_cmd_mutex);
             goto done;
         }
         procs->get_device_queue(vk->act_dev, family, 0, &queue);
@@ -1075,18 +1188,18 @@ static int gpu_copy_to_pixbuf(AVBufferRef *device,
             submit.pWaitDstStageMask = wait_stages;
             submit.commandBufferCount = 1;
             submit.pCommandBuffers = &cmd;
-            if (procs->queue_submit(queue, 1, &submit, fence) != VK_SUCCESS) {
+            if (procs->queue_submit(queue, 1, &submit, s_cmd_fence) != VK_SUCCESS) {
                 err = AVERROR_EXTERNAL;
+                pthread_mutex_unlock(&s_cmd_mutex);
                 goto done;
             }
         }
     }
     device_unlock(device);
     locked = 0;
-    if (procs->wait_for_fences(vk->act_dev, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+    if (procs->wait_for_fences(vk->act_dev, 1, &s_cmd_fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
         err = AVERROR_EXTERNAL;
-        goto done;
-    }
+    pthread_mutex_unlock(&s_cmd_mutex);
 
 done:
     if (!locked)
@@ -1095,53 +1208,82 @@ done:
         if (dest_images[i])
             procs->destroy_image(vk->act_dev, dest_images[i], NULL);
     }
-    if (fence)
-        procs->destroy_fence(vk->act_dev, fence, NULL);
-    if (pool)
-        procs->destroy_command_pool(vk->act_dev, pool, NULL);
     device_unlock(device);
     for (i = 0; i < VT_VK_PLANES; i++) {
         if (dest_textures[i])
             CFRelease(dest_textures[i]);
     }
+    CVMetalTextureCacheFlush(textures, 0);
     return err;
 }
 
+static CVPixelBufferPoolRef s_pixbuf_pool;
+static int s_pool_width;
+static int s_pool_height;
+static OSType s_pool_format;
+static pthread_mutex_t s_pool_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 static CVPixelBufferRef create_pixbuf(int width, int height, OSType cv_fmt)
 {
-    CFMutableDictionaryRef attrs;
-    CFDictionaryRef iosurface;
     CVPixelBufferRef pixbuf = NULL;
 
-    attrs = CFDictionaryCreateMutable(kCFAllocatorDefault,
-                                      0,
-                                      &kCFTypeDictionaryKeyCallBacks,
-                                      &kCFTypeDictionaryValueCallBacks);
-    iosurface = CFDictionaryCreate(kCFAllocatorDefault,
-                                   NULL,
-                                   NULL,
-                                   0,
-                                   &kCFTypeDictionaryKeyCallBacks,
-                                   &kCFTypeDictionaryValueCallBacks);
-    if (!attrs || !iosurface) {
-        if (attrs)
-            CFRelease(attrs);
+    pthread_mutex_lock(&s_pool_mutex);
+    if (!s_pixbuf_pool || s_pool_width != width || s_pool_height != height
+        || s_pool_format != cv_fmt) {
+        CFMutableDictionaryRef attrs;
+        CFDictionaryRef iosurface;
+        CFNumberRef width_num;
+        CFNumberRef height_num;
+        CFNumberRef format_num;
+        int format_value = (int) cv_fmt;
+
+        if (s_pixbuf_pool)
+            CFRelease(s_pixbuf_pool);
+        s_pixbuf_pool = NULL;
+        width_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &width);
+        height_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &height);
+        format_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &format_value);
+        attrs = CFDictionaryCreateMutable(kCFAllocatorDefault,
+                                          0,
+                                          &kCFTypeDictionaryKeyCallBacks,
+                                          &kCFTypeDictionaryValueCallBacks);
+        iosurface = CFDictionaryCreate(kCFAllocatorDefault,
+                                       NULL,
+                                       NULL,
+                                       0,
+                                       &kCFTypeDictionaryKeyCallBacks,
+                                       &kCFTypeDictionaryValueCallBacks);
+        if (attrs && iosurface && width_num && height_num && format_num) {
+            CFDictionarySetValue(attrs, kCVPixelBufferWidthKey, width_num);
+            CFDictionarySetValue(attrs, kCVPixelBufferHeightKey, height_num);
+            CFDictionarySetValue(attrs, kCVPixelBufferPixelFormatTypeKey, format_num);
+            CFDictionarySetValue(attrs, kCVPixelBufferIOSurfacePropertiesKey, iosurface);
+            CFDictionarySetValue(attrs, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
+            if (CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, attrs, &s_pixbuf_pool)
+                == kCVReturnSuccess) {
+                s_pool_width = width;
+                s_pool_height = height;
+                s_pool_format = cv_fmt;
+            } else {
+                s_pixbuf_pool = NULL;
+            }
+        }
+        if (width_num)
+            CFRelease(width_num);
+        if (height_num)
+            CFRelease(height_num);
+        if (format_num)
+            CFRelease(format_num);
         if (iosurface)
             CFRelease(iosurface);
-        return NULL;
+        if (attrs)
+            CFRelease(attrs);
     }
-    CFDictionarySetValue(attrs, kCVPixelBufferIOSurfacePropertiesKey, iosurface);
-    CFDictionarySetValue(attrs, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
-    if (CVPixelBufferCreate(kCFAllocatorDefault,
-                            (size_t) width,
-                            (size_t) height,
-                            cv_fmt,
-                            attrs,
-                            &pixbuf)
-        != kCVReturnSuccess)
+    if (s_pixbuf_pool
+        && CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, s_pixbuf_pool, &pixbuf)
+               != kCVReturnSuccess)
         pixbuf = NULL;
-    CFRelease(iosurface);
-    CFRelease(attrs);
+    pthread_mutex_unlock(&s_pool_mutex);
     if (pixbuf && !CVPixelBufferGetIOSurface(pixbuf)) {
         CVPixelBufferRelease(pixbuf);
         return NULL;
@@ -1158,6 +1300,24 @@ static CVMetalTextureCacheRef texture_cache_for(AVBufferRef *device, const vt_vk
 
     if (!vk)
         return NULL;
+    /* Callers overlap (preview and encode). Each returned cache is retained
+       for that call. The global pointer keeps its own retain, so a device
+       change can drop the global cache without freeing one still in use. */
+    pthread_mutex_lock(&s_texture_mutex);
+    if (s_texture_cache && s_texture_device == vk->act_dev) {
+        CFRetain(s_texture_cache);
+        textures = s_texture_cache;
+        pthread_mutex_unlock(&s_texture_mutex);
+        return textures;
+    }
+    if (s_texture_cache) {
+        CVMetalTextureCacheFlush(s_texture_cache, 0);
+        CFRelease(s_texture_cache);
+    }
+    s_texture_cache = NULL;
+    s_texture_device = VK_NULL_HANDLE;
+    pthread_mutex_unlock(&s_texture_mutex);
+
     memset(&metal_device, 0, sizeof(metal_device));
     memset(&metal_info, 0, sizeof(metal_info));
     metal_device.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT;
@@ -1171,6 +1331,21 @@ static CVMetalTextureCacheRef texture_cache_for(AVBufferRef *device, const vt_vk
     if (CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, metal_device.mtlDevice, NULL, &textures)
         != kCVReturnSuccess)
         return NULL;
+    pthread_mutex_lock(&s_texture_mutex);
+    if (s_texture_cache && s_texture_device == vk->act_dev) {
+        CFRelease(textures);
+        CFRetain(s_texture_cache);
+        textures = s_texture_cache;
+    } else {
+        if (s_texture_cache) {
+            CVMetalTextureCacheFlush(s_texture_cache, 0);
+            CFRelease(s_texture_cache);
+        }
+        s_texture_cache = textures;
+        s_texture_device = vk->act_dev;
+        CFRetain(textures);
+    }
+    pthread_mutex_unlock(&s_texture_mutex);
     return textures;
 }
 
@@ -1204,6 +1379,8 @@ int avformat_vulkan_frame_to_vt(AVBufferRef *device,
     full = vulkan->color_range == AVCOL_RANGE_JPEG
            || (vulkan->color_range != AVCOL_RANGE_MPEG && full_range);
     cv_fmt = av_map_videotoolbox_format_from_pixfmt2(sw, full);
+    if (!cv_fmt && sw == AV_PIX_FMT_RGBAF16)
+        cv_fmt = kCVPixelFormatType_64RGBAHalf;
     if (!cv_fmt)
         return AVERROR(ENOTSUP);
     pixbuf = create_pixbuf(vulkan->width, vulkan->height, cv_fmt);
@@ -1220,22 +1397,19 @@ int avformat_vulkan_frame_to_vt(AVBufferRef *device,
     } else {
         err = AVERROR(ENOTSUP);
     }
+    if (textures)
+        CFRelease(textures);
     if (err < 0) {
         if (!logged_cpu) {
             logged_cpu = 1;
             mlt_log_warning(NULL,
-                            "VideoToolbox encode downloaded the Vulkan frame; GPU copy was not "
+                            "Vulkan frame was downloaded; GPU copy onto the CVPixelBuffer was not "
                             "available\n");
         }
         err = download_to_pixbuf(vulkan, pixbuf);
         if (err < 0)
             goto fail;
     }
-    if (textures) {
-        CFRelease(textures);
-        textures = NULL;
-    }
-
     out = av_frame_alloc();
     if (!out) {
         err = AVERROR(ENOMEM);
@@ -1265,11 +1439,134 @@ int avformat_vulkan_frame_to_vt(AVBufferRef *device,
     return 0;
 
 fail:
-    if (textures)
-        CFRelease(textures);
     if (pixbuf)
         CVPixelBufferRelease(pixbuf);
     av_frame_free(&out);
+    return err;
+}
+
+static AVBufferRef *preview_device(void)
+{
+    mlt_properties published = mlt_properties_get_data(mlt_global_properties(),
+                                                       "placebo.vulkan",
+                                                       NULL);
+    void *device = published ? mlt_properties_get_data(published, "device", NULL) : NULL;
+    AVBufferRef *ref = NULL;
+
+    if (!device)
+        return NULL;
+    pthread_mutex_lock(&s_preview_device_mutex);
+    if (s_preview_device) {
+        AVVulkanDeviceContext *vk = ((AVHWDeviceContext *) s_preview_device->data)->hwctx;
+        if (!vk || vk->act_dev != (VkDevice) device)
+            av_buffer_unref(&s_preview_device);
+    }
+    if (!s_preview_device)
+        s_preview_device = avformat_vulkan_adopt_placebo(0, 0);
+    if (s_preview_device)
+        ref = av_buffer_ref(s_preview_device);
+    pthread_mutex_unlock(&s_preview_device_mutex);
+    return ref;
+}
+
+/* The wrapped display image is not allocated from this pool. The context only
+   describes the copy, so one context is reused until the size or format changes. */
+static int preview_frames(
+    AVBufferRef *device, const mlt_vulkan_image *image, int coded_w, int coded_h, AVBufferRef **out)
+{
+    AVVulkanDeviceContext *vk = vulkan_ctx(device);
+    VkFormat format = (VkFormat) image->planes[0].format;
+    int err = 0;
+
+    *out = NULL;
+    if (!vk)
+        return AVERROR(EINVAL);
+    pthread_mutex_lock(&s_preview_frames_mutex);
+    if (s_preview_frames) {
+        AVHWFramesContext *hwfc = (AVHWFramesContext *) s_preview_frames->data;
+        AVVulkanFramesContext *vkfc = hwfc->hwctx;
+        AVVulkanDeviceContext *cached = hwfc->device_ctx ? hwfc->device_ctx->hwctx : NULL;
+
+        if (!cached || cached->act_dev != vk->act_dev || hwfc->width != coded_w
+            || hwfc->height != coded_h || !vkfc || vkfc->format[0] != format)
+            av_buffer_unref(&s_preview_frames);
+    }
+    if (!s_preview_frames) {
+        AVHWFramesContext *hwfc;
+        AVVulkanFramesContext *vkfc;
+
+        err = avformat_vulkan_alloc_input_frames(device, image, coded_w, coded_h, &s_preview_frames);
+        if (err < 0) {
+            pthread_mutex_unlock(&s_preview_frames_mutex);
+            return err;
+        }
+        hwfc = (AVHWFramesContext *) s_preview_frames->data;
+        vkfc = hwfc->hwctx;
+        vkfc->format[0] = format;
+        vkfc->usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    }
+    *out = av_buffer_ref(s_preview_frames);
+    pthread_mutex_unlock(&s_preview_frames_mutex);
+    if (!*out)
+        return AVERROR(ENOMEM);
+    return 0;
+}
+
+static int image_to_pixbuf(mlt_vulkan_image *image, void **pixbuf)
+{
+    AVBufferRef *device;
+    AVBufferRef *frames = NULL;
+    AVFrame *frame = NULL;
+    AVFrame *vt = NULL;
+    vulkan_wrap_owner *owner = NULL;
+    int coded_w = 0;
+    int coded_h = 0;
+    int err;
+    static int logged;
+
+    if (pixbuf)
+        *pixbuf = NULL;
+    if (!image || !pixbuf || image->nb_planes < 1 || !image->planes[0].image)
+        return AVERROR(EINVAL);
+    device = preview_device();
+    if (!device)
+        return AVERROR(ENOSYS);
+    if (!avformat_vulkan_has_metal_objects(device)) {
+        av_buffer_unref(&device);
+        return AVERROR(ENOSYS);
+    }
+
+    avformat_vulkan_coded_size(image, &coded_w, &coded_h);
+    err = preview_frames(device, image, coded_w, coded_h, &frames);
+    if (err < 0) {
+        av_buffer_unref(&device);
+        return err;
+    }
+    err = avformat_vulkan_wrap_image(image, frames, AVCOL_SPC_RGB, 1, &frame, &owner);
+    if (err < 0)
+        goto done;
+    err = avformat_vulkan_frame_to_vt(device, frame, 1, &vt);
+    if (err < 0 || !vt || !vt->data[3]) {
+        if (err >= 0)
+            err = AVERROR(EINVAL);
+        goto done;
+    }
+    CVPixelBufferRetain((CVPixelBufferRef) vt->data[3]);
+    *pixbuf = vt->data[3];
+    if (!logged) {
+        logged = 1;
+        mlt_log_info(NULL,
+                     "Vulkan preview copied a %dx%d picture onto a CVPixelBuffer\n",
+                     vt->width,
+                     vt->height);
+    }
+    err = 0;
+
+done:
+    av_frame_free(&vt);
+    avformat_vulkan_release_input_frame(frame, owner, image);
+    av_buffer_unref(&frames);
+    av_buffer_unref(&device);
     return err;
 }
 
@@ -1317,4 +1614,28 @@ int avformat_vulkan_frame_to_vt(struct AVBufferRef *device,
     return AVERROR(ENOSYS);
 }
 
+static int image_to_pixbuf(mlt_vulkan_image *image, void **pixbuf)
+{
+    (void) image;
+    if (pixbuf)
+        *pixbuf = NULL;
+    return AVERROR(ENOSYS);
+}
+
+void avformat_vt_vulkan_device_cleanup(void) {}
+
 #endif
+
+static const mlt_vulkan_metal_api s_metal_api = {
+    .size = sizeof(mlt_vulkan_metal_api),
+    .image_to_pixbuf = image_to_pixbuf,
+};
+
+const mlt_vulkan_metal_api *avformat_vulkan_metal_api(void)
+{
+#if HAVE_FFMPEG_VULKAN_QF
+    return &s_metal_api;
+#else
+    return NULL;
+#endif
+}

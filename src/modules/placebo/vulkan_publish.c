@@ -27,6 +27,7 @@
 #ifdef PL_HAVE_VULKAN
 
 #include "display_export.h"
+#include "display_metal.h"
 
 #include <framework/mlt_log.h>
 
@@ -258,6 +259,16 @@ int placebo_vulkan_publish_device(pl_vulkan vk, pl_vk_inst inst)
                             0,
                             NULL,
                             NULL);
+#ifdef __APPLE__
+    if (placebo_metal_display_api()) {
+        mlt_properties_set_data(props,
+                                "metal_display",
+                                (void *) placebo_metal_display_api(),
+                                0,
+                                NULL,
+                                NULL);
+    }
+#endif
     mlt_properties_set_data(props, "lock_ctx", (void *) vk, 0, NULL, NULL);
 
     /* Set the global property only after every key is populated. */

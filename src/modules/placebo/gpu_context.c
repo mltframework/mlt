@@ -21,6 +21,7 @@
 #include "gpu_context.h"
 
 #include "display_export.h"
+#include "display_metal.h"
 #include "render_cache.h"
 #include "tex_pool.h"
 #include "vulkan_device.h"
@@ -729,8 +730,21 @@ static void release_gpu_locked(void)
 #endif
 
 #ifdef PL_HAVE_VULKAN
-    /* Export images and semaphores use this device. Drop them first. */
+    /* Export images, the Metal display picture, and avformat's Metal copy
+       commands use this device. Drop them before destroying VkDevice. */
     placebo_display_export_close();
+    placebo_metal_display_close(s_gpu);
+#ifdef __APPLE__
+    {
+        mlt_properties global = mlt_global_properties();
+        void (*vt_cleanup)(void)
+            = global ? (void (*)(
+                  void)) mlt_properties_get_data(global, "avformat.vulkan_metal.cleanup", NULL)
+                     : NULL;
+        if (vt_cleanup)
+            vt_cleanup();
+    }
+#endif
     if (s_vulkan) {
         pl_vulkan_destroy(&s_vulkan);
         s_vulkan = NULL;

@@ -45,6 +45,9 @@ extern mlt_link link_swresample_init(mlt_profile profile, mlt_service_type, cons
 // ffmpeg Header files
 #include "mltavformat_export.h"
 #include "vulkan_image.h"
+#ifdef __APPLE__
+#include "videotoolbox_vulkan.h"
+#endif
 #include <libavcodec/avcodec.h>
 #ifdef USE_AVDEVICE
 #include <libavdevice/avdevice.h>
@@ -484,6 +487,22 @@ static mlt_properties metadata(mlt_service_type type, const char *id, void *data
 
 MLTAVFORMAT_EXPORT MLT_REPOSITORY
 {
+#ifdef __APPLE__
+    if (avformat_vulkan_metal_api()) {
+        mlt_properties_set_data(mlt_global_properties(),
+                                "avformat.vulkan_metal",
+                                (void *) avformat_vulkan_metal_api(),
+                                0,
+                                NULL,
+                                NULL);
+        mlt_properties_set_data(mlt_global_properties(),
+                                "avformat.vulkan_metal.cleanup",
+                                (void *) avformat_vt_vulkan_device_cleanup,
+                                0,
+                                NULL,
+                                NULL);
+    }
+#endif
     MLT_REGISTER(mlt_service_consumer_type, "avformat", create_service);
     MLT_REGISTER(mlt_service_producer_type, "avformat", create_service);
     MLT_REGISTER(mlt_service_producer_type, "avformat-novalidate", create_service);
