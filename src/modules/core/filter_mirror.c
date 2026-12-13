@@ -1,6 +1,6 @@
 /*
  * filter_mirror.c -- mirror filter
- * Copyright (C) 2003-2021 Meltytech, LLC
+ * Copyright (C) 2003-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -20,8 +20,10 @@
 #include <framework/mlt_filter.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_image.h>
+#include <framework/mlt_log.h>
 #include <framework/mlt_slices.h>
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +34,19 @@ typedef struct
     char *mirror;
     int reverse;
 } slice_desc;
+
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+static inline uint32_t swap_yuyv_luma(uint32_t value)
+{
+    return (value & 0xFF00FF00u) | ((value >> 16) & 0x000000FFu) | ((value << 16) & 0x00FF0000u);
+}
+#endif
+
+static inline uint32_t reverse_bytes(uint32_t value)
+{
+    return (value >> 24) | ((value >> 8) & 0x0000FF00u) | ((value << 8) & 0x00FF0000u)
+           | (value << 24);
+}
 
 static int do_slice_proc(int id, int index, int jobs, void *data)
 {
@@ -52,6 +67,31 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
         for (i = slice_line_start; i < slice_line_end; i++) {
             uint8_t *p = desc->image->planes[0] + desc->image->strides[0] * i;
             uint8_t *q = p + desc->image->width * 2;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            // Preserve the original center-macropixel behavior for widths not divisible by four.
+            if (desc->image->width % 4 == 0) {
+                if (!desc->reverse) {
+                    while (p < q) {
+                        uint32_t value;
+                        q -= 4;
+                        memcpy(&value, q, 4);
+                        value = swap_yuyv_luma(value);
+                        memcpy(p, &value, 4);
+                        p += 4;
+                    }
+                } else {
+                    while (p < q) {
+                        uint32_t value;
+                        memcpy(&value, p, 4);
+                        value = swap_yuyv_luma(value);
+                        p += 4;
+                        q -= 4;
+                        memcpy(q, &value, 4);
+                    }
+                }
+                continue;
+            }
+#endif
             if (!desc->reverse) {
                 while (p < q) {
                     *p++ = *(q - 2);
@@ -75,11 +115,27 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
                 uint8_t *a = desc->image->planes[3] + desc->image->strides[3] * i;
                 uint8_t *b = a + desc->image->width - 1;
                 if (!desc->reverse) {
+                    while (b - a >= 7) {
+                        uint32_t value;
+                        memcpy(&value, b - 3, 4);
+                        value = reverse_bytes(value);
+                        memcpy(a, &value, 4);
+                        a += 4;
+                        b -= 4;
+                    }
                     while (a < b) {
                         *a++ = *b--;
                         *a++ = *b--;
                     }
                 } else {
+                    while (b - a >= 7) {
+                        uint32_t value;
+                        memcpy(&value, a, 4);
+                        value = reverse_bytes(value);
+                        memcpy(b - 3, &value, 4);
+                        a += 4;
+                        b -= 4;
+                    }
                     while (a < b) {
                         *b-- = *a++;
                         *b-- = *a++;
@@ -201,6 +257,22 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
         for (i = slice_line_start; i < slice_line_end; i++) {
             uint8_t *p = desc->image->planes[0] + (desc->image->strides[0] * i);
             uint8_t *q = p + desc->image->width * 2;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            if (uneven_w == 0) {
+                while (p < q) {
+                    uint32_t left, right;
+                    q -= 4;
+                    memcpy(&left, p, 4);
+                    memcpy(&right, q, 4);
+                    left = swap_yuyv_luma(left);
+                    right = swap_yuyv_luma(right);
+                    memcpy(p, &right, 4);
+                    memcpy(q, &left, 4);
+                    p += 4;
+                }
+                continue;
+            }
+#endif
             while (p < q) {
                 t[0] = p[0];
                 t[1] = p[1 + uneven_w];
@@ -221,6 +293,17 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
             for (i = slice_line_start; i < slice_line_end; i++) {
                 uint8_t *a = desc->image->planes[3] + (desc->image->strides[3] * i);
                 uint8_t *b = a + desc->image->width - 1;
+                while (b - a >= 7) {
+                    uint32_t left, right;
+                    memcpy(&left, a, 4);
+                    memcpy(&right, b - 3, 4);
+                    left = reverse_bytes(left);
+                    right = reverse_bytes(right);
+                    memcpy(a, &right, 4);
+                    memcpy(b - 3, &left, 4);
+                    a += 4;
+                    b -= 4;
+                }
                 while (a < b) {
                     c = *a;
                     *a++ = *b;
@@ -274,9 +357,10 @@ static int filter_get_image(mlt_frame frame,
 
     // If we have an image of the right colour space
     if (error == 0 && *format == mlt_image_yuv422) {
-        mlt_properties properties = MLT_FILTER_PROPERTIES(filter);
         slice_desc desc;
         struct mlt_image_s img;
+        mlt_log_timings_begin()
+        mlt_properties properties = MLT_FILTER_PROPERTIES(filter);
         mlt_image_set_values(&img, *image, *format, *width, *height);
         if (mlt_frame_get_alpha(frame)) {
             img.planes[3] = mlt_frame_get_alpha(frame);
@@ -286,6 +370,14 @@ static int filter_get_image(mlt_frame frame,
         desc.mirror = mlt_properties_get(properties, "mirror");
         desc.reverse = mlt_properties_get_int(properties, "reverse");
         mlt_slices_run_normal(0, do_slice_proc, &desc);
+        mlt_log_timings_end(NULL, "mirror_filter")
+        mlt_log_debug(MLT_FILTER_SERVICE(filter),
+                      "%dx%d %s reverse=%d alpha=%d\n",
+                      *width,
+                      *height,
+                      desc.mirror,
+                      desc.reverse,
+                      img.planes[3] != NULL);
     }
 
     // Return the error
