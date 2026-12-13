@@ -37,6 +37,7 @@ add_library(mltplacebo MODULE
   vulkan_publish.c vulkan_publish.h
   display_export.c display_export.h
   display_export_vk.c display_export_vk.h
+  display_metal.c display_metal.h
 )
 
 file(GLOB YML "*.yml")

@@ -20,6 +20,8 @@
 #ifndef AVFORMAT_VIDEOTOOLBOX_VULKAN_H
 #define AVFORMAT_VIDEOTOOLBOX_VULKAN_H
 
+#include <framework/mlt_vulkan_metal.h>
+
 struct AVFrame;
 struct AVBufferRef;
 
@@ -50,6 +52,14 @@ int avformat_vulkan_frame_to_vt(struct AVBufferRef *device,
                                 struct AVFrame *vulkan,
                                 int full_range,
                                 struct AVFrame **vt_out);
+
+/* Wrap image on the shared device and copy it with avformat_vulkan_frame_to_vt.
+   *pixbuf is a retained CVPixelBufferRef. NULL when this build cannot copy. */
+const mlt_vulkan_metal_api *avformat_vulkan_metal_api(void);
+
+/* Release cached resources bound to the shared Vulkan device before that
+   VkDevice is destroyed. */
+void avformat_vt_vulkan_device_cleanup(void);
 
 #endif
 

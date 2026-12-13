@@ -32,6 +32,7 @@ set(MLT_PUBLIC_HEADERS
   mlt_types.h
   mlt_version.h
   mlt_vulkan_export.h
+  mlt_vulkan_metal.h
 )
 
 add_library(mlt SHARED

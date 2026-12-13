@@ -79,15 +79,8 @@ int placebo_vulkan_init_display(const char *const *extensions,
    property is already set. When a GPU is already up, also marks the placebo
    context published so placebo.scale and placebo.color_transform can init.
    Those two filters must not call this. Handles inside the properties are
-   not owned (destructor NULL).
-   Keys: instance, phys_dev, device, get_proc_addr, features,
-   inst_extensions, nb_inst_extensions, dev_extensions, nb_dev_extensions,
-   queue_graphics_index/count, queue_compute_index/count,
-   queue_transfer_index/count, queue_decode_index/count (decode index is -1
-   when the device has no video decode queue), queue_encode_index/count
-   (encode index is -1 when the device has no video encode queue),
-   lock_queue, unlock_queue, lock_ctx, render_export. render_export is a
-   mlt_vulkan_render_export_fn. */
+   not owned (destructor NULL). The keys are documented on
+   mlt_global_properties() in mlt_factory.h. */
 void placebo_vulkan_publish(void);
 
 /* Non-zero after placebo_vulkan_publish() or a Vulkan display init has

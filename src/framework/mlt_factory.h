@@ -81,6 +81,43 @@ MLT_EXPORT mlt_consumer mlt_factory_consumer(mlt_profile profile,
                                              const void *input);
 MLT_EXPORT void mlt_factory_register_for_clean_up(void *ptr, mlt_destructor destructor);
 MLT_EXPORT void mlt_factory_close();
+
+/** The process-wide properties object.
+ *
+ * Modules publish entries here for other modules. These four are retrieved
+ * with mlt_properties_get_data().
+ *
+ * \properties \em mlt.convert.vulkan an mlt_convert_image that turns an
+ * mlt_image_vulkan frame into a CPU image. The placebo module sets it when it
+ * loads, and mlt_frame_get_image calls it.
+ * \properties \em placebo.vulkan an mlt_properties holding the shared Vulkan
+ * device. The placebo module sets it after the device is created and removes
+ * it before the device is destroyed. The Vulkan handles are not owned. It is
+ * absent when the GPU is not Vulkan.
+ * Data keys of that object, read with mlt_properties_get_data(): instance
+ * (VkInstance), phys_dev (VkPhysicalDevice), device (VkDevice), get_proc_addr
+ * (PFN_vkGetInstanceProcAddr; when the device uses internally synchronized
+ * queues and vkGetDeviceQueue2 is available, this wraps the loader so that
+ * call receives the queue-creation flag), features (VkPhysicalDeviceFeatures2),
+ * inst_extensions, dev_extensions, lock_queue, unlock_queue, lock_ctx,
+ * export_api (mlt_vulkan_export_api; see mlt_vulkan_export.h), and, on Apple
+ * when that display render exists, metal_display (mlt_vulkan_display_api; see
+ * mlt_vulkan_metal.h).
+ * Integer keys of that object, read with mlt_properties_get_int():
+ * nb_inst_extensions, nb_dev_extensions, queue_graphics_index,
+ * queue_graphics_count, queue_compute_index, queue_compute_count,
+ * queue_transfer_index, queue_transfer_count, queue_decode_index,
+ * queue_decode_count, queue_encode_index, queue_encode_count.
+ * queue_decode_index and queue_encode_index are -1 when the device has no
+ * queue of that kind.
+ * \properties \em placebo.resolution_scale parameters that change with the
+ * consumer resolution, loaded from placebo/resolution_scale.yml
+ * \properties \em avformat.vulkan_metal a pointer to mlt_vulkan_metal_api. The
+ * avformat module publishes it on Apple when a Vulkan image can be copied onto
+ * a CVPixelBuffer. image_to_pixbuf retains that buffer, and the caller releases
+ * it. See mlt_vulkan_metal.h.
+ */
+
 MLT_EXPORT mlt_properties mlt_global_properties();
 
 /** The event data for all factory-related events */

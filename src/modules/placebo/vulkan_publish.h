@@ -23,8 +23,8 @@
 #include <libplacebo/vulkan.h>
 
 /* Publish the device as the "placebo.vulkan" global property, which avformat
-   and the Vulkan preview read. The entries are in the documentation of
-   placebo_vulkan_publish() in gpu_context.h. The property is set only after
+   and the Vulkan preview read. The entries are documented on
+   mlt_global_properties() in mlt_factory.h. The property is set only after
    every entry is filled. Returns 1 if it published now, and 0 if it was
    already published or there is nothing to publish. The caller serializes
    with GPU creation and teardown. */
