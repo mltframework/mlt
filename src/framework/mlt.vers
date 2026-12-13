@@ -714,4 +714,5 @@ MLT_7.44.0 {
     mlt_image_format_is_gpu;
     mlt_animation_set_loop;
     mlt_animation_get_loop;
+    mlt_frame_merge_convert_image;
 } MLT_7.42.0;

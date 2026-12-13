@@ -10,6 +10,10 @@ add_library(mltplusgpl MODULE
   image.c
   utils.c utils.h
 )
+# Prevent conflicts with external cjson
+if(NOT MSVC)
+  set_source_files_properties(cJSON.c PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
+endif()
 
 file(GLOB YML "*.yml")
 add_custom_target(Other_plsugpl_Files SOURCES

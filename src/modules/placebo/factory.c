@@ -20,6 +20,7 @@
 
 #include "convert.h"
 #include "gpu_context.h"
+#include "gpu_frame.h"
 #include "mltplacebo_export.h"
 #include "shader_service_id.h"
 #include <framework/mlt.h>
@@ -67,6 +68,14 @@ extern mlt_filter filter_placebo_lut3d_init(mlt_profile profile,
                                             mlt_service_type type,
                                             const char *id,
                                             char *arg);
+extern mlt_filter filter_placebo_matte_init(mlt_profile profile,
+                                            mlt_service_type type,
+                                            const char *id,
+                                            char *arg);
+extern mlt_filter filter_placebo_source_matte_init(mlt_profile profile,
+                                                   mlt_service_type type,
+                                                   const char *id,
+                                                   char *arg);
 extern mlt_transition transition_placebo_blend_init(mlt_profile profile,
                                                     mlt_service_type type,
                                                     const char *id,
@@ -182,6 +191,18 @@ MLTPLACEBO_EXPORT MLT_REPOSITORY
                             0,
                             NULL,
                             NULL);
+    mlt_properties_set_data(mlt_global_properties(),
+                            "mlt.clone.vulkan",
+                            (void *) placebo_clone_image,
+                            0,
+                            NULL,
+                            NULL);
+    mlt_properties_set_data(mlt_global_properties(),
+                            "mlt.clone.private.placebo",
+                            (void *) placebo_clone_image,
+                            0,
+                            NULL,
+                            NULL);
     MLT_REGISTER(mlt_service_filter_type, "placebo.render", filter_placebo_render_init);
     MLT_REGISTER(mlt_service_filter_type, "placebo.shader", filter_placebo_shader_init);
     MLT_REGISTER(mlt_service_filter_type, "placebo.scale", filter_placebo_scale_init);
@@ -195,6 +216,8 @@ MLTPLACEBO_EXPORT MLT_REPOSITORY
     MLT_REGISTER(mlt_service_link_type, "placebo.crop", mlt_link_filter_init);
     MLT_REGISTER(mlt_service_filter_type, "placebo.rect", filter_placebo_rect_init);
     MLT_REGISTER(mlt_service_filter_type, "placebo.lut3d", filter_placebo_lut3d_init);
+    MLT_REGISTER(mlt_service_filter_type, "placebo.matte", filter_placebo_matte_init);
+    MLT_REGISTER(mlt_service_filter_type, "placebo.source_matte", filter_placebo_source_matte_init);
     MLT_REGISTER(mlt_service_filter_type, "placebo.blend_mode", filter_placebo_blend_mode_init);
     MLT_REGISTER(mlt_service_transition_type, "placebo.blend", transition_placebo_blend_init);
     MLT_REGISTER(mlt_service_transition_type, "placebo.luma_mix", transition_placebo_luma_mix_init);
@@ -236,6 +259,14 @@ MLTPLACEBO_EXPORT MLT_REPOSITORY
                           "placebo.lut3d",
                           metadata,
                           "filter_placebo_lut3d.yml");
+    MLT_REGISTER_METADATA(mlt_service_filter_type,
+                          "placebo.matte",
+                          metadata,
+                          "filter_placebo_matte.yml");
+    MLT_REGISTER_METADATA(mlt_service_filter_type,
+                          "placebo.source_matte",
+                          metadata,
+                          "filter_placebo_source_matte.yml");
     MLT_REGISTER_METADATA(mlt_service_filter_type,
                           "placebo.blend_mode",
                           metadata,

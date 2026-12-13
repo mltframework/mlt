@@ -58,6 +58,19 @@ static int fail_get_image(mlt_frame, uint8_t **, mlt_image_format *, int *, int 
     return 1;
 }
 
+static int g_clone_calls = 0;
+static uint8_t g_cloned_payload[16] = {42};
+
+static int clone_gpu_stub(mlt_frame dst, mlt_frame src)
+{
+    ++g_clone_calls;
+    mlt_image_format format = static_cast<mlt_image_format>(
+        mlt_properties_get_int(MLT_FRAME_PROPERTIES(src), "format"));
+    mlt_properties_set_int(MLT_FRAME_PROPERTIES(dst), "format", format);
+    mlt_frame_set_image(dst, g_cloned_payload, 0, nullptr);
+    return 0;
+}
+
 class TestFrame : public QObject
 {
     Q_OBJECT
@@ -389,6 +402,71 @@ private Q_SLOTS:
         mlt_frame_close(output);
         mlt_frame_close(track);
         mlt_frame_close(picture);
+    }
+
+    void DeepCloneDispatchesGpuHooks()
+    {
+        uint8_t src_payload[16] = {7};
+        mlt_properties globals = mlt_global_properties();
+        void *prev_vk = mlt_properties_get_data(globals, "mlt.clone.vulkan", nullptr);
+
+        mlt_properties_set_data(globals,
+                                "mlt.clone.vulkan",
+                                (void *) clone_gpu_stub,
+                                0,
+                                nullptr,
+                                nullptr);
+        mlt_properties_set_data(globals,
+                                "mlt.clone.private.testgpu",
+                                (void *) clone_gpu_stub,
+                                0,
+                                nullptr,
+                                nullptr);
+
+        // Vulkan deep clone via mlt_frame_clone and mlt_frame_clone_image.
+        mlt_frame vk_src = mlt_frame_init(nullptr);
+        mlt_properties_set_int(MLT_FRAME_PROPERTIES(vk_src), "format", mlt_image_vulkan);
+        mlt_frame_set_image(vk_src, src_payload, 0, nullptr);
+        g_clone_calls = 0;
+        mlt_frame vk_clone = mlt_frame_clone(vk_src, 1);
+        QCOMPARE(g_clone_calls, 1);
+        QCOMPARE(mlt_properties_get_data(MLT_FRAME_PROPERTIES(vk_clone), "image", nullptr),
+                 (void *) g_cloned_payload);
+        mlt_frame vk_img_clone = mlt_frame_clone_image(vk_src, 1);
+        QCOMPARE(g_clone_calls, 2);
+        QCOMPARE(mlt_properties_get_data(MLT_FRAME_PROPERTIES(vk_img_clone), "image", nullptr),
+                 (void *) g_cloned_payload);
+        mlt_frame_close(vk_img_clone);
+        mlt_frame_close(vk_clone);
+        mlt_frame_close(vk_src);
+
+        // Private subtype deep clone dispatches only matching subtype.
+        mlt_frame priv_src = mlt_frame_init(nullptr);
+        mlt_properties_set_int(MLT_FRAME_PROPERTIES(priv_src), "format", mlt_image_private);
+        mlt_properties_set(MLT_FRAME_PROPERTIES(priv_src), "mlt_image_private", "testgpu");
+        mlt_frame_set_image(priv_src, src_payload, 0, nullptr);
+        g_clone_calls = 0;
+        mlt_frame priv_clone = mlt_frame_clone(priv_src, 1);
+        QCOMPARE(g_clone_calls, 1);
+        QCOMPARE(mlt_properties_get_data(MLT_FRAME_PROPERTIES(priv_clone), "image", nullptr),
+                 (void *) g_cloned_payload);
+        mlt_frame_close(priv_clone);
+
+        // Unknown private subtype leaves image NULL without invoking hook.
+        mlt_properties_set(MLT_FRAME_PROPERTIES(priv_src), "mlt_image_private", "other");
+        g_clone_calls = 0;
+        mlt_frame other_clone = mlt_frame_clone(priv_src, 1);
+        QCOMPARE(g_clone_calls, 0);
+        QCOMPARE(mlt_properties_get_data(MLT_FRAME_PROPERTIES(other_clone), "image", nullptr),
+                 (void *) nullptr);
+        mlt_frame_close(other_clone);
+        mlt_frame_close(priv_src);
+
+        if (prev_vk)
+            mlt_properties_set_data(globals, "mlt.clone.vulkan", prev_vk, 0, nullptr, nullptr);
+        else
+            mlt_properties_clear(globals, "mlt.clone.vulkan");
+        mlt_properties_clear(globals, "mlt.clone.private.testgpu");
     }
 };
 

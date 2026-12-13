@@ -224,6 +224,8 @@ pl_tex placebo_tex_acquire_work(pl_gpu gpu, int w, int h, pl_fmt fmt, int use)
                                              .renderable = true,
                                              .storable = !!(use & PLACEBO_TEX_STORABLE),
                                              .host_readable = !!(use & PLACEBO_TEX_HOST_READABLE),
+                                             .blit_src = !!(fmt
+                                                            && (fmt->caps & PL_FMT_CAP_BLITTABLE)),
                                              .blit_dst = !!(use & PLACEBO_TEX_BLIT_DST), ));
 }
 

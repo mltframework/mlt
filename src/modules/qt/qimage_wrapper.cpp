@@ -1,6 +1,6 @@
 /*
  * qimage_wrapper.cpp -- a Qt/QImage based producer for MLT
- * Copyright (C) 2006-2023 Meltytech, LLC
+ * Copyright (C) 2006-2026 Meltytech, LLC
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -233,7 +233,8 @@ void refresh_image(producer_qimage self,
     // If we have a qimage and need a new scaled image
     if (self->qimage
         && (!self->current_image
-            || (format != mlt_image_none && format != mlt_image_movit && format != self->format)
+            || (format != mlt_image_none && !mlt_image_format_is_gpu(format)
+                && format != self->format)
             || (format_is_yuv && format == self->format && dst_full_range != self->full_range))) {
         QString interps = mlt_properties_get(properties, "consumer.rescale");
         bool interp = (interps != "nearest") && (interps != "none");
@@ -293,7 +294,7 @@ void refresh_image(producer_qimage self,
             }
         }
         // Convert image to requested format
-        if (format != mlt_image_none && format != mlt_image_movit && format != self->format
+        if (format != mlt_image_none && !mlt_image_format_is_gpu(format) && format != self->format
             && enable_caching) {
             uint8_t *buffer = NULL;
 

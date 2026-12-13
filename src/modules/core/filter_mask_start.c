@@ -1,6 +1,6 @@
 /*
  * filter_mask_start.c -- clone a frame before invoking a filter
- * Copyright (C) 2018-2025 Meltytech, LLC
+ * Copyright (C) 2018-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -35,13 +35,21 @@ static int get_image(mlt_frame frame,
     int error = mlt_frame_get_image(frame, image, format, width, height, writable);
     if (!error && !mlt_properties_exists(properties, "mask frame")) {
         mlt_frame clone = mlt_frame_clone(frame, 1);
-        clone->convert_audio = frame->convert_audio;
-        mlt_properties_set_data(properties,
-                                "mask frame",
-                                clone,
-                                0,
-                                (mlt_destructor) mlt_frame_close,
-                                NULL);
+        if (clone) {
+            if (image && *image
+                && !mlt_properties_get_data(MLT_FRAME_PROPERTIES(clone), "image", NULL)) {
+                mlt_log_warning(NULL,
+                                "[filter mask_start] Failed to clone %s image\n",
+                                mlt_image_format_name(*format));
+            }
+            clone->convert_audio = frame->convert_audio;
+            mlt_properties_set_data(properties,
+                                    "mask frame",
+                                    clone,
+                                    0,
+                                    (mlt_destructor) mlt_frame_close,
+                                    NULL);
+        }
     }
     return error;
 }
