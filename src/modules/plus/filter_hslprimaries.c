@@ -1,6 +1,6 @@
 /*
  * filter_hslprimaries.c
- * Copyright (C) 2024-2025 Meltytech, LLC
+ * Copyright (C) 2024-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -22,10 +22,20 @@
 #include <framework/mlt.h>
 
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
 static const float MAX_OVERLAP_RANGE = 29.9;
+
+static float u8_to_float_lut[256];
+static pthread_once_t u8_to_float_lut_once = PTHREAD_ONCE_INIT;
+
+static void init_u8_to_float_lut(void)
+{
+    for (int i = 0; i < 256; i++)
+        u8_to_float_lut[i] = (float) ((double) i / 255.0);
+}
 
 enum {
     HSL_REGION_RED,
@@ -65,7 +75,7 @@ typedef struct
     float overlap_range;
 } sliced_desc;
 
-static int hueToRegion(float h)
+static inline int hueToRegion(float h)
 {
     for (int i = 0; i < HSL_REGION_COUNT; i++) {
         if (h < hueRegions[i].end) {
@@ -75,13 +85,13 @@ static int hueToRegion(float h)
     return HSL_REGION_RED;
 }
 
-static void adjust_pixel(float *r, float *g, float *b, sliced_desc *desc)
+static inline int adjust_pixel(float *r, float *g, float *b, const sliced_desc *desc)
 {
     float h, s, l;
     rgbToHsl(*r, *g, *b, &h, &s, &l);
-    if (s == 0) {
+    if (s == 0.0) {
         // No color. Do not adjust.
-        return;
+        return 0;
     }
 
     int region = hueToRegion(h);
@@ -122,23 +132,31 @@ static void adjust_pixel(float *r, float *g, float *b, sliced_desc *desc)
 
     if (h_shift == 0.0 && s_scale == 1.0 && l_scale == 1.0) {
         // No adjustment for this pixel
-        return;
+        return 0;
     }
 
     // Apply the adjustment
     h = h + h_shift;
-    h = fmod(h, 1.0);
+    if (h >= 1.0f) {
+        if (h < 2.0f)
+            h -= 1.0f;
+        else
+            h = fmod(h, 1.0);
+    } else if (h <= -1.0f) {
+        h = fmod(h, 1.0);
+    }
     s = s * s_scale;
     s = s < 0.0 ? 0.0 : s > 1.0 ? 1.0 : s;
     l = l * l_scale;
     l = l < 0.0 ? 0.0 : l > 1.0 ? 1.0 : l;
     hslToRgb(h, s, l, r, g, b);
+    return 1;
 }
 
 static int sliced_proc(int id, int index, int jobs, void *data)
 {
     (void) id; // unused
-    sliced_desc *desc = ((sliced_desc *) data);
+    const sliced_desc *desc = (const sliced_desc *) data;
     int slice_line_start,
         slice_height = mlt_slices_size_slice(jobs, index, desc->height, &slice_line_start);
     int total = desc->width * slice_height;
@@ -147,13 +165,14 @@ static int sliced_proc(int id, int index, int jobs, void *data)
     case mlt_image_rgb: {
         uint8_t *sample = desc->image + slice_line_start * desc->width * 3;
         for (int i = 0; i < total; i++) {
-            float r = sample[0] / 255.0;
-            float g = sample[1] / 255.0;
-            float b = sample[2] / 255.0;
-            adjust_pixel(&r, &g, &b, desc);
-            sample[0] = lrint(r * 255.0);
-            sample[1] = lrint(g * 255.0);
-            sample[2] = lrint(b * 255.0);
+            float r = u8_to_float_lut[sample[0]];
+            float g = u8_to_float_lut[sample[1]];
+            float b = u8_to_float_lut[sample[2]];
+            if (adjust_pixel(&r, &g, &b, desc)) {
+                sample[0] = lrint(r * 255.0);
+                sample[1] = lrint(g * 255.0);
+                sample[2] = lrint(b * 255.0);
+            }
             sample += 3;
         }
         break;
@@ -161,13 +180,14 @@ static int sliced_proc(int id, int index, int jobs, void *data)
     case mlt_image_rgba: {
         uint8_t *sample = desc->image + slice_line_start * desc->width * 4;
         for (int i = 0; i < total; i++) {
-            float r = sample[0] / 255.0;
-            float g = sample[1] / 255.0;
-            float b = sample[2] / 255.0;
-            adjust_pixel(&r, &g, &b, desc);
-            sample[0] = lrint(r * 255.0);
-            sample[1] = lrint(g * 255.0);
-            sample[2] = lrint(b * 255.0);
+            float r = u8_to_float_lut[sample[0]];
+            float g = u8_to_float_lut[sample[1]];
+            float b = u8_to_float_lut[sample[2]];
+            if (adjust_pixel(&r, &g, &b, desc)) {
+                sample[0] = lrint(r * 255.0);
+                sample[1] = lrint(g * 255.0);
+                sample[2] = lrint(b * 255.0);
+            }
             sample += 4;
         }
         break;
@@ -178,10 +198,11 @@ static int sliced_proc(int id, int index, int jobs, void *data)
             float r = sample[0] / 65535.0;
             float g = sample[1] / 65535.0;
             float b = sample[2] / 65535.0;
-            adjust_pixel(&r, &g, &b, desc);
-            sample[0] = lrint(r * 65535.0);
-            sample[1] = lrint(g * 65535.0);
-            sample[2] = lrint(b * 65535.0);
+            if (adjust_pixel(&r, &g, &b, desc)) {
+                sample[0] = lrint(r * 65535.0);
+                sample[1] = lrint(g * 65535.0);
+                sample[2] = lrint(b * 65535.0);
+            }
             sample += 4;
         }
         break;
@@ -301,6 +322,14 @@ mlt_filter filter_hslprimaries_init(mlt_profile profile,
 {
     mlt_filter filter = mlt_filter_new();
     if (filter != NULL) {
+        int error = pthread_once(&u8_to_float_lut_once, init_u8_to_float_lut);
+        if (error) {
+            mlt_log_error(MLT_FILTER_SERVICE(filter),
+                          "Failed to initialize the RGB normalization lookup table: %d\n",
+                          error);
+            mlt_filter_close(filter);
+            return NULL;
+        }
         mlt_properties properties = MLT_FILTER_PROPERTIES(filter);
         mlt_properties_set_double(properties, "h_shift_red", 0);
         mlt_properties_set_double(properties, "s_scale_red", 100);
