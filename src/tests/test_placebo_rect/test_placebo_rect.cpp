@@ -108,7 +108,7 @@ private Q_SLOTS:
         mlt_properties params = static_cast<mlt_properties>(
             mlt_properties_get_data(meta, "parameters", nullptr));
         QVERIFY(params);
-        QCOMPARE(mlt_properties_count(params), 6);
+        QCOMPARE(mlt_properties_count(params), 8);
     }
 
     void StandalonePositionAndTransparentBorder()
@@ -626,6 +626,181 @@ private Q_SLOTS:
 
         QVERIFY(pixelAt(img, w, 40, 32)[0] > 240);
         QVERIFY(pixelAt(img, w, 24, 32)[2] > 240);
+    }
+
+    void MotionBlurTranslation()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        // Move a 16x16 green square horizontally by 16 px/frame:
+        // frame 0: x=16..32, frame 1: x=32..48.
+        // At frame 1 with shutter_angle=360, samples=9, samples span x=32..16.
+        Filter rect(profile, "placebo.rect");
+        rect.set("rect", "0=16 24 16 16;1=32 24 16 16");
+        rect.set("shutter_angle", 360.0);
+        rect.set("samples", 9);
+        rect.set_in_and_out(0, 1);
+
+        auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+        mlt_frame_set_position(frame->get_frame(), 1);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        // Trail behind the current rect (x=24, y=32) has semi-transparent pure green
+        const uint8_t *trail = pixelAt(img, w, 24, 32);
+        QVERIFY2(trail[3] > 60 && trail[3] < 200,
+                 qPrintable(QString("Expected semi-transparent trail, got a=%1").arg(trail[3])));
+        QVERIFY2(trail[1] > 240 && trail[0] < 15 && trail[2] < 15,
+                 qPrintable(QString("Expected pure straight green in trail, got (%1,%2,%3,%4)")
+                                .arg(trail[0])
+                                .arg(trail[1])
+                                .arg(trail[2])
+                                .arg(trail[3])));
+        // Ahead of the current rect (x=54, y=32) is transparent
+        QCOMPARE(int(pixelAt(img, w, 54, 32)[3]), 0);
+        // Far above the path is transparent
+        QCOMPARE(int(pixelAt(img, w, 32, 4)[3]), 0);
+    }
+
+    void MotionBlurRotationLandingOnZero()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        // Rotate from 45 deg at frame 0 to 0 deg at frame 1.
+        // Even though rotate==0 on frame 1, motion blur must still run!
+        Filter rect(profile, "placebo.rect", "16 16 32 32");
+        rect.set("rotate", "0=45;1=0");
+        rect.set("shutter_angle", 360.0);
+        rect.set("samples", 9);
+        rect.set_in_and_out(0, 1);
+
+        auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+        mlt_frame_set_position(frame->get_frame(), 1);
+        frame->set("consumer.rescale", "bilinear");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        // Center is opaque green
+        QCOMPARE(int(pixelAt(img, w, 32, 32)[3]), 255);
+        // Above unrotated top edge (32, 13): outside 0 deg square, inside 45 deg tip -> blurred!
+        const uint8_t *tip = pixelAt(img, w, 32, 13);
+        QVERIFY2(tip[3] > 20 && tip[3] < 220,
+                 qPrintable(QString("Expected rotational blur at tip, got a=%1").arg(tip[3])));
+        QVERIFY(tip[1] > 240);
+    }
+
+    void MotionBlurCooperatesWithPlaceboScale()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        // Translation-only motion blur (rotate == 0) with placebo.scale upstream:
+        // placebo.scale must defer so placebo.rect renders motion blur with transparent borders.
+        Filter rect(profile, "placebo.rect");
+        rect.set("rect", "0=16 24 16 16;1=32 24 16 16");
+        rect.set("distort", 1);
+        rect.set("shutter_angle", 360.0);
+        rect.set("samples", 9);
+        rect.set_in_and_out(0, 1);
+
+        Filter scale(profile, "placebo.scale");
+        if (!scale.is_valid())
+            QSKIP("placebo.scale unavailable (no published GPU)");
+
+        auto frame = makeSolidFrame(128, 64, 0, 255, 0, 255);
+        mlt_frame_set_position(frame->get_frame(), 1);
+        frame->set("consumer.rescale", "nearest");
+        scale.process(*frame);
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QCOMPARE(frame->get_int("_placebo_rect_handled"), 1);
+        // Outside is transparent (no opaque letterbox)
+        QCOMPARE(int(pixelAt(img, w, 4, 4)[3]), 0);
+        // Trail behind moving square is semi-transparent green
+        const uint8_t *trail = pixelAt(img, w, 24, 32);
+        QVERIFY(trail[3] > 60 && trail[3] < 200);
+        QVERIFY(trail[1] > 240);
+    }
+
+    void MotionBlurTrailVisibleWhenRectOffscreen()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        // Frame 0: x=40..56 (onscreen). Frame 1: x=70..86 (completely offscreen right).
+        // With shutter_angle=360, samples=9, trail extends back into [40, 64) and must not be culled.
+        Filter rect(profile, "placebo.rect");
+        rect.set("rect", "0=40 24 16 16;1=70 24 16 16");
+        rect.set("shutter_angle", 360.0);
+        rect.set("samples", 9);
+        rect.set_in_and_out(0, 1);
+
+        auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+        mlt_frame_set_position(frame->get_frame(), 1);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        const uint8_t *trail = pixelAt(img, w, 58, 32);
+        QVERIFY2(trail[3] > 20 && trail[3] < 220,
+                 qPrintable(QString("Expected visible blur trail near right edge, got a=%1")
+                                .arg(trail[3])));
+        QVERIFY(trail[1] > 240);
+    }
+
+    void MotionBlurDisabledWhenShutterOrSamplesOff()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        for (int mode = 0; mode < 2; mode++) {
+            Filter rect(profile, "placebo.rect");
+            rect.set("rect", "0=16 24 16 16;1=32 24 16 16");
+            rect.set("shutter_angle", mode == 0 ? 0.0 : 360.0);
+            rect.set("samples", mode == 0 ? 9 : 1);
+            rect.set_in_and_out(0, 1);
+
+            auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+            mlt_frame_set_position(frame->get_frame(), 1);
+            frame->set("consumer.rescale", "nearest");
+            rect.process(*frame);
+
+            mlt_image_format fmt = mlt_image_rgba;
+            int w = 64, h = 64;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img || fmt != mlt_image_rgba)
+                QSKIP("GPU rendering unavailable");
+
+            // Behind current rect must stay completely transparent (no blur)
+            QCOMPARE(int(pixelAt(img, w, 24, 32)[3]), 0);
+            // Inside current rect is opaque green
+            QCOMPARE(int(pixelAt(img, w, 40, 32)[3]), 255);
+            QVERIFY(pixelAt(img, w, 40, 32)[1] > 240);
+        }
     }
 };
 

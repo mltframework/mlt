@@ -89,3 +89,33 @@ parameters:
     unit: degrees
     mutable: yes
     animation: yes
+
+  - identifier: shutter_angle
+    title: Motion blur shutter angle
+    description: >
+      Simulated camera shutter angle in degrees, adding motion blur along the
+      frame to frame change of rect and rotate. 360 blurs across the complete
+      measured motion, 180 is the conventional film and video default.
+      0, the default, disables motion blur. Requires samples greater than 1.
+    type: float
+    default: 0
+    minimum: 0
+    maximum: 360
+    mutable: yes
+    animation: yes
+    widget: slider
+    unit: degrees
+
+  - identifier: samples
+    title: Motion blur samples
+    description: >
+      Number of time interpolated samples accumulated to build the motion blur.
+      Higher values are smoother but proportionally slower to render; lower
+      values may show visible steps in the blur. 0 or 1, the default, disables
+      motion blur, as does a shutter_angle of 0.
+    type: integer
+    default: 0
+    minimum: 0
+    maximum: 64
+    mutable: yes
+    widget: spinner
