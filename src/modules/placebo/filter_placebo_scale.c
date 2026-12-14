@@ -146,6 +146,7 @@ static int filter_get_image(mlt_frame frame,
 
     int has_rect = mlt_properties_get(properties, "resize.rect") != NULL;
     int has_rotate = 0;
+    int has_blur = 0;
     mlt_rect rect = {0};
     int fill = 1;
     const char *halign = NULL;
@@ -160,7 +161,9 @@ static int filter_get_image(mlt_frame frame,
         valign = mlt_properties_get(properties, "resize.valign");
         has_rotate = !placebo_rect_is_zero_rotation(
             mlt_properties_get_double(properties, "resize.rotate"));
+        has_blur = mlt_properties_get_int(properties, "resize.blur") != 0;
     }
+    int defer_to_rect = has_rotate || has_blur;
 
     int norm_w = profile ? profile->width : out_w;
     int norm_h = profile ? profile->height : out_h;
@@ -214,9 +217,9 @@ static int filter_get_image(mlt_frame frame,
             };
         }
         /* Resampling a different height mixes fields. Match filter_rescale.c. */
-        if (content_h != aspect_h || has_rotate)
+        if (content_h != aspect_h || defer_to_rect)
             mlt_properties_set_int(properties, "consumer.progressive", 1);
-    } else if (has_rotate) {
+    } else if (defer_to_rect) {
         mlt_properties_set_int(properties, "consumer.progressive", 1);
     }
 
@@ -241,10 +244,10 @@ static int filter_get_image(mlt_frame frame,
         *width = aspect_w;
         *height = aspect_h;
     }
-    if (has_rotate) {
-        /* Defer to downstream placebo.rect so it can scale and rotate directly
-           from the native resolution without viewport clipping or letterbox
-           padding. */
+    if (defer_to_rect) {
+        /* Defer to downstream placebo.rect so it can scale, rotate, and apply
+           motion blur directly from the native resolution without viewport
+           clipping or letterbox padding. */
         return mlt_frame_get_image(frame, image, format, width, height, writable);
     }
     if (has_rect)
