@@ -40,10 +40,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 enum matte_shape {
     MATTE_SHAPE_RECTANGLE = 0,
     MATTE_SHAPE_CIRCLE = 1,

@@ -145,6 +145,7 @@ static int filter_get_image(mlt_frame frame,
     }
 
     int has_rect = mlt_properties_get(properties, "resize.rect") != NULL;
+    int has_rotate = 0;
     mlt_rect rect = {0};
     int fill = 1;
     const char *halign = NULL;
@@ -157,6 +158,8 @@ static int filter_get_image(mlt_frame frame,
         distort = mlt_properties_get_int(properties, "resize.distort");
         halign = mlt_properties_get(properties, "resize.halign");
         valign = mlt_properties_get(properties, "resize.valign");
+        has_rotate = !placebo_rect_is_zero_rotation(
+            mlt_properties_get_double(properties, "resize.rotate"));
     }
 
     int norm_w = profile ? profile->width : out_w;
@@ -211,8 +214,10 @@ static int filter_get_image(mlt_frame frame,
             };
         }
         /* Resampling a different height mixes fields. Match filter_rescale.c. */
-        if (content_h != aspect_h)
+        if (content_h != aspect_h || has_rotate)
             mlt_properties_set_int(properties, "consumer.progressive", 1);
+    } else if (has_rotate) {
+        mlt_properties_set_int(properties, "consumer.progressive", 1);
     }
 
     /* qtext and pango rasterize at rescale_width/height. Ask for the fitted
@@ -229,6 +234,12 @@ static int filter_get_image(mlt_frame frame,
     mlt_properties_set_int(properties, "resize_width", out_w);
     mlt_properties_set_int(properties, "resize_height", out_h);
     mlt_properties_set_int(properties, "distort", 0);
+    if (has_rotate) {
+        /* Defer to downstream placebo.rect so it can scale and rotate directly
+           from the native resolution without viewport clipping or letterbox
+           padding. */
+        return mlt_frame_get_image(frame, image, format, width, height, writable);
+    }
     if (has_rect)
         mlt_properties_set_int(properties, "resize.distort", 0);
 

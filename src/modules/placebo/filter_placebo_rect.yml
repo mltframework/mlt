@@ -76,3 +76,16 @@ parameters:
       - bottom
     mutable: yes
     widget: combo
+
+  - identifier: rotate
+    title: Rotation
+    description: >
+      Flat 2D clockwise rotation angle in degrees around the center of the
+      fitted rectangle.
+    type: float
+    default: 0
+    minimum: -360
+    maximum: 360
+    unit: degrees
+    mutable: yes
+    animation: yes
