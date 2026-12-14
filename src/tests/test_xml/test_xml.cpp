@@ -17,15 +17,10 @@
  */
 
 #include <QString>
+#include <QTemporaryFile>
 #include <QtTest>
 
 #include <cstring>
-
-#include <mlt++/Mlt.h>
-using namespace Mlt;
-
-#include <QString>
-#include <QtTest>
 
 #include <mlt++/Mlt.h>
 using namespace Mlt;
@@ -250,6 +245,95 @@ private Q_SLOTS:
         QCOMPARE(QString::fromUtf8(restoredFilter->get("resource")), resource);
         QCOMPARE(QString::fromUtf8(restoredFilter->get("param.amount")), QString("0=0.5;10=2"));
         delete restoredFilter;
+    }
+
+    void ExternalFileEntityNotResolved()
+    {
+        QTemporaryFile secretFile;
+        QVERIFY(secretFile.open());
+        secretFile.write("SECRET_XXE_VALUE");
+        secretFile.flush();
+
+        const QByteArray xml = QStringLiteral(R"(<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mlt [
+  <!ENTITY xxe SYSTEM "%1">
+]>
+<mlt>
+  <producer id="producer0" mlt_service="colour">
+    <property name="resource">red</property>
+    <property name="caption">&xxe;</property>
+  </producer>
+</mlt>)")
+                                   .arg(secretFile.fileName())
+                                   .toUtf8();
+
+        Profile profile;
+        Producer producer(profile, "xml-string", xml.constData());
+        if (producer.is_valid()) {
+            QString caption = QString::fromUtf8(producer.get("caption"));
+            QVERIFY(!caption.contains("SECRET_XXE_VALUE"));
+        }
+    }
+
+    void ExternalParameterEntityAndDtdNotResolved()
+    {
+        QTemporaryFile dtdFile;
+        QVERIFY(dtdFile.open());
+        dtdFile.write("<!ENTITY leaked \"SECRET_DTD_VALUE\">");
+        dtdFile.flush();
+
+        const QByteArray peXml = QStringLiteral(R"(<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mlt [
+  <!ENTITY % pe SYSTEM "%1">
+  %pe;
+]>
+<mlt>
+  <producer id="producer0" mlt_service="colour">
+    <property name="resource">red</property>
+    <property name="caption">&leaked;</property>
+  </producer>
+</mlt>)")
+                                     .arg(dtdFile.fileName())
+                                     .toUtf8();
+
+        Profile profile;
+        Producer peProducer(profile, "xml-string", peXml.constData());
+        if (peProducer.is_valid()) {
+            QString caption = QString::fromUtf8(peProducer.get("caption"));
+            QVERIFY(!caption.contains("SECRET_DTD_VALUE"));
+        }
+
+        const QByteArray dtdXml = QStringLiteral(R"(<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mlt SYSTEM "%1">
+<mlt>
+  <producer id="producer0" mlt_service="colour">
+    <property name="resource">red</property>
+    <property name="caption">&leaked;</property>
+  </producer>
+</mlt>)")
+                                      .arg(dtdFile.fileName())
+                                      .toUtf8();
+
+        Producer dtdProducer(profile, "xml-string", dtdXml.constData());
+        QVERIFY(dtdProducer.is_valid());
+        QString caption = QString::fromUtf8(dtdProducer.get("caption"));
+        QVERIFY(!caption.contains("SECRET_DTD_VALUE"));
+    }
+
+    void PredefinedEntitiesWork()
+    {
+        const char *xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<mlt>
+  <producer id="producer0" mlt_service="colour">
+    <property name="resource">red</property>
+    <property name="caption">A &amp; B &lt;1&gt; &quot;ok&quot; &apos;yes&apos;</property>
+  </producer>
+</mlt>)";
+
+        Profile profile;
+        Producer producer(profile, "xml-string", xml);
+        QVERIFY(producer.is_valid());
+        QCOMPARE(QString::fromUtf8(producer.get("caption")), QString("A & B <1> \"ok\" 'yes'"));
     }
 };
 
