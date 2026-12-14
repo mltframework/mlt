@@ -281,12 +281,15 @@ static int load_sequence_querystring(producer_pixbuf self,
     if (strchr(filename, '%') && strchr(filename, '?')) {
         // Split filename into pattern and query string
         char *s = strdup(filename);
+        if (!s)
+            return result;
         char *querystring = strrchr(s, '?');
         *querystring++ = '\0';
-        if (strstr(filename, "begin="))
-            mlt_properties_set(properties, "begin", strstr(querystring, "begin=") + 6);
-        else if (strstr(filename, "begin:"))
-            mlt_properties_set(properties, "begin", strstr(querystring, "begin:") + 6);
+        char *begin = strstr(querystring, "begin=");
+        if (!begin)
+            begin = strstr(querystring, "begin:");
+        if (begin)
+            mlt_properties_set(properties, "begin", begin + 6);
         // Coerce to an int value so serialization does not have any extra query string cruft
         mlt_properties_set_int(properties, "begin", mlt_properties_get_int(properties, "begin"));
         result = load_sequence_sprintf(self, properties, s);
