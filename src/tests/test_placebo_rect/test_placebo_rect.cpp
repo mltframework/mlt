@@ -108,7 +108,7 @@ private Q_SLOTS:
         mlt_properties params = static_cast<mlt_properties>(
             mlt_properties_get_data(meta, "parameters", nullptr));
         QVERIFY(params);
-        QCOMPARE(mlt_properties_count(params), 5);
+        QCOMPARE(mlt_properties_count(params), 6);
     }
 
     void StandalonePositionAndTransparentBorder()
@@ -438,6 +438,194 @@ private Q_SLOTS:
         QVERIFY(pixelAt(img, w, 32, 24)[1] > 240);
         QCOMPARE(int(pixelAt(img, w, 32, 24)[3]), 255);
         QCOMPARE(int(pixelAt(img, w, 32, 40)[3]), 0);
+    }
+
+    void Rotate90Clockwise()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        // Top half red, bottom half blue
+        auto frame = makeSolidFrame(64, 64, 0, 0, 255, 255);
+        QVERIFY(frame);
+        uint8_t *raw = static_cast<uint8_t *>(frame->get_data("image"));
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 64; x++) {
+                uint8_t *p = raw + (y * 64 + x) * 4;
+                p[0] = 255;
+                p[1] = 0;
+                p[2] = 0;
+                p[3] = 255;
+            }
+        }
+
+        Filter rect(profile, "placebo.rect", "16 16 32 32");
+        rect.set("rotate", 90.0);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        // Outside the rect is transparent
+        QCOMPARE(int(pixelAt(img, w, 4, 4)[3]), 0);
+        // +90 deg clockwise moves top (red) to right side and bottom (blue) to left side
+        const uint8_t *right = pixelAt(img, w, 40, 32);
+        QVERIFY(right[0] > 240);
+        QVERIFY(right[2] < 15);
+        QCOMPARE(int(right[3]), 255);
+
+        const uint8_t *left = pixelAt(img, w, 24, 32);
+        QVERIFY(left[2] > 240);
+        QVERIFY(left[0] < 15);
+        QCOMPARE(int(left[3]), 255);
+    }
+
+    void Rotate45TransparentCorners()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        Filter rect(profile, "placebo.rect", "16 16 32 32");
+        rect.set("rotate", 45.0);
+        auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+        frame->set("consumer.rescale", "bilinear");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        // Center is opaque green
+        QVERIFY(pixelAt(img, w, 32, 32)[1] > 240);
+        QCOMPARE(int(pixelAt(img, w, 32, 32)[3]), 255);
+        // Unrotated corner (17, 17) is outside the 45-degree rotated diamond
+        QCOMPARE(int(pixelAt(img, w, 17, 17)[3]), 0);
+        // Rotated tip extends beyond unrotated top edge y=16 up to ~y=9.4
+        QVERIFY(pixelAt(img, w, 32, 12)[1] > 240);
+        QCOMPARE(int(pixelAt(img, w, 32, 12)[3]), 255);
+    }
+
+    void RotateWithoutRect()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        Filter rect(profile, "placebo.rect");
+        rect.set("rotate", 45.0);
+        auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+        frame->set("consumer.rescale", "bilinear");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        // Center opaque green, far corner transparent
+        QVERIFY(pixelAt(img, w, 32, 32)[1] > 240);
+        QCOMPARE(int(pixelAt(img, w, 32, 32)[3]), 255);
+        QCOMPARE(int(pixelAt(img, w, 2, 2)[3]), 0);
+    }
+
+    void RotateCooperatesWithPlaceboScale()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        Filter rect(profile, "placebo.rect", "16 16 32 32");
+        rect.set("rotate", 90.0);
+        rect.set("distort", 1);
+        Filter scale(profile, "placebo.scale");
+        if (!scale.is_valid())
+            QSKIP("placebo.scale unavailable (no published GPU)");
+
+        auto frame = makeSolidFrame(128, 64, 0, 255, 0, 255);
+        frame->set("consumer.rescale", "nearest");
+        scale.process(*frame);
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QCOMPARE(frame->get_int("_placebo_rect_handled"), 1);
+        // Outside rect is transparent (no opaque black letterbox)
+        QCOMPARE(int(pixelAt(img, w, 4, 4)[3]), 0);
+        // With distort=1 preserved across placebo.scale defer, full 32x32 square is opaque green
+        QVERIFY(pixelAt(img, w, 32, 20)[1] > 240);
+        QCOMPARE(int(pixelAt(img, w, 32, 20)[3]), 255);
+        QVERIFY(pixelAt(img, w, 32, 44)[1] > 240);
+        QCOMPARE(int(pixelAt(img, w, 32, 44)[3]), 255);
+    }
+
+    void RotateBringsOffscreenCornerIntoView()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        // Unrotated 40x12 rect centered at (32, -4): y in [-10, 2) -> barely inside,
+        // so place at (32, -8): y in [-14, -2), completely above y=0 when unrotated,
+        // but rotated 90 degrees its height becomes 40 -> y in [-28, 12), visible in [0, 12)!
+        Filter rect(profile, "placebo.rect", "12 -14 40 12");
+        rect.set("distort", 1);
+        rect.set("rotate", 90.0);
+        auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QVERIFY(pixelAt(img, w, 32, 6)[1] > 240);
+        QCOMPARE(int(pixelAt(img, w, 32, 6)[3]), 255);
+        QCOMPARE(int(pixelAt(img, w, 32, 20)[3]), 0);
+    }
+
+    void RotateAnimated()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        Filter rect(profile, "placebo.rect", "16 16 32 32");
+        rect.set("rotate", "0=0;10=90");
+        rect.set_in_and_out(0, 10);
+
+        // Top half red, bottom half blue at frame 10 -> 90 deg clockwise -> right red, left blue
+        auto frame = makeSolidFrame(64, 64, 0, 0, 255, 255);
+        uint8_t *raw = static_cast<uint8_t *>(frame->get_data("image"));
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 64; x++) {
+                uint8_t *p = raw + (y * 64 + x) * 4;
+                p[0] = 255;
+                p[1] = 0;
+                p[2] = 0;
+                p[3] = 255;
+            }
+        }
+        mlt_frame_set_position(frame->get_frame(), 10);
+        frame->set("consumer.rescale", "nearest");
+        rect.process(*frame);
+
+        mlt_image_format fmt = mlt_image_rgba;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        if (!img || fmt != mlt_image_rgba)
+            QSKIP("GPU rendering unavailable");
+
+        QVERIFY(pixelAt(img, w, 40, 32)[0] > 240);
+        QVERIFY(pixelAt(img, w, 24, 32)[2] > 240);
     }
 };
 

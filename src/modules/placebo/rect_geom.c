@@ -119,3 +119,32 @@ int placebo_rect_compute(int out_w,
     return cw > 0.0 && ch > 0.0 && dst_crop->x1 > 0.f && dst_crop->x0 < (float) out_w
            && dst_crop->y1 > 0.f && dst_crop->y0 < (float) out_h;
 }
+
+int placebo_rect_is_zero_rotation(double degrees)
+{
+    double r = fmod(degrees, 360.0);
+    if (r < 0.0)
+        r += 360.0;
+    return r < 1e-4 || r > 360.0 - 1e-4;
+}
+
+int placebo_rect_rotated_visible(
+    int out_w, int out_h, pl_rect2df dst_crop, double dst_sar, double rotate_deg)
+{
+    double hx = 0.5 * ((double) dst_crop.x1 - (double) dst_crop.x0);
+    double hy = 0.5 * ((double) dst_crop.y1 - (double) dst_crop.y0);
+    if (hx <= 0.0 || hy <= 0.0 || out_w < 1 || out_h < 1)
+        return 0;
+
+    double cx = 0.5 * ((double) dst_crop.x0 + (double) dst_crop.x1);
+    double cy = 0.5 * ((double) dst_crop.y0 + (double) dst_crop.y1);
+    double sar = dst_sar > 0.0 ? dst_sar : 1.0;
+    double rad = rotate_deg * (M_PI / 180.0);
+    double c = fabs(cos(rad));
+    double s = fabs(sin(rad));
+    double rot_hx = (c * hx * sar + s * hy) / sar;
+    double rot_hy = s * hx * sar + c * hy;
+
+    return cx + rot_hx > 0.0 && cx - rot_hx < (double) out_w && cy + rot_hy > 0.0
+           && cy - rot_hy < (double) out_h;
+}
