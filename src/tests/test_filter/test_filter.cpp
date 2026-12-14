@@ -189,6 +189,94 @@ private Q_SLOTS:
             }
         }
     }
+
+    void MirrorFlopReversesRows_data()
+    {
+        QTest::addColumn<int>("width");
+        QTest::addColumn<int>("height");
+        QTest::addColumn<bool>("hasAlpha");
+        QTest::addColumn<int>("reverse");
+        const QSize sizes[] = {{8, 8}, {10, 9}, {2, 1}, {66, 65}};
+        for (const QSize &size : sizes) {
+            for (bool hasAlpha : {false, true}) {
+                for (int reverse = 0; reverse < 2; reverse++) {
+                    QByteArray name = QByteArray::number(size.width()) + "x"
+                                      + QByteArray::number(size.height()) + "-alpha"
+                                      + QByteArray::number(hasAlpha) + "-reverse"
+                                      + QByteArray::number(reverse);
+                    QTest::newRow(name.constData())
+                        << size.width() << size.height() << hasAlpha << reverse;
+                }
+            }
+        }
+    }
+
+    void MirrorFlopReversesRows()
+    {
+        QFETCH(int, width);
+        QFETCH(int, height);
+        QFETCH(bool, hasAlpha);
+        QFETCH(int, reverse);
+        Profile profile("dv_ntsc");
+        const int guard = 16;
+        const int imageSize = width * height * 2;
+        const int alphaSize = width * height;
+        QByteArray image(imageSize + guard * 2, '\x5a');
+        QByteArray alpha(alphaSize + guard * 2, '\x69');
+        for (int i = 0; i < imageSize; i++)
+            image[guard + i] = char((i * 73 + i / 17 * 19 + 27) & 255);
+        for (int i = 0; i < alphaSize; i++)
+            alpha[guard + i] = char((i * 31 + i / 11 * 13 + 91) & 255);
+        QByteArray expectedImage = image;
+        QByteArray expectedAlpha = alpha;
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width * 2; x++)
+                expectedImage[guard + y * width * 2 + x]
+                    = image[guard + (height - y - 1) * width * 2 + x];
+            for (int x = 0; x < width; x++)
+                expectedAlpha[guard + y * width + x] = alpha[guard + (height - y - 1) * width + x];
+        }
+
+        FramePtr frame(mlt_frame_init(nullptr), mlt_frame_close);
+        FilterPtr filter(mlt_factory_filter(profile.get_profile(), "mirror", "flop"),
+                         mlt_filter_close);
+        QVERIFY(frame);
+        QVERIFY(filter);
+        mlt_properties properties = MLT_FRAME_PROPERTIES(frame.get());
+        mlt_properties_set_int(properties, "width", width);
+        mlt_properties_set_int(properties, "height", height);
+        mlt_properties_set_int(properties, "format", mlt_image_yuv422);
+        mlt_frame_set_image(frame.get(),
+                            reinterpret_cast<uint8_t *>(image.data() + guard),
+                            imageSize,
+                            nullptr);
+        if (hasAlpha)
+            mlt_frame_set_alpha(frame.get(),
+                                reinterpret_cast<uint8_t *>(alpha.data() + guard),
+                                alphaSize,
+                                nullptr);
+        mlt_properties_set_int(MLT_FILTER_PROPERTIES(filter.get()), "reverse", reverse);
+        mlt_filter_process(filter.get(), frame.get());
+        uint8_t *pixels = nullptr;
+        mlt_image_format format = mlt_image_yuv422;
+        int actualWidth = width;
+        int actualHeight = height;
+        QCOMPARE(mlt_frame_get_image(frame.get(), &pixels, &format, &actualWidth, &actualHeight, 0),
+                 0);
+        QCOMPARE(actualWidth, width);
+        QCOMPARE(actualHeight, height);
+        QVERIFY(pixels);
+        QCOMPARE(QByteArray(reinterpret_cast<char *>(pixels), imageSize),
+                 expectedImage.mid(guard, imageSize));
+        QCOMPARE(image, expectedImage);
+        if (hasAlpha) {
+            uint8_t *actualAlpha = mlt_frame_get_alpha(frame.get());
+            QVERIFY(actualAlpha);
+            QCOMPARE(QByteArray(reinterpret_cast<char *>(actualAlpha), alphaSize),
+                     expectedAlpha.mid(guard, alphaSize));
+            QCOMPARE(alpha, expectedAlpha);
+        }
+    }
 };
 
 QTEST_APPLESS_MAIN(TestFilter)

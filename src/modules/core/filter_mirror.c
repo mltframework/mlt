@@ -330,10 +330,10 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
                 uint8_t *a = desc->image->planes[3] + (desc->image->strides[3] * i);
                 uint8_t *b = desc->image->planes[3]
                              + (desc->image->strides[3] * (desc->image->height - i - 1));
-                while (a < b) {
-                    c = *a;
-                    *a++ = *b;
-                    *b-- = c;
+                for (int j = 0; j < desc->image->width; j++) {
+                    c = a[j];
+                    a[j] = b[j];
+                    b[j] = c;
                 }
             }
         }
