@@ -31,6 +31,7 @@
 typedef struct
 {
     mlt_image image;
+    mlt_image source;
     char *mirror;
     int reverse;
 } slice_desc;
@@ -174,10 +175,12 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
             }
         }
     } else if (!strcmp(desc->mirror, "diagonal")) {
+        mlt_image left = desc->reverse ? desc->source : desc->image;
+        mlt_image right = desc->reverse ? desc->image : desc->source;
         for (i = slice_line_start; i < slice_line_end; i++) {
-            uint8_t *p = desc->image->planes[0] + (desc->image->strides[0] * i);
-            uint8_t *q = desc->image->planes[0]
-                         + (desc->image->strides[0] * (desc->image->height - i - 1));
+            uint8_t *p = left->planes[0] + (left->strides[0] * i);
+            uint8_t *q = right->planes[0] + (right->strides[0] * (desc->image->height - i - 1))
+                         + desc->image->width * 2;
             int j = ((desc->image->width * (desc->image->height - i)) / desc->image->height) / 2;
             if (!desc->reverse) {
                 while (j--) {
@@ -201,22 +204,23 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
             int i;
             for (i = slice_line_start; i < slice_line_end; i++) {
                 int j = (desc->image->width * (desc->image->height - i)) / desc->image->height;
-                uint8_t *a = desc->image->planes[3] + (desc->image->strides[3] * i);
-                uint8_t *b = desc->image->planes[3]
-                             + (desc->image->strides[3] * (desc->image->height - i - 1));
+                uint8_t *a = left->planes[3] + (left->strides[3] * i);
+                uint8_t *b = right->planes[3] + (right->strides[3] * (desc->image->height - i - 1))
+                             + desc->image->width - 1;
                 if (!desc->reverse)
-                    while (j--)
-                        *a++ = *b--;
+                    for (int x = 0; x < j; x++)
+                        a[x] = b[-x];
                 else
-                    while (j--)
-                        *b-- = *a++;
+                    for (int x = 0; x < j; x++)
+                        b[-x] = a[x];
             }
         }
     } else if (!strcmp(desc->mirror, "xdiagonal")) {
+        mlt_image left = desc->reverse ? desc->image : desc->source;
+        mlt_image right = desc->reverse ? desc->source : desc->image;
         for (i = slice_line_start; i < slice_line_end; i++) {
-            uint8_t *p = desc->image->planes[0] + (desc->image->strides[0] * (i + 1));
-            uint8_t *q = desc->image->planes[0]
-                         + (desc->image->strides[0] * (desc->image->height - i));
+            uint8_t *p = left->planes[0] + (left->strides[0] * i) + desc->image->width * 2;
+            uint8_t *q = right->planes[0] + (right->strides[0] * (desc->image->height - i - 1));
             int j = ((desc->image->width * (desc->image->height - i)) / desc->image->height) / 2;
             if (!desc->reverse) {
                 while (j--) {
@@ -240,16 +244,14 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
             int i;
             for (i = slice_line_start; i < slice_line_end; i++) {
                 int j = ((desc->image->width * (desc->image->height - i)) / desc->image->height);
-                uint8_t *a = desc->image->planes[3] + (desc->image->strides[3] * i)
-                             + desc->image->width - 1;
-                uint8_t *b = desc->image->planes[3]
-                             + (desc->image->strides[3] * (desc->image->height - i - 1));
+                uint8_t *a = left->planes[3] + (left->strides[3] * i) + desc->image->width - 1;
+                uint8_t *b = right->planes[3] + (right->strides[3] * (desc->image->height - i - 1));
                 if (!desc->reverse)
-                    while (j--)
-                        *b++ = *a--;
+                    for (int x = 0; x < j; x++)
+                        b[x] = a[-x];
                 else
-                    while (j--)
-                        *a-- = *b++;
+                    for (int x = 0; x < j; x++)
+                        a[-x] = b[x];
             }
         }
     } else if (!strcmp(desc->mirror, "flip")) {
@@ -359,7 +361,7 @@ static int filter_get_image(mlt_frame frame,
     if (error == 0 && *format == mlt_image_yuv422) {
         slice_desc desc;
         struct mlt_image_s img;
-        mlt_log_timings_begin()
+        struct mlt_image_s source = {0};
         mlt_properties properties = MLT_FILTER_PROPERTIES(filter);
         mlt_image_set_values(&img, *image, *format, *width, *height);
         if (mlt_frame_get_alpha(frame)) {
@@ -367,17 +369,28 @@ static int filter_get_image(mlt_frame frame,
             img.strides[3] = img.width;
         }
         desc.image = &img;
+        desc.source = &source;
         desc.mirror = mlt_properties_get(properties, "mirror");
         desc.reverse = mlt_properties_get_int(properties, "reverse");
-        mlt_slices_run_normal(0, do_slice_proc, &desc);
-        mlt_log_timings_end(NULL, "mirror_filter")
-        mlt_log_debug(MLT_FILTER_SERVICE(filter),
-                      "%dx%d %s reverse=%d alpha=%d\n",
-                      *width,
-                      *height,
-                      desc.mirror,
-                      desc.reverse,
-                      img.planes[3] != NULL);
+        if (!strcmp(desc.mirror, "diagonal") || !strcmp(desc.mirror, "xdiagonal")) {
+            // Opposite rows can overlap at the diagonal boundary; read unchanged source pixels.
+            mlt_image_set_values(&source, NULL, *format, *width, *height);
+            mlt_image_alloc_data(&source);
+            if (img.planes[3])
+                mlt_image_alloc_alpha(&source);
+            if (!source.data || (img.planes[3] && !source.alpha)) {
+                mlt_log_error(MLT_FILTER_SERVICE(filter),
+                              "Unable to allocate mirror source image\n");
+                error = 1;
+            } else {
+                memcpy(source.planes[0], img.planes[0], mlt_image_calculate_size(&img));
+                if (img.planes[3])
+                    memcpy(source.planes[3], img.planes[3], img.width * img.height);
+            }
+        }
+        if (!error)
+            mlt_slices_run_normal(0, do_slice_proc, &desc);
+        mlt_image_close(&source);
     }
 
     // Return the error
