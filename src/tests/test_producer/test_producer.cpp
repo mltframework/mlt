@@ -16,13 +16,9 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <QFile>
 #include <QString>
-#include <QtTest>
-
-#include <mlt++/Mlt.h>
-using namespace Mlt;
-
-#include <QString>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include <memory>
@@ -33,8 +29,12 @@ class TestProducer : public QObject
 {
     Q_OBJECT
 
+    std::unique_ptr<Repository> m_repo;
+
 public:
-    TestProducer() { Factory::init(); }
+    TestProducer()
+        : m_repo(Factory::init())
+    {}
 
 private Q_SLOTS:
 
@@ -115,6 +115,87 @@ private Q_SLOTS:
             QCOMPARE(int(producer.position()), expected);
             frame.reset(producer.get_frame());
         }
+    }
+
+    void ImageSequenceRejectsUnsafeFormatStrings()
+    {
+        Profile profile("dv_pal");
+        QVERIFY(m_repo != nullptr);
+        std::unique_ptr<Properties> producers(m_repo->producers());
+        QVERIFY(producers != nullptr);
+
+        const QList<QByteArray> unsafeResources = {
+            "%n",
+            "%n?begin=1234",
+            "%s%s%s",
+            "%1$d",
+            "%*d",
+            "%.*d",
+            "%999999999d",
+            "%.999999999d",
+            "%#d",
+            "%d_%d",
+            "%ld",
+            "100%%",
+            "foo%",
+            "begin=%d?foo",
+        };
+
+        int testedProducers = 0;
+        for (const char *service : {"qimage", "pixbuf"}) {
+            if (!producers->get_data(service))
+                continue;
+            testedProducers++;
+            for (const QByteArray &resource : unsafeResources) {
+                Producer producer(profile, service, resource.constData());
+                QVERIFY2(!producer.is_valid(),
+                         qPrintable(QString("%1 unexpectedly loaded %2")
+                                        .arg(service, QString::fromLatin1(resource))));
+            }
+        }
+        QVERIFY(testedProducers > 0);
+    }
+
+    void ImageSequenceLoadsValidPattern()
+    {
+        Profile profile("dv_pal");
+        QVERIFY(m_repo != nullptr);
+        std::unique_ptr<Properties> producers(m_repo->producers());
+        QVERIFY(producers != nullptr);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray pgm("P2\n2 2\n255\n0 255 255 0\n");
+        for (const char *name :
+             {"frame_0001.pgm", "frame_0002.pgm", "100%_frame_0001.pgm", "100%_frame_0002.pgm"}) {
+            QFile f(dir.filePath(name));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(pgm), pgm.size());
+        }
+
+        int testedProducers = 0;
+        for (const char *service : {"qimage", "pixbuf"}) {
+            if (!producers->get_data(service))
+                continue;
+            testedProducers++;
+
+            QByteArray pattern = dir.filePath("frame_%04d.pgm?begin=1").toUtf8();
+            Producer producer(profile, service, pattern.constData());
+            QVERIFY(producer.is_valid());
+            QCOMPARE(producer.get_int("ttl"), 1);
+            producer.set("autolength", 1);
+            producer.set("ttl", 1);
+            QCOMPARE(producer.get_length(), 2);
+
+            QByteArray escaped = dir.filePath("100%%_frame_%04d.pgm?begin=1").toUtf8();
+            Producer escapedProducer(profile, service, escaped.constData());
+            QVERIFY(escapedProducer.is_valid());
+            QCOMPARE(escapedProducer.get_int("ttl"), 1);
+            escapedProducer.set("autolength", 1);
+            escapedProducer.set("ttl", 1);
+            QCOMPARE(escapedProducer.get_length(), 2);
+        }
+        QVERIFY(testedProducers > 0);
     }
 };
 
