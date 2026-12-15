@@ -76,13 +76,14 @@ parameters:
 
   - identifier: background_color
     title: Background color
-    type: integer
+    type: color
     description: >
-      An integer formed like 0xaabbggrr that will be used
-      as background color for the compositing operation.
-      Defaults to 0 (fully transparent)
-    default: 0
+      Background color for the transform output (#AARRGGBB, #RRGGBB, or named
+      color). Defaults to fully transparent. Also accepts legacy 0xaabbggrr
+      integer values (decimal or 0x hex) for backward compatibility.
+    default: '#00000000'
     mutable: yes
+    animation: yes
     widget: color
 
   - identifier: shutter_angle

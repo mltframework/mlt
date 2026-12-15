@@ -18,6 +18,9 @@
  */
 
 #include "common.h"
+#include <cctype>
+#include <cerrno>
+#include <cstdint>
 #include <framework/mlt.h>
 #include <math.h>   // sin()
 #include <stdlib.h> // calloc(), free()
@@ -295,6 +298,39 @@ static QImage accumulate_blur(const TransformContext &ctx,
     return accumulation;
 }
 
+static QColor get_background_color(mlt_properties properties, mlt_position position, int length)
+{
+    if (!mlt_properties_exists(properties, "background_color")) {
+        return QColor(0, 0, 0, 0);
+    }
+    if (!mlt_properties_is_anim(properties, "background_color")) {
+        const char *raw = mlt_properties_get(properties, "background_color");
+        if (!raw || !*raw) {
+            return QColor(0, 0, 0, 0);
+        }
+        // Preserve backward compatibility with legacy 0xAABBGGRR integer values (decimal or 0x hex).
+        // Standard MLT #AARRGGBB / #RRGGBB / named colors, animated strings, and
+        // mlt_properties_set_color() do not parse as plain integers.
+        char *endptr = nullptr;
+        errno = 0;
+        long long parsed = strtoll(raw, &endptr, 0);
+        if (errno == 0 && endptr != raw) {
+            while (*endptr && std::isspace(static_cast<unsigned char>(*endptr))) {
+                ++endptr;
+            }
+            if (*endptr == '\0' && parsed >= INT32_MIN && parsed <= UINT32_MAX) {
+                uint32_t abgr = static_cast<uint32_t>(parsed);
+                return QColor(abgr & 0xff,
+                              (abgr >> 8) & 0xff,
+                              (abgr >> 16) & 0xff,
+                              (abgr >> 24) & 0xff);
+            }
+        }
+    }
+    mlt_color bg = mlt_properties_anim_get_color(properties, "background_color", position, length);
+    return QColor(bg.r, bg.g, bg.b, bg.a);
+}
+
 /** Get the image.
 */
 static int filter_get_image(mlt_frame frame,
@@ -550,7 +586,7 @@ static int filter_get_image(mlt_frame frame,
 
     QImage destImage;
     convert_mlt_to_qimage(dest_image, &destImage, *width, *height, *format);
-    destImage.fill(mlt_properties_get_int(properties, "background_color"));
+    destImage.fill(get_background_color(properties, position, length));
 
     QPainter painter(&destImage);
     painter.setCompositionMode(
