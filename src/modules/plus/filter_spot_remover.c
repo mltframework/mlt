@@ -28,6 +28,9 @@
 #include <emmintrin.h>
 #endif
 
+/* Minimum spot area (pixels) before dispatching work to mlt_slices. */
+#define SPOT_REMOVER_SLICE_MIN_PIXELS 16384
+
 /** Scale a rectangle by the specified factors. */
 static mlt_rect scale_rect(mlt_rect rect, double x_scale, double y_scale)
 {
@@ -266,53 +269,8 @@ static int remove_spot_channel_proc(int id, int index, int jobs, void *data)
     double stack_buf[4 * 256];
     double *buf = (w <= 256) ? stack_buf : (double *) malloc((size_t) w * 4 * sizeof(double));
     if (!buf) {
-        // Allocation-free fallback so OOM never leaves a channel unmodified
-        if (word == 8) {
-            uint8_t *chan = desc->chan[index];
-            for (int y = yStart; y < yStop; y++) {
-                uint8_t *xValueL = chan + (y * rowSize) + ((xStart - 1) * step);
-                uint8_t *xValueR = xValueL + ((int) rect.w * step);
-                uint8_t *p = chan + (y * rowSize) + (xStart * step);
-                double yRatio = 1.0 - ((y - rect.y) / rect.h);
-                for (int x = xStart; x < xStop; x++) {
-                    uint8_t *yValueT = chan + ((yStart - 1) * rowSize) + (x * step);
-                    uint8_t *yValueB = yValueT + ((int) rect.h * rowSize);
-                    double xRatio = 1.0 - ((x - rect.x) / rect.w);
-                    unsigned int xValueInterp = (unsigned int) ((*xValueL) * xRatio
-                                                                + (*xValueR) * (1.0 - xRatio));
-                    unsigned int yValueInterp = (unsigned int) ((*yValueT) * yRatio
-                                                                + (*yValueB) * (1.0 - yRatio));
-                    unsigned int value = (xValueInterp + yValueInterp) / 2;
-                    if (value > 255)
-                        value = 255;
-                    *p = (uint8_t) value;
-                    p += step;
-                }
-            }
-        } else if (word == 16) {
-            uint16_t *chan = desc->chan[index];
-            for (int y = yStart; y < yStop; y++) {
-                uint16_t *xValueL = chan + (y * rowSize) + ((xStart - 1) * step);
-                uint16_t *xValueR = xValueL + ((int) rect.w * step);
-                uint16_t *p = chan + (y * rowSize) + (xStart * step);
-                double yRatio = 1.0 - ((y - rect.y) / rect.h);
-                for (int x = xStart; x < xStop; x++) {
-                    uint16_t *yValueT = chan + ((yStart - 1) * rowSize) + (x * step);
-                    uint16_t *yValueB = yValueT + ((int) rect.h * rowSize);
-                    double xRatio = 1.0 - ((x - rect.x) / rect.w);
-                    unsigned int xValueInterp = (unsigned int) ((*xValueL) * xRatio
-                                                                + (*xValueR) * (1.0 - xRatio));
-                    unsigned int yValueInterp = (unsigned int) ((*yValueT) * yRatio
-                                                                + (*yValueB) * (1.0 - yRatio));
-                    unsigned int value = (xValueInterp + yValueInterp) / 2;
-                    if (value > 65535)
-                        value = 65535;
-                    *p = (uint16_t) value;
-                    p += step;
-                }
-            }
-        }
-        return 0;
+        mlt_log_error(NULL, "spot_remover: out of memory allocating scratch buffer\n");
+        return 1;
     }
     double *xRatioArr = buf;
     double *xInvArr = buf + w;
@@ -557,60 +515,17 @@ static int filter_get_image(mlt_frame frame,
                     .topArr = topArr,
                     .botArr = botArr,
                 };
-                if ((int64_t) w * h < 16384) {
+                if ((int64_t) w * h < SPOT_REMOVER_SLICE_MIN_PIXELS) {
                     remove_spot_rgba_slice_proc(0, 0, 1, &rdesc);
                 } else {
                     mlt_slices_run_normal(0, remove_spot_rgba_slice_proc, &rdesc);
                 }
                 if (buf != stack_buf)
                     free(buf);
-            } else if (*format == mlt_image_rgba) {
-                // Allocation-free fallback so OOM never skips the area
-                uint8_t *base = img.planes[0];
-                for (int y = yStart; y < yStop; y++) {
-                    const uint8_t *xValueL = base + (y * rowSize) + ((xStart - 1) * 4);
-                    const uint8_t *xValueR = xValueL + ((int) rect.w * 4);
-                    uint8_t *p = base + (y * rowSize) + (xStart * 4);
-                    double yRatio = 1.0 - ((y - rect.y) / rect.h);
-                    double yInv = 1.0 - yRatio;
-                    for (int x = xStart; x < xStop; x++, p += 4) {
-                        const uint8_t *yValueT = base + ((yStart - 1) * rowSize) + (x * 4);
-                        const uint8_t *yValueB = yValueT + ((int) rect.h * rowSize);
-                        double xRatio = 1.0 - ((x - rect.x) / rect.w);
-                        double xInv = 1.0 - xRatio;
-                        for (int c = 0; c < 4; c++) {
-                            unsigned int xInterp = (unsigned int) (xValueL[c] * xRatio
-                                                                   + xValueR[c] * xInv);
-                            unsigned int yInterp = (unsigned int) (yValueT[c] * yRatio
-                                                                   + yValueB[c] * yInv);
-                            unsigned int value = (xInterp + yInterp) / 2;
-                            p[c] = (uint8_t) (value > 255 ? 255 : value);
-                        }
-                    }
-                }
             } else {
-                uint16_t *base = (uint16_t *) img.planes[0];
-                for (int y = yStart; y < yStop; y++) {
-                    const uint16_t *xValueL = base + (y * rowSize) + ((xStart - 1) * 4);
-                    const uint16_t *xValueR = xValueL + ((int) rect.w * 4);
-                    uint16_t *p = base + (y * rowSize) + (xStart * 4);
-                    double yRatio = 1.0 - ((y - rect.y) / rect.h);
-                    double yInv = 1.0 - yRatio;
-                    for (int x = xStart; x < xStop; x++, p += 4) {
-                        const uint16_t *yValueT = base + ((yStart - 1) * rowSize) + (x * 4);
-                        const uint16_t *yValueB = yValueT + ((int) rect.h * rowSize);
-                        double xRatio = 1.0 - ((x - rect.x) / rect.w);
-                        double xInv = 1.0 - xRatio;
-                        for (int c = 0; c < 4; c++) {
-                            unsigned int xInterp = (unsigned int) (xValueL[c] * xRatio
-                                                                   + xValueR[c] * xInv);
-                            unsigned int yInterp = (unsigned int) (yValueT[c] * yRatio
-                                                                   + yValueB[c] * yInv);
-                            unsigned int value = (xInterp + yInterp) / 2;
-                            p[c] = (uint16_t) (value > 65535 ? 65535 : value);
-                        }
-                    }
-                }
+                mlt_log_error(MLT_FILTER_SERVICE(filter),
+                              "spot_remover: out of memory allocating scratch buffer\n");
+                return 1;
             }
         }
         return error;
@@ -687,7 +602,7 @@ static int filter_get_image(mlt_frame frame,
         desc.rect[3] = rect;
     }
 
-    if ((int64_t) rect.w * (int64_t) rect.h < 16384) {
+    if ((int64_t) rect.w * (int64_t) rect.h < SPOT_REMOVER_SLICE_MIN_PIXELS) {
         for (i = 0; i < jobs; i++) {
             remove_spot_channel_proc(0, i, jobs, &desc);
         }
