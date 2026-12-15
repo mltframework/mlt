@@ -128,23 +128,40 @@ int placebo_rect_is_zero_rotation(double degrees)
     return r < 1e-4 || r > 360.0 - 1e-4;
 }
 
-int placebo_rect_rotated_visible(
-    int out_w, int out_h, pl_rect2df dst_crop, double dst_sar, double rotate_deg)
+int placebo_rect_rotated_visible(int out_w,
+                                 int out_h,
+                                 pl_rect2df dst_crop,
+                                 double dst_sar,
+                                 double rotate_deg,
+                                 const char *halign,
+                                 const char *valign)
 {
-    double hx = 0.5 * ((double) dst_crop.x1 - (double) dst_crop.x0);
-    double hy = 0.5 * ((double) dst_crop.y1 - (double) dst_crop.y0);
+    double w = (double) dst_crop.x1 - (double) dst_crop.x0;
+    double h = (double) dst_crop.y1 - (double) dst_crop.y0;
+    double hx = 0.5 * w;
+    double hy = 0.5 * h;
     if (hx <= 0.0 || hy <= 0.0 || out_w < 1 || out_h < 1)
         return 0;
 
-    double cx = 0.5 * ((double) dst_crop.x0 + (double) dst_crop.x1);
-    double cy = 0.5 * ((double) dst_crop.y0 + (double) dst_crop.y1);
+    double ax = (double) placebo_rect_alignment_parse(halign) * 0.5;
+    double ay = (double) placebo_rect_alignment_parse(valign) * 0.5;
+    double px = (double) dst_crop.x0 + ax * w;
+    double py = (double) dst_crop.y0 + ay * h;
+    double off_x = (0.5 - ax) * w;
+    double off_y = (0.5 - ay) * h;
+
     double sar = dst_sar > 0.0 ? dst_sar : 1.0;
     double rad = rotate_deg * (M_PI / 180.0);
-    double c = fabs(cos(rad));
-    double s = fabs(sin(rad));
+    double cos_r = cos(rad);
+    double sin_r = sin(rad);
+    double rot_cx = px + (off_x * sar * cos_r - off_y * sin_r) / sar;
+    double rot_cy = py + (off_x * sar * sin_r + off_y * cos_r);
+
+    double c = fabs(cos_r);
+    double s = fabs(sin_r);
     double rot_hx = (c * hx * sar + s * hy) / sar;
     double rot_hy = s * hx * sar + c * hy;
 
-    return cx + rot_hx > 0.0 && cx - rot_hx < (double) out_w && cy + rot_hy > 0.0
-           && cy - rot_hy < (double) out_h;
+    return rot_cx + rot_hx > 0.0 && rot_cx - rot_hx < (double) out_w && rot_cy + rot_hy > 0.0
+           && rot_cy - rot_hy < (double) out_h;
 }

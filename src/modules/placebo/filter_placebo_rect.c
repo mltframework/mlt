@@ -52,8 +52,9 @@ struct rect_pose
 struct rect_rotate_params
 {
     float out_size[2];
-    float center[2];
+    float pivot[2];
     float rect_size[2];
+    float align[2];
     float cos_rot;
     float sin_rot;
     float sar;
@@ -62,10 +63,11 @@ struct rect_rotate_params
 struct rect_blur_params
 {
     float out_size[2];
-    float center0[2];
-    float center_step[2];
+    float pivot0[2];
+    float pivot_step[2];
     float rect_size0[2];
     float rect_size_step[2];
+    float align[2];
     float rot0;
     float rot_step;
     float sar;
@@ -73,18 +75,19 @@ struct rect_blur_params
 };
 
 static const char *k_rotate_body
-    = "vec2 p = uv * out_size - center;\n"
+    = "vec2 p = uv * out_size - pivot;\n"
       "vec2 p_sq = vec2(p.x * sar, p.y);\n"
       "vec2 local_sq = vec2(p_sq.x * cos_rot + p_sq.y * sin_rot,\n"
       "                     -p_sq.x * sin_rot + p_sq.y * cos_rot);\n"
       "vec2 local = vec2(local_sq.x / sar, local_sq.y);\n"
+      "vec2 rect_pos = local + align * rect_size;\n"
       "vec2 half_size = rect_size * 0.5;\n"
-      "vec2 d = abs(local) - half_size;\n"
+      "vec2 d = abs(rect_pos - half_size) - half_size;\n"
       "float cov = smoothstep(0.5, -0.5, d.x) * smoothstep(0.5, -0.5, d.y);\n"
       "if (cov <= 0.0) {\n"
       "    color = vec4(0.0);\n"
       "} else {\n"
-      "    vec2 src_uv = clamp(local / rect_size + vec2(0.5), vec2(0.0), vec2(1.0));\n"
+      "    vec2 src_uv = clamp(rect_pos / rect_size, vec2(0.0), vec2(1.0));\n"
       "    vec4 c = texture(src_tex, src_uv);\n"
       "    color = vec4(c.rgb, c.a * cov);\n"
       "}\n";
@@ -97,7 +100,7 @@ static const char *k_blur_body
       "    vec2 rsize = rect_size0 + rect_size_step * fi;\n"
       "    if (rsize.x <= 0.0 || rsize.y <= 0.0)\n"
       "        continue;\n"
-      "    vec2 p = out_p - (center0 + center_step * fi);\n"
+      "    vec2 p = out_p - (pivot0 + pivot_step * fi);\n"
       "    float ang = rot0 + rot_step * fi;\n"
       "    float c_rot = cos(ang);\n"
       "    float s_rot = sin(ang);\n"
@@ -105,11 +108,12 @@ static const char *k_blur_body
       "    vec2 local_sq = vec2(p_sq.x * c_rot + p_sq.y * s_rot,\n"
       "                         -p_sq.x * s_rot + p_sq.y * c_rot);\n"
       "    vec2 local = vec2(local_sq.x / sar, local_sq.y);\n"
+      "    vec2 rect_pos = local + align * rsize;\n"
       "    vec2 half_size = rsize * 0.5;\n"
-      "    vec2 d = abs(local) - half_size;\n"
+      "    vec2 d = abs(rect_pos - half_size) - half_size;\n"
       "    float cov = smoothstep(0.5, -0.5, d.x) * smoothstep(0.5, -0.5, d.y);\n"
       "    if (cov > 0.0) {\n"
-      "        vec2 src_uv = clamp(local / rsize + vec2(0.5), vec2(0.0), vec2(1.0));\n"
+      "        vec2 src_uv = clamp(rect_pos / rsize, vec2(0.0), vec2(1.0));\n"
       "        vec4 col = texture(src_tex, src_uv);\n"
       "        float a = col.a * cov;\n"
       "        acc += vec4(col.rgb * a, a);\n"
@@ -118,11 +122,8 @@ static const char *k_blur_body
       "acc /= float(num_samples);\n"
       "color = acc.a > 1e-6 ? vec4(acc.rgb / acc.a, acc.a) : vec4(0.0);\n";
 
-static struct rect_pose read_pose(mlt_properties filter_props,
-                                  mlt_position position,
-                                  mlt_position length,
-                                  int norm_w,
-                                  int norm_h)
+static struct rect_pose read_pose(
+    mlt_properties filter_props, mlt_position position, mlt_position length, int norm_w, int norm_h)
 {
     struct rect_pose pose;
     const char *rect_str = mlt_properties_get(filter_props, "rect");
@@ -150,10 +151,8 @@ static int read_blur(mlt_properties filter_props,
                      struct rect_pose *end_pose,
                      int *out_samples)
 {
-    double shutter_deg = mlt_properties_anim_get_double(filter_props,
-                                                        "shutter_angle",
-                                                        position,
-                                                        length);
+    double shutter_deg
+        = mlt_properties_anim_get_double(filter_props, "shutter_angle", position, length);
     if (shutter_deg < 0.0)
         shutter_deg = 0.0;
     else if (shutter_deg > 360.0)
@@ -169,11 +168,8 @@ static int read_blur(mlt_properties filter_props,
 
     double shutter = shutter_deg / 360.0;
     int forward = position <= 0;
-    struct rect_pose neighbor = read_pose(filter_props,
-                                          forward ? position + 1 : position - 1,
-                                          length,
-                                          norm_w,
-                                          norm_h);
+    struct rect_pose neighbor
+        = read_pose(filter_props, forward ? position + 1 : position - 1, length, norm_w, norm_h);
     const struct rect_pose *to = forward ? &neighbor : &current;
     const struct rect_pose *from = forward ? &current : &neighbor;
     double dx = to->rect.x - from->rect.x;
@@ -206,7 +202,7 @@ static int dispatch_rotate(pl_gpu gpu,
 {
     pl_fmt uv_fmt = pl_find_vertex_fmt(gpu, PL_FMT_FLOAT, 2);
     struct pl_shader_desc desc = {0};
-    struct pl_shader_var vars[6] = {0};
+    struct pl_shader_var vars[7] = {0};
     struct pl_shader_va uv = {0};
     struct pl_custom_shader custom = {0};
     pl_shader shader;
@@ -228,21 +224,24 @@ static int dispatch_rotate(pl_gpu gpu,
     vars[0].var = pl_var_vec2("out_size");
     vars[0].data = (void *) rp->out_size;
     vars[0].dynamic = true;
-    vars[1].var = pl_var_vec2("center");
-    vars[1].data = (void *) rp->center;
+    vars[1].var = pl_var_vec2("pivot");
+    vars[1].data = (void *) rp->pivot;
     vars[1].dynamic = true;
     vars[2].var = pl_var_vec2("rect_size");
     vars[2].data = (void *) rp->rect_size;
     vars[2].dynamic = true;
-    vars[3].var = pl_var_float("cos_rot");
-    vars[3].data = (void *) &rp->cos_rot;
+    vars[3].var = pl_var_vec2("align");
+    vars[3].data = (void *) rp->align;
     vars[3].dynamic = true;
-    vars[4].var = pl_var_float("sin_rot");
-    vars[4].data = (void *) &rp->sin_rot;
+    vars[4].var = pl_var_float("cos_rot");
+    vars[4].data = (void *) &rp->cos_rot;
     vars[4].dynamic = true;
-    vars[5].var = pl_var_float("sar");
-    vars[5].data = (void *) &rp->sar;
+    vars[5].var = pl_var_float("sin_rot");
+    vars[5].data = (void *) &rp->sin_rot;
     vars[5].dynamic = true;
+    vars[6].var = pl_var_float("sar");
+    vars[6].data = (void *) &rp->sar;
+    vars[6].dynamic = true;
 
     custom.body = k_rotate_body;
     custom.description = "placebo.rect.rotate";
@@ -251,7 +250,7 @@ static int dispatch_rotate(pl_gpu gpu,
     custom.descriptors = &desc;
     custom.num_descriptors = 1;
     custom.variables = vars;
-    custom.num_variables = 6;
+    custom.num_variables = 7;
     custom.vertex_attribs = &uv;
     custom.num_vertex_attribs = 1;
 
@@ -277,7 +276,7 @@ static int dispatch_blur(pl_gpu gpu,
 {
     pl_fmt uv_fmt = pl_find_vertex_fmt(gpu, PL_FMT_FLOAT, 2);
     struct pl_shader_desc desc = {0};
-    struct pl_shader_var vars[9] = {0};
+    struct pl_shader_var vars[10] = {0};
     struct pl_shader_va uv = {0};
     struct pl_custom_shader custom = {0};
     pl_shader shader;
@@ -299,11 +298,11 @@ static int dispatch_blur(pl_gpu gpu,
     vars[0].var = pl_var_vec2("out_size");
     vars[0].data = (void *) bp->out_size;
     vars[0].dynamic = true;
-    vars[1].var = pl_var_vec2("center0");
-    vars[1].data = (void *) bp->center0;
+    vars[1].var = pl_var_vec2("pivot0");
+    vars[1].data = (void *) bp->pivot0;
     vars[1].dynamic = true;
-    vars[2].var = pl_var_vec2("center_step");
-    vars[2].data = (void *) bp->center_step;
+    vars[2].var = pl_var_vec2("pivot_step");
+    vars[2].data = (void *) bp->pivot_step;
     vars[2].dynamic = true;
     vars[3].var = pl_var_vec2("rect_size0");
     vars[3].data = (void *) bp->rect_size0;
@@ -311,18 +310,21 @@ static int dispatch_blur(pl_gpu gpu,
     vars[4].var = pl_var_vec2("rect_size_step");
     vars[4].data = (void *) bp->rect_size_step;
     vars[4].dynamic = true;
-    vars[5].var = pl_var_float("rot0");
-    vars[5].data = (void *) &bp->rot0;
+    vars[5].var = pl_var_vec2("align");
+    vars[5].data = (void *) bp->align;
     vars[5].dynamic = true;
-    vars[6].var = pl_var_float("rot_step");
-    vars[6].data = (void *) &bp->rot_step;
+    vars[6].var = pl_var_float("rot0");
+    vars[6].data = (void *) &bp->rot0;
     vars[6].dynamic = true;
-    vars[7].var = pl_var_float("sar");
-    vars[7].data = (void *) &bp->sar;
+    vars[7].var = pl_var_float("rot_step");
+    vars[7].data = (void *) &bp->rot_step;
     vars[7].dynamic = true;
-    vars[8].var = pl_var_int("num_samples");
-    vars[8].data = (void *) &bp->num_samples;
+    vars[8].var = pl_var_float("sar");
+    vars[8].data = (void *) &bp->sar;
     vars[8].dynamic = true;
+    vars[9].var = pl_var_int("num_samples");
+    vars[9].data = (void *) &bp->num_samples;
+    vars[9].dynamic = true;
 
     custom.body = k_blur_body;
     custom.description = "placebo.rect.blur";
@@ -331,7 +333,7 @@ static int dispatch_blur(pl_gpu gpu,
     custom.descriptors = &desc;
     custom.num_descriptors = 1;
     custom.variables = vars;
-    custom.num_variables = 9;
+    custom.num_variables = 10;
     custom.vertex_attribs = &uv;
     custom.num_vertex_attribs = 1;
 
@@ -505,30 +507,30 @@ static int filter_get_image(mlt_frame frame,
                              &dst_crop_end,
                              &content_w_end,
                              &content_h_end);
-        float c0x = 0.5f * (dst_crop.x0 + dst_crop.x1);
-        float c0y = 0.5f * (dst_crop.y0 + dst_crop.y1);
-        float c1x = 0.5f * (dst_crop_end.x0 + dst_crop_end.x1);
-        float c1y = 0.5f * (dst_crop_end.y0 + dst_crop_end.y1);
-        float s0x = dst_crop.x1 - dst_crop.x0;
-        float s0y = dst_crop.y1 - dst_crop.y0;
-        float s1x = dst_crop_end.x1 - dst_crop_end.x0;
-        float s1y = dst_crop_end.y1 - dst_crop_end.y0;
         visible = 0;
         for (int i = 0; i < blur_samples; i++) {
             float t = (float) i / (float) (blur_samples - 1);
-            float cx = c0x + (c1x - c0x) * t;
-            float cy = c0y + (c1y - c0y) * t;
-            float sx = s0x + (s1x - s0x) * t;
-            float sy = s0y + (s1y - s0y) * t;
-            pl_rect2df sc = {cx - 0.5f * sx, cy - 0.5f * sy, cx + 0.5f * sx, cy + 0.5f * sy};
+            pl_rect2df sc = {
+                dst_crop.x0 + (dst_crop_end.x0 - dst_crop.x0) * t,
+                dst_crop.y0 + (dst_crop_end.y0 - dst_crop.y0) * t,
+                dst_crop.x1 + (dst_crop_end.x1 - dst_crop.x1) * t,
+                dst_crop.y1 + (dst_crop_end.y1 - dst_crop.y1) * t,
+            };
             double rot_i = rotate + (end_pose.rotate - rotate) * (double) t;
-            if (placebo_rect_rotated_visible(out_w, out_h, sc, consumer_aspect, rot_i)) {
+            if (placebo_rect_rotated_visible(
+                    out_w, out_h, sc, consumer_aspect, rot_i, halign, valign)) {
                 visible = 1;
                 break;
             }
         }
     } else if (has_rotate) {
-        visible = placebo_rect_rotated_visible(out_w, out_h, dst_crop, consumer_aspect, rotate);
+        visible = placebo_rect_rotated_visible(out_w,
+                                               out_h,
+                                               dst_crop,
+                                               consumer_aspect,
+                                               rotate,
+                                               halign,
+                                               valign);
     }
 
     struct pl_color_space dst_color = pl_color_space_srgb;
@@ -655,25 +657,28 @@ static int filter_get_image(mlt_frame frame,
 
         int nearest = rescale && (!strcmp(rescale, "nearest") || !strcmp(rescale, "neighbor"));
         float sar = (float) (consumer_aspect > 0.0 ? consumer_aspect : 1.0);
+        float ax = placebo_rect_alignment_parse(halign) * 0.5f;
+        float ay = placebo_rect_alignment_parse(valign) * 0.5f;
         int dispatch_err;
         if (has_blur) {
-            float c0x = 0.5f * (dst_crop.x0 + dst_crop.x1);
-            float c0y = 0.5f * (dst_crop.y0 + dst_crop.y1);
-            float c1x = 0.5f * (dst_crop_end.x0 + dst_crop_end.x1);
-            float c1y = 0.5f * (dst_crop_end.y0 + dst_crop_end.y1);
             float s0x = dst_crop.x1 - dst_crop.x0;
             float s0y = dst_crop.y1 - dst_crop.y0;
             float s1x = dst_crop_end.x1 - dst_crop_end.x0;
             float s1y = dst_crop_end.y1 - dst_crop_end.y0;
+            float p0x = dst_crop.x0 + ax * s0x;
+            float p0y = dst_crop.y0 + ay * s0y;
+            float p1x = dst_crop_end.x0 + ax * s1x;
+            float p1y = dst_crop_end.y0 + ay * s1y;
             double rot0 = rotate * (M_PI / 180.0);
             double rot1 = end_pose.rotate * (M_PI / 180.0);
             float inv = 1.0f / (float) (blur_samples - 1);
             struct rect_blur_params bp = {
                 .out_size = {(float) out_w, (float) out_h},
-                .center0 = {c0x, c0y},
-                .center_step = {(c1x - c0x) * inv, (c1y - c0y) * inv},
+                .pivot0 = {p0x, p0y},
+                .pivot_step = {(p1x - p0x) * inv, (p1y - p0y) * inv},
                 .rect_size0 = {s0x, s0y},
                 .rect_size_step = {(s1x - s0x) * inv, (s1y - s0y) * inv},
+                .align = {ax, ay},
                 .rot0 = (float) rot0,
                 .rot_step = (float) ((rot1 - rot0) * (double) inv),
                 .sar = sar,
@@ -682,10 +687,13 @@ static int filter_get_image(mlt_frame frame,
             dispatch_err = dispatch_blur(gpu, dispatch, sample_tex, dst_tex, &bp, nearest);
         } else {
             double rad = rotate * (M_PI / 180.0);
+            float sx = dst_crop.x1 - dst_crop.x0;
+            float sy = dst_crop.y1 - dst_crop.y0;
             struct rect_rotate_params rp = {
                 .out_size = {(float) out_w, (float) out_h},
-                .center = {0.5f * (dst_crop.x0 + dst_crop.x1), 0.5f * (dst_crop.y0 + dst_crop.y1)},
-                .rect_size = {dst_crop.x1 - dst_crop.x0, dst_crop.y1 - dst_crop.y0},
+                .pivot = {dst_crop.x0 + ax * sx, dst_crop.y0 + ay * sy},
+                .rect_size = {sx, sy},
+                .align = {ax, ay},
                 .cos_rot = (float) cos(rad),
                 .sin_rot = (float) sin(rad),
                 .sar = sar,
@@ -736,21 +744,12 @@ static mlt_frame filter_process(mlt_filter filter, mlt_frame frame)
     int has_rotate = !placebo_rect_is_zero_rotation(current.rotate);
     int blur_norm_w = norm_w > 0 ? norm_w : 1000;
     int blur_norm_h = norm_h > 0 ? norm_h : 1000;
-    struct rect_pose blur_current = (norm_w > 0 && norm_h > 0)
-                                        ? current
-                                        : read_pose(properties,
-                                                    position,
-                                                    length,
-                                                    blur_norm_w,
-                                                    blur_norm_h);
-    int has_blur = read_blur(properties,
-                             position,
-                             length,
-                             blur_norm_w,
-                             blur_norm_h,
-                             blur_current,
-                             NULL,
-                             NULL);
+    struct rect_pose blur_current
+        = (norm_w > 0 && norm_h > 0)
+              ? current
+              : read_pose(properties, position, length, blur_norm_w, blur_norm_h);
+    int has_blur
+        = read_blur(properties, position, length, blur_norm_w, blur_norm_h, blur_current, NULL, NULL);
     if (!has_rect && !has_rotate && !has_blur)
         return frame;
 
