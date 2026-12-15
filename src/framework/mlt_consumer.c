@@ -749,6 +749,9 @@ mlt_frame mlt_consumer_get_frame(mlt_consumer self)
         mlt_properties_set(frame_properties,
                            "consumer.scale",
                            mlt_properties_get(properties, "scale"));
+        mlt_properties_set_int(frame_properties,
+                               "consumer.scrub_keyframe",
+                               mlt_properties_get_int(properties, "scrub_keyframe"));
 
         /* color_trc_off is for a consumer that applies the output transfer
            itself, such as a display that samples the linear image. color_trc
@@ -875,6 +878,7 @@ static mlt_frame paused_prefill_get_frame(mlt_consumer self, mlt_producer produc
     if (frame) {
         mlt_properties frame_props = MLT_FRAME_PROPERTIES(frame);
         mlt_properties_set_double(frame_props, "_speed", 1.0);
+        mlt_properties_set_int(frame_props, "consumer.scrub_keyframe", 0);
         mlt_properties_set_data(frame_props, "consumer", self, 0, NULL, NULL);
     }
     return frame;

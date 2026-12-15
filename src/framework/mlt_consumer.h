@@ -49,6 +49,9 @@
  * the background while paused at rest (0 disables, clamped to buffer), defaults to 0
  * \properties \em paused_prefill_delay delay in milliseconds after pausing or
  * scrubbing before paused prefill begins, defaults to 500
+ * \properties \em scrub_keyframe set non-zero while scrubbing paused video to
+ * allow producers (such as avformat) to decode only the nearest preceding
+ * keyframe instead of rolling forward through the GOP, defaults to 0
  * \properties \em drop_max the maximum number of consecutively dropped frames, defaults to 5
  * \properties \em frequency the audio sample rate to use in Hertz, defaults to 48000
  * \properties \em channels the number of audio channels to use, defaults to 2

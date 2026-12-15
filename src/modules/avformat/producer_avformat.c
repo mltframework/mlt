@@ -1917,10 +1917,139 @@ static void find_first_pts(producer_avformat self, int video_index)
     av_seek_frame(context, -1, 0, AVSEEK_FLAG_BACKWARD);
 }
 
+static int stream_has_keyframe_index(AVFormatContext *context, int stream_index)
+{
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(59, 0, 100)
+    if (!context || !context->iformat || stream_index < 0
+        || (unsigned) stream_index >= context->nb_streams)
+        return 0;
+    // Formats with AVFMT_GENERIC_INDEX (and MPEG-TS/PS) build index entries
+    // dynamically as packets are read rather than loading a complete keyframe
+    // table from the container header.
+    if (context->iformat->flags & AVFMT_GENERIC_INDEX)
+        return 0;
+    if (context->iformat->name && strncmp(context->iformat->name, "mpeg", 4) == 0)
+        return 0;
+    AVStream *stream = context->streams[stream_index];
+    return avformat_index_get_entries_count(stream) > 1;
+#else
+    (void) context;
+    (void) stream_index;
+    return 0;
+#endif
+}
+
+static int index_has_closer_keyframe(producer_avformat self,
+                                     AVFormatContext *context,
+                                     double source_fps,
+                                     int64_t target_ts,
+                                     int seek_threshold)
+{
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(59, 0, 100)
+    AVStream *stream = context->streams[self->video_index];
+    int count = avformat_index_get_entries_count(stream);
+    if (count <= 1)
+        return -1;
+    int idx = av_index_search_timestamp(stream, target_ts, AVSEEK_FLAG_BACKWARD);
+    if (idx < 0)
+        return -1;
+    const AVIndexEntry *entry = avformat_index_get_entry(stream, idx);
+    if (!entry || !(entry->flags & AVINDEX_KEYFRAME))
+        return -1;
+
+    int64_t cur_pos = MAX(self->last_position, self->current_position);
+    if (cur_pos < 0)
+        return 1;
+    double tb_fps = av_q2d(self->video_time_base) * source_fps;
+    if (tb_fps <= 0.0)
+        return -1;
+
+    // If target_ts is far past the end of the index table, the index may be
+    // incomplete (e.g. an MKV without Cues); fall back to seek_threshold.
+    const AVIndexEntry *last_entry = avformat_index_get_entry(stream, count - 1);
+    int64_t threshold_ts = (int64_t) (seek_threshold / tb_fps);
+    if (last_entry && target_ts - last_entry->timestamp >= threshold_ts)
+        return -1;
+
+    int64_t cur_ts = (int64_t) (cur_pos / tb_fps);
+    if (self->first_pts != AV_NOPTS_VALUE)
+        cur_ts += self->first_pts;
+    else if (stream->start_time != AV_NOPTS_VALUE)
+        cur_ts += stream->start_time;
+
+    // Flushing a frame-threaded software decoder costs roughly thread_count frames
+    // to refill its pipeline, whereas a single-threaded or hwaccel decoder pays ~1 frame.
+    int flush_cost = 1;
+    if (self->video_codec && (self->video_codec->active_thread_type & FF_THREAD_FRAME)
+        && self->video_codec->thread_count > 1) {
+        flush_cost = self->video_codec->thread_count;
+    }
+    int64_t flush_ts = (int64_t) (flush_cost / tb_fps);
+    return (entry->timestamp > cur_ts + flush_ts) ? 1 : 0;
+#else
+    (void) self;
+    (void) context;
+    (void) source_fps;
+    (void) target_ts;
+    (void) seek_threshold;
+    return -1;
+#endif
+}
+
+static int index_same_keyframe(producer_avformat self,
+                               AVFormatContext *context,
+                               double source_fps,
+                               int64_t target_ts,
+                               int seek_threshold)
+{
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(59, 0, 100)
+    if (self->current_position < 0)
+        return 0;
+    AVStream *stream = context->streams[self->video_index];
+    int count = avformat_index_get_entries_count(stream);
+    if (count <= 1)
+        return 0;
+    double tb_fps = av_q2d(self->video_time_base) * source_fps;
+    if (tb_fps <= 0.0)
+        return 0;
+
+    // If target_ts is far past the end of the index table, the index may be
+    // incomplete; do not assume target_ts shares the last indexed keyframe.
+    const AVIndexEntry *last_entry = avformat_index_get_entry(stream, count - 1);
+    int64_t threshold_ts = (int64_t) (seek_threshold / tb_fps);
+    if (last_entry && target_ts - last_entry->timestamp >= threshold_ts)
+        return 0;
+
+    int target_idx = av_index_search_timestamp(stream, target_ts, AVSEEK_FLAG_BACKWARD);
+    if (target_idx < 0)
+        return 0;
+    const AVIndexEntry *target_entry = avformat_index_get_entry(stream, target_idx);
+    if (!target_entry || !(target_entry->flags & AVINDEX_KEYFRAME))
+        return 0;
+
+    int64_t cur_ts = (int64_t) (self->current_position / tb_fps);
+    if (self->first_pts != AV_NOPTS_VALUE)
+        cur_ts += self->first_pts;
+    else if (stream->start_time != AV_NOPTS_VALUE)
+        cur_ts += stream->start_time;
+    int cur_idx = av_index_search_timestamp(stream, cur_ts, AVSEEK_FLAG_BACKWARD);
+    return (cur_idx == target_idx) ? 1 : 0;
+#else
+    (void) self;
+    (void) context;
+    (void) source_fps;
+    (void) target_ts;
+    (void) seek_threshold;
+    return 0;
+#endif
+}
+
 static int seek_video(producer_avformat self,
                       mlt_position position,
                       int64_t req_position,
-                      int preseek)
+                      int preseek,
+                      int scrub_keyframe,
+                      int *skipped_preseek)
 {
     mlt_producer producer = self->parent;
     mlt_properties properties = MLT_PRODUCER_PROPERTIES(producer);
@@ -1928,10 +2057,13 @@ static int seek_video(producer_avformat self,
     int seek_threshold = mlt_properties_get_int(properties, "seek_threshold");
     if (seek_threshold <= 0)
         seek_threshold = 64;
+    if (skipped_preseek)
+        *skipped_preseek = 0;
 
     pthread_mutex_lock(&self->packets_mutex);
 
-    if (self->video_seekable && (position != self->video_expected || self->last_position < 0)) {
+    if (self->video_seekable
+        && (position != self->video_expected || self->last_position < 0 || preseek > 1)) {
         // Fetch the video format context
         AVFormatContext *context = self->video_format;
 
@@ -1942,12 +2074,10 @@ static int seek_video(producer_avformat self,
         if (self->first_pts == AV_NOPTS_VALUE && self->last_position == POSITION_INITIAL)
             find_first_pts(self, self->video_index);
 
-        if (self->video_frame && position + 1 == self->video_expected) {
+        if (preseek <= 1 && self->video_frame && position + 1 == self->video_expected) {
             // We're paused - use last image
             paused = 1;
-        } else if (position < self->video_expected
-                   || position - self->video_expected >= seek_threshold
-                   || self->last_position < 0) {
+        } else {
             // Calculate the timestamp for the requested frame
             int64_t timestamp = req_position / (av_q2d(self->video_time_base) * source_fps);
             if (req_position <= 0)
@@ -1956,45 +2086,96 @@ static int seek_video(producer_avformat self,
                 timestamp += self->first_pts;
             else if (context->start_time != AV_NOPTS_VALUE)
                 timestamp += context->start_time;
-            if (preseek && av_q2d(self->video_time_base) != 0)
-                timestamp -= 2 / av_q2d(self->video_time_base);
-            if (timestamp < 0)
-                timestamp = 0;
-            // cppcheck-suppress syntaxError
-            mlt_log_debug(MLT_PRODUCER_SERVICE(producer),
-                          "seeking timestamp %" PRId64 " position " MLT_POSITION_FMT
-                          " expected " MLT_POSITION_FMT " last_pos %" PRId64 "\n",
-                          timestamp,
-                          position,
-                          self->video_expected,
-                          self->last_position);
 
-            // Seek to the timestamp
-            self->video_codec->skip_loop_filter = AVDISCARD_NONREF;
-            av_seek_frame(context, self->video_index, timestamp, AVSEEK_FLAG_BACKWARD);
-
-            // flush any pictures still in decode buffer
-            avcodec_flush_buffers(self->video_codec);
-            self->video_send_result = 0;
-
-            // let packets_worker know we handled EOF
-            if (self->packets_thread_ret == AVERROR_EOF) {
-                self->packets_thread_ret = 0;
+            int has_index = stream_has_keyframe_index(context, self->video_index)
+                            && mlt_properties_get_double(properties, "video_delay") == 0.0;
+            if (scrub_keyframe && has_index && self->video_frame && self->current_position >= 0
+                && self->current_position <= req_position
+                && (self->video_frame->linesize[0] || self->video_frame->format == AV_PIX_FMT_VULKAN
+                    || self->video_frame->format == AV_PIX_FMT_VIDEOTOOLBOX)
+                && self->pkt.stream_index == self->video_index
+                && index_same_keyframe(self, context, source_fps, timestamp, seek_threshold)) {
+                // Already holding the keyframe for this GOP; reuse it with zero decode.
+                paused = 1;
+                pthread_mutex_unlock(&self->packets_mutex);
+                return paused;
+            }
+            int should_seek = (scrub_keyframe || preseek > 1 || position < self->video_expected
+                               || (self->current_position >= 0
+                                   && req_position < self->current_position)
+                               || self->last_position < 0);
+            if (!should_seek) {
+                int closer_kf = has_index ? index_has_closer_keyframe(self,
+                                                                      context,
+                                                                      source_fps,
+                                                                      timestamp,
+                                                                      seek_threshold)
+                                          : -1;
+                if (closer_kf == 1)
+                    should_seek = 1;
+                else if (closer_kf < 0 && position - self->video_expected >= seek_threshold)
+                    should_seek = 1;
             }
 
-            // empty vpackets
-            while (mlt_deque_count(self->vpackets) > 0) {
-                AVPacket *tmp = (AVPacket *) mlt_deque_pop_front(self->vpackets);
-                av_packet_free(&tmp);
+            if (should_seek) {
+                int use_preseek = scrub_keyframe ? 0 : preseek;
+                if (use_preseek == 1 && has_index && req_position > 0) {
+                    // Indexed containers (MP4/MOV/MKV/AVI) already seek directly to the
+                    // preceding keyframe; skip the -2s preseek and let producer_get_image()
+                    // retry with preseek=2 only if the first decoded frame overshoots.
+                    use_preseek = 0;
+                    if (skipped_preseek)
+                        *skipped_preseek = 1;
+                }
+                if (use_preseek && av_q2d(self->video_time_base) != 0)
+                    timestamp -= 2 / av_q2d(self->video_time_base);
+                if (timestamp < 0)
+                    timestamp = 0;
+                // cppcheck-suppress syntaxError
+                mlt_log_debug(MLT_PRODUCER_SERVICE(producer),
+                              "seeking timestamp %" PRId64 " position " MLT_POSITION_FMT
+                              " expected " MLT_POSITION_FMT " last_pos %" PRId64 "\n",
+                              timestamp,
+                              position,
+                              self->video_expected,
+                              self->last_position);
+
+                // Seek to the timestamp
+                self->video_codec->skip_loop_filter = AVDISCARD_NONREF;
+                if (self->video_codec->has_b_frames && req_position > 0)
+                    self->video_codec->skip_frame = AVDISCARD_NONREF;
+                av_seek_frame(context, self->video_index, timestamp, AVSEEK_FLAG_BACKWARD);
+
+                // flush any pictures still in decode buffer
+                avcodec_flush_buffers(self->video_codec);
+                self->video_send_result = 0;
+
+                // let packets_worker know we handled EOF
+                if (self->packets_thread_ret == AVERROR_EOF) {
+                    self->packets_thread_ret = 0;
+                }
+
+                // empty vpackets
+                while (mlt_deque_count(self->vpackets) > 0) {
+                    AVPacket *tmp = (AVPacket *) mlt_deque_pop_front(self->vpackets);
+                    av_packet_free(&tmp);
+                }
+
+                pthread_cond_signal(&self->packets_cond);
+
+                // Remove the cached info relating to the previous position
+                self->current_position = POSITION_INVALID;
+                self->last_position = POSITION_INVALID;
+                self->last_source_index = POSITION_INVALID;
+                av_frame_unref(self->video_frame);
+            } else if (self->video_codec->has_b_frames
+                       && req_position - MAX(self->last_position, self->current_position)
+                              > self->video_codec->has_b_frames + 1) {
+                // Fast-forwarding within the same GOP: skip non-reference B-frames
+                // until approaching req_position.
+                self->video_codec->skip_loop_filter = AVDISCARD_NONREF;
+                self->video_codec->skip_frame = AVDISCARD_NONREF;
             }
-
-            pthread_cond_signal(&self->packets_cond);
-
-            // Remove the cached info relating to the previous position
-            self->current_position = POSITION_INVALID;
-            self->last_position = POSITION_INVALID;
-            self->last_source_index = POSITION_INVALID;
-            av_frame_unref(self->video_frame);
         }
     }
     pthread_mutex_unlock(&self->packets_mutex);
@@ -3110,8 +3291,11 @@ static int producer_get_image(mlt_frame frame,
 
     // Seek if necessary
     double speed = mlt_producer_get_speed(producer);
+    int scrub_keyframe = mlt_properties_get_int(frame_properties, "consumer.scrub_keyframe")
+                         && speed == 0.0 && self->video_seekable && must_decode;
     int preseek = must_decode && self->video_codec->has_b_frames && speed >= 0.0 && speed <= 1.0;
-    int paused = seek_video(self, position, req_position, preseek);
+    int skipped_preseek = 0;
+    int paused = seek_video(self, position, req_position, preseek, scrub_keyframe, &skipped_preseek);
 
     // Seek might have reopened the file
     context = self->video_format;
@@ -3188,6 +3372,8 @@ static int producer_get_image(mlt_frame frame,
     } else {
         int64_t int_position = 0;
         int decode_errors = 0;
+        int saw_first_frame = 0;
+        int retried_preseek = 0;
 
         // Construct an AVFrame for YUV422 conversion
         if (!self->video_frame)
@@ -3295,7 +3481,11 @@ static int producer_get_image(mlt_frame frame,
 #if LIBAVCODEC_VERSION_MAJOR < 61
                     self->video_codec->reordered_opaque = int_position;
 #endif
-                    if (int_position >= req_position)
+                    int64_t skip_frame_stop = req_position - MAX(self->video_codec->has_b_frames, 0)
+                                              - 1;
+                    if (pts == AV_NOPTS_VALUE || int_position >= skip_frame_stop || !self->pkt.data)
+                        self->video_codec->skip_frame = AVDISCARD_NONE;
+                    if (pts == AV_NOPTS_VALUE || int_position >= req_position || !self->pkt.data)
                         self->video_codec->skip_loop_filter = AVDISCARD_NONE;
                     self->video_send_result = avcodec_send_packet(self->video_codec, &self->pkt);
                     mlt_log_debug(MLT_PRODUCER_SERVICE(producer),
@@ -3317,53 +3507,6 @@ static int producer_get_image(mlt_frame frame,
                                 avformat_conceal_reset_source(&self->conceal);
                             }
                         } else {
-                            if (self->hwaccel.device_ctx
-                                && self->video_frame->format == self->hwaccel.pix_fmt) {
-                                mlt_log_debug(MLT_PRODUCER_SERVICE(producer),
-                                              "Decoded hardware frame: %s\n",
-                                              av_get_pix_fmt_name(self->video_frame->format));
-                                // Check if we need to set up hardware scaling filter (only once)
-                                double consumer_scale = mlt_properties_get_double(frame_properties,
-                                                                                  "consumer.scale");
-                                consumer_scale = consumer_scale * profile->height
-                                                 / self->video_frame->height;
-
-                                // Do not add hardware filters for interlaced video
-#if LIBAVUTIL_VERSION_INT >= ((58 << 16) + (7 << 8) + 100)
-                                int is_interlaced = !!(self->video_frame->flags
-                                                       & AV_FRAME_FLAG_INTERLACED);
-#else
-                                int is_interlaced = self->video_frame->interlaced_frame;
-#endif
-                                if (mlt_properties_get(properties, "force_progressive")) {
-                                    is_interlaced = !mlt_properties_get_int(properties,
-                                                                            "force_progressive");
-                                }
-                                if (!is_interlaced && consumer_scale > 0.0 && consumer_scale < 1.0
-                                    && *format != mlt_image_vulkan) {
-                                    try_setup_hwaccel_filters(self, producer, consumer_scale);
-                                }
-
-                                // Apply hardware scale filter if initialized successfully
-                                // Only apply if frame is still in hardware format
-                                if (*format != mlt_image_vulkan
-                                    && (self->video_frame->format == AV_PIX_FMT_D3D11
-                                        || self->video_frame->format == AV_PIX_FMT_VAAPI
-                                        || self->video_frame->format == AV_PIX_FMT_VIDEOTOOLBOX
-                                        || self->video_frame->format == AV_PIX_FMT_VULKAN)
-                                    && self->hwaccel.filters_initialized
-                                    && self->hwaccel.filter_graph && self->hwaccel.filter_in
-                                    && self->hwaccel.filter_out) {
-                                    apply_hwaccel_filters(self, producer);
-                                }
-
-                                // Keep Vulkan frames in VRAM for a Vulkan caller when no
-                                // software filter graph will consume them. Rotation for
-                                // Vulkan exports is carried on mlt_vulkan_image for placebo.
-                                if (!keep_vulkan_frame(self, requested_vulkan)
-                                    && !requested_vt_vulkan && transfer_hw_frame(self) < 0)
-                                    goto exit_get_image;
-                            }
                             got_picture = 1;
                             decode_errors = 0;
                         }
@@ -3404,10 +3547,30 @@ static int producer_get_image(mlt_frame frame,
                         self->last_source_index = int_position;
                     }
 
-                    if (int_position < req_position)
-                        got_picture = 0;
-                    else if (int_position >= req_position)
+                    if (!saw_first_frame) {
+                        saw_first_frame = 1;
+                        if (skipped_preseek && !retried_preseek && int_position > req_position
+                            && req_position > 0) {
+                            // Direct seek overshot (e.g. open-GOP leading B-frame or imprecise index);
+                            // fall back to the -2s preseek for frame accuracy.
+                            retried_preseek = 1;
+                            skipped_preseek = 0;
+                            seek_video(self, position, req_position, 2, 0, NULL);
+                            got_picture = 0;
+                            continue;
+                        }
+                    }
+
+                    if (scrub_keyframe) {
+                        // Keyframe scrubbing: return the first decoded keyframe immediately.
                         self->video_codec->skip_loop_filter = AVDISCARD_NONE;
+                        self->video_codec->skip_frame = AVDISCARD_NONE;
+                    } else if (int_position < req_position) {
+                        got_picture = 0;
+                    } else if (int_position >= req_position) {
+                        self->video_codec->skip_loop_filter = AVDISCARD_NONE;
+                        self->video_codec->skip_frame = AVDISCARD_NONE;
+                    }
                 } else if (!self->pkt.data) // draining decoder with null packets
                 {
                     self->video_send_result = -1;
@@ -3422,6 +3585,50 @@ static int producer_get_image(mlt_frame frame,
 
             // Now handle the picture if we have one
             if (got_picture) {
+                if (self->hwaccel.device_ctx && self->video_frame->format == self->hwaccel.pix_fmt) {
+                    mlt_log_debug(MLT_PRODUCER_SERVICE(producer),
+                                  "Decoded hardware frame: %s\n",
+                                  av_get_pix_fmt_name(self->video_frame->format));
+                    // Check if we need to set up hardware scaling filter (only once)
+                    double consumer_scale = mlt_properties_get_double(frame_properties,
+                                                                      "consumer.scale");
+                    consumer_scale = consumer_scale * profile->height / self->video_frame->height;
+
+                    // Do not add hardware filters for interlaced video
+#if LIBAVUTIL_VERSION_INT >= ((58 << 16) + (7 << 8) + 100)
+                    int is_interlaced = !!(self->video_frame->flags & AV_FRAME_FLAG_INTERLACED);
+#else
+                    int is_interlaced = self->video_frame->interlaced_frame;
+#endif
+                    if (mlt_properties_get(properties, "force_progressive")) {
+                        is_interlaced = !mlt_properties_get_int(properties, "force_progressive");
+                    }
+                    if (!is_interlaced && consumer_scale > 0.0 && consumer_scale < 1.0
+                        && *format != mlt_image_vulkan) {
+                        try_setup_hwaccel_filters(self, producer, consumer_scale);
+                    }
+
+                    // Apply hardware scale filter if initialized successfully
+                    // Only apply if frame is still in hardware format
+                    if (*format != mlt_image_vulkan
+                        && (self->video_frame->format == AV_PIX_FMT_D3D11
+                            || self->video_frame->format == AV_PIX_FMT_VAAPI
+                            || self->video_frame->format == AV_PIX_FMT_VIDEOTOOLBOX
+                            || self->video_frame->format == AV_PIX_FMT_VULKAN)
+                        && self->hwaccel.filters_initialized && self->hwaccel.filter_graph
+                        && self->hwaccel.filter_in && self->hwaccel.filter_out) {
+                        apply_hwaccel_filters(self, producer);
+                    }
+
+                    // Keep Vulkan frames in VRAM for a Vulkan caller when no
+                    // software filter graph will consume them. Rotation for
+                    // Vulkan exports is carried on mlt_vulkan_image for placebo.
+                    if (!keep_vulkan_frame(self, requested_vulkan) && !requested_vt_vulkan
+                        && transfer_hw_frame(self) < 0) {
+                        got_picture = 0;
+                        goto exit_get_image;
+                    }
+                }
                 // Detect and correct scan type
                 if (mlt_properties_get(properties, "force_progressive")) {
                     self->progressive = !!mlt_properties_get_int(properties, "force_progressive");
@@ -3545,7 +3752,8 @@ static int producer_get_image(mlt_frame frame,
     if (alpha)
         mlt_frame_set_alpha(frame, alpha, (*width) * (*height), mlt_pool_release);
 
-    if (image_size > 0) {
+    int is_approximate_keyframe = scrub_keyframe && self->current_position != req_position;
+    if (image_size > 0 && !is_approximate_keyframe) {
         mlt_properties_set_int(frame_properties, "format", *format);
         // An earlier frame does not become the last good one, but caching it may evict that.
         avformat_conceal_detach_if_older(&self->conceal, self->image_cache, self->current_position);
@@ -3566,6 +3774,8 @@ static int producer_get_image(mlt_frame frame,
                                 self->image_cache,
                                 self->current_position,
                                 position);
+    } else if (image_size > 0) {
+        mlt_properties_set_int(frame_properties, "format", *format);
     } else if (!got_picture) {
         // Use last known good frame if there was a decoding failure.
         // A successful Vulkan export has image_size 0 and must not be replaced.
@@ -3591,10 +3801,16 @@ static int producer_get_image(mlt_frame frame,
         }
     }
 
-    // Regardless of speed, we expect to get the next frame (cos we ain't too bright)
-    self->video_expected = position + 1;
+    // Regardless of speed, we expect to get the next frame (cos we ain't too bright).
+    // When keyframe scrubbing returned an earlier keyframe, leave video_expected invalid
+    // so releasing the scrub decodes the exact target frame instead of reusing the keyframe.
+    self->video_expected = is_approximate_keyframe ? POSITION_INVALID : position + 1;
 
 exit_get_image:
+    if (self->video_codec) {
+        self->video_codec->skip_frame = AVDISCARD_NONE;
+        self->video_codec->skip_loop_filter = AVDISCARD_NONE;
+    }
     pthread_mutex_unlock(&self->video_mutex);
 
     mlt_properties_set_int(frame_properties, "progressive", self->progressive);
@@ -3747,11 +3963,12 @@ static int video_codec_init(producer_avformat self, int index, mlt_properties pr
             }
             if (self->hwaccel.device_ctx) {
                 codec_context->hw_device_ctx = av_buffer_ref(self->hwaccel.device_ctx);
-                /* FFmpeg's frame-threaded Vulkan decode intermittently hands over
-                   frames whose lower part was never written. The decode runs on one
-                   hardware queue, so extra frame threads gained nothing measurable
-                   (13 fps with 1 thread and with the default). */
-                if (self->hwaccel.device_type == AV_HWDEVICE_TYPE_VULKAN)
+                /* Hardware decoders run on a dedicated engine, so FFmpeg's
+                   frame-threading adds an 8-10 frame seek pipeline delay without
+                   improving decode throughput (and for Vulkan, intermittently
+                   hands over frames whose lower part was never written). Keep
+                   1 thread unless the caller explicitly configured threads. */
+                if (self->hwaccel.device_type == AV_HWDEVICE_TYPE_VULKAN || thread_count == 0)
                     codec_context->thread_count = 1;
             }
         } else {
