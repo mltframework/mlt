@@ -208,6 +208,53 @@ static int load_svg(producer_pixbuf self, mlt_properties properties, const char 
     return result;
 }
 
+// Return 1 if pattern is a safe picture sequence pattern for printf: it must contain
+// exactly one integer conversion (%d, %i, or %u with optional flags, bounded width,
+// and bounded precision) and otherwise only literal text or "%%". This keeps a resource
+// from being used as an arbitrary format string (e.g. %n or %s).
+static int is_valid_sequence_pattern(const char *pattern)
+{
+    int conversions = 0;
+    const char *p = pattern;
+
+    if (!p)
+        return 0;
+
+    while ((p = strchr(p, '%'))) {
+        int width = 0;
+        int precision = 0;
+
+        p++;
+        if (*p == '%') {
+            p++;
+            continue;
+        }
+        while (*p && strchr("-+ 0", *p))
+            p++;
+        while (isdigit((unsigned char) *p)) {
+            width = width * 10 + (*p - '0');
+            if (width > 255)
+                return 0;
+            p++;
+        }
+        if (*p == '.') {
+            p++;
+            while (isdigit((unsigned char) *p)) {
+                precision = precision * 10 + (*p - '0');
+                if (precision > 255)
+                    return 0;
+                p++;
+            }
+        }
+        if (*p != 'd' && *p != 'i' && *p != 'u')
+            return 0;
+        if (++conversions > 1)
+            return 0;
+        p++;
+    }
+    return conversions == 1;
+}
+
 static int load_sequence_sprintf(producer_pixbuf self,
                                  mlt_properties properties,
                                  const char *filename)
@@ -215,7 +262,7 @@ static int load_sequence_sprintf(producer_pixbuf self,
     int result = 0;
 
     // Obtain filenames with pattern
-    if (strchr(filename, '%') != NULL) {
+    if (filename && strchr(filename, '%') != NULL && is_valid_sequence_pattern(filename)) {
         // handle picture sequences
         int i = mlt_properties_get_int(properties, "begin");
         int gap = 0;
@@ -225,7 +272,10 @@ static int load_sequence_sprintf(producer_pixbuf self,
 
         while (gap < 100) {
             struct stat buf;
-            snprintf(full, 1023, filename, i++);
+            int n = snprintf(full, sizeof(full), filename, i++);
+            if (n < 0 || n >= (int) sizeof(full)) {
+                break;
+            }
             if (mlt_stat(full, &buf) == 0) {
                 sprintf(key, "%d", keyvalue++);
                 mlt_properties_set(self->filenames, key, full);
@@ -303,18 +353,24 @@ static int load_folder(producer_pixbuf self, mlt_properties properties, const ch
     int result = 0;
 
     // Obtain filenames with folder
-    if (strstr(filename, "/.all.") != NULL) {
+    if (filename && strstr(filename, "/.all.") != NULL) {
         char wildcard[1024];
         char *dir_name = strdup(filename);
+        if (!dir_name)
+            return result;
         char *extension = strrchr(dir_name, '.');
+        int n = snprintf(wildcard, sizeof(wildcard), "*%s", extension);
 
-        *(strstr(dir_name, "/.all.") + 1) = '\0';
-        sprintf(wildcard, "*%s", extension);
-
-        mlt_properties_dir_list(self->filenames, dir_name, wildcard, 1);
-
+        if (n > 0 && n < (int) sizeof(wildcard)) {
+            *(strstr(dir_name, "/.all.") + 1) = '\0';
+            mlt_properties_dir_list(self->filenames, dir_name, wildcard, 1);
+            result = 1;
+        } else {
+            mlt_log_warning(MLT_PRODUCER_SERVICE(&self->parent),
+                            "file extension too long: %s\n",
+                            filename);
+        }
         free(dir_name);
-        result = 1;
     }
     return result;
 }

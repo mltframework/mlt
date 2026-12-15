@@ -49,6 +49,10 @@ add_qt_test(TEST_NAME image)
 add_qt_test(TEST_NAME multitrack)
 add_qt_test(TEST_NAME playlist)
 add_qt_test(TEST_NAME producer)
+set_property(
+  TEST "QtTest:producer"
+  APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
 add_qt_test(TEST_NAME properties)
 add_qt_test(TEST_NAME repository)
 add_qt_test(TEST_NAME service)

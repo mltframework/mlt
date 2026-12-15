@@ -39,7 +39,9 @@
 #include <QTransform>
 #endif
 
+#include <cctype>
 #include <cmath>
+#include <cstring>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -388,12 +390,59 @@ extern void make_tempfile(producer_qimage self, const char *xml)
     }
 }
 
+// Return 1 if pattern is a safe picture sequence pattern for printf: it must contain
+// exactly one integer conversion (%d, %i, or %u with optional flags, bounded width,
+// and bounded precision) and otherwise only literal text or "%%". This keeps a resource
+// from being used as an arbitrary format string (e.g. %n or %s).
+static int is_valid_sequence_pattern(const char *pattern)
+{
+    int conversions = 0;
+    const char *p = pattern;
+
+    if (!p)
+        return 0;
+
+    while ((p = std::strchr(p, '%'))) {
+        int width = 0;
+        int precision = 0;
+
+        p++;
+        if (*p == '%') {
+            p++;
+            continue;
+        }
+        while (*p && std::strchr("-+ 0", *p))
+            p++;
+        while (std::isdigit(static_cast<unsigned char>(*p))) {
+            width = width * 10 + (*p - '0');
+            if (width > 255)
+                return 0;
+            p++;
+        }
+        if (*p == '.') {
+            p++;
+            while (std::isdigit(static_cast<unsigned char>(*p))) {
+                precision = precision * 10 + (*p - '0');
+                if (precision > 255)
+                    return 0;
+                p++;
+            }
+        }
+        if (*p != 'd' && *p != 'i' && *p != 'u')
+            return 0;
+        if (++conversions > 1)
+            return 0;
+        p++;
+    }
+    return conversions == 1;
+}
+
 int load_sequence_sprintf(producer_qimage self, mlt_properties properties, const char *filename)
 {
     int result = 0;
 
     // Obtain filenames with pattern
-    if (filename && strchr(filename, '%')) {
+    if (filename && std::strchr(filename, '%') && is_valid_sequence_pattern(filename)) {
         // handle picture sequences
         int i = mlt_properties_get_int(properties, "begin");
         int keyvalue = 0;
