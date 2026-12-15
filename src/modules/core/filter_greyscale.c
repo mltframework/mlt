@@ -1,6 +1,6 @@
 /*
  * filter_greyscale.c -- greyscale filter
- * Copyright (C) 2003-2014 Meltytech, LLC
+ * Copyright (C) 2003-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -20,8 +20,10 @@
 #include <framework/mlt_filter.h>
 #include <framework/mlt_frame.h>
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /** Do it :-).
 */
@@ -37,9 +39,28 @@ static int filter_get_image(mlt_frame frame,
     int error = mlt_frame_get_image(frame, image, format, width, height, 1);
     if (error == 0) {
         uint8_t *p = *image;
-        uint8_t *q = *image + *width * *height * 2;
-        while (p++ != q)
-            *p++ = 128;
+        int total_bytes = *width * *height * 2;
+        int x = 0;
+
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        for (; x + 8 <= total_bytes; x += 8) {
+            uint64_t pixels;
+            memcpy(&pixels, p + x, sizeof(pixels));
+            pixels = (pixels & UINT64_C(0x00FF00FF00FF00FF)) | UINT64_C(0x8000800080008000);
+            memcpy(p + x, &pixels, sizeof(pixels));
+        }
+#elif defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        for (; x + 8 <= total_bytes; x += 8) {
+            uint64_t pixels;
+            memcpy(&pixels, p + x, sizeof(pixels));
+            pixels = (pixels & UINT64_C(0xFF00FF00FF00FF00)) | UINT64_C(0x0080008000800080);
+            memcpy(p + x, &pixels, sizeof(pixels));
+        }
+#endif
+
+        for (; x < total_bytes; x += 2) {
+            p[x + 1] = 128;
+        }
     }
     return error;
 }
