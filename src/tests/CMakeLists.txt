@@ -149,6 +149,22 @@ if(MOD_PLACEBO)
 endif()
 
 if(MOD_QT6 AND BUILD_TESTS_WITH_QT6)
+  add_qt_test(TEST_NAME mod_qt_blend)
+  add_dependencies(test_mod_qt_blend mltqt6 mltcore)
+  set_property(
+    TEST "QtTest:mod_qt_blend"
+    APPEND PROPERTY ENVIRONMENT
+      "MLT_REPOSITORY=${MLT_MODULE_OUTPUT_DIRECTORY}"
+      "MLT_DATA=${MLT_DATA_OUTPUT_DIRECTORY}"
+      "QT_QPA_PLATFORM=offscreen"
+  )
+  if(UNIX AND NOT APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.22)
+    set_property(
+      TEST "QtTest:mod_qt_blend"
+      APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "LD_LIBRARY_PATH=path_list_prepend:${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
+    )
+  endif()
   add_qt_test(
     TEST_NAME richtextgradient
     LINK_LIBRARIES Qt6::Gui Qt6::Widgets Qt6::Xml
