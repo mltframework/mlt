@@ -1,7 +1,7 @@
 schema_version: 7.2
 type: filter
 identifier: qtblend
-title: Composite and transform
+title: Transform with Motion Blur
 version: 5
 copyright: Meltytech, LLC
 creator: Jean-Baptiste Mardelle
@@ -10,7 +10,8 @@ language: en
 tags:
   - Video
 description: >
-  A filter allowing compositing and transform.
+  Transform the video's position, size, opacity, and rotation around an
+  optional anchor point with optional simulated camera shutter motion blur.
 image_formats:
   - rgba
   - rgba64
@@ -66,9 +67,12 @@ parameters:
       Keyframable anchor point for rotation. X and Y coordinates define the rotation center.
       Values are normalized (0-1 for inside rectangle, negative or >1 for outside).
       Default is center (0.5, 0.5). Takes precedence over rotate_center when set.
+    default: 0.5 0.5
     mutable: yes
     animation: yes
     widget: point
+    normalized_coordinates: yes
+    normalized_default: yes
 
   - identifier: background_color
     title: Background color
