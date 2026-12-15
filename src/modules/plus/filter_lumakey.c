@@ -1,6 +1,7 @@
 /*
  * filter_lumakey.c -- Luma Key filter for luma based image compositing
  * Copyright (C) 2014 Janne Liljeblad
+ * Copyright (C) 2026 Meltytech, LLC
  * Author: Janne Liljeblad
  *
  * This library is free software; you can redistribute it and/or

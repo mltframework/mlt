@@ -173,7 +173,7 @@ static int sliced_proc(int id, int index, int jobs, void *data)
     int slice_line_end = slice_line_start + slice_height;
     const mlt_color *col_data = desc->colors->data();
     const size_t col_size = desc->colors->size();
-    const double col_size_d = static_cast<double>(col_size);
+    const float col_size_f = static_cast<float>(col_size);
     const mlt_color back = desc->colors->back();
 
     if (desc->format == mlt_image_rgba) {
@@ -190,7 +190,7 @@ static int sliced_proc(int id, int index, int jobs, void *data)
             for (int i = 0; i < line_size; i += 4) {
                 float intensity = static_cast<float>(r_lut[p[i]] + g_lut[p[i + 1]]
                                                      + b_lut[p[i + 2]]);
-                uint32_t t = static_cast<uint32_t>(intensity * col_size_d + 0.5);
+                uint32_t t = static_cast<uint32_t>(intensity * col_size_f + 0.5);
                 if (t < col_size) {
                     const mlt_color &c = col_data[t];
                     p[i] = c.r;
@@ -214,7 +214,7 @@ static int sliced_proc(int id, int index, int jobs, void *data)
                 float g = static_cast<float>(p[i + 1] / 65535.0);
                 float b = static_cast<float>(p[i + 2] / 65535.0);
                 float intensity = static_cast<float>(r * 0.30 + g * 0.59 + b * 0.11);
-                uint32_t t = static_cast<uint32_t>(intensity * col_size_d + 0.5);
+                uint32_t t = static_cast<uint32_t>(intensity * col_size_f + 0.5);
                 if (t < col_size) {
                     const mlt_color &c = col_data[t];
                     uint8_t a = static_cast<uint8_t>(static_cast<float>(p[i + 3] / 257.0));

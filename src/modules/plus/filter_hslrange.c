@@ -1,6 +1,6 @@
 /*
  * filter_hslrange.c
- * Copyright (C) 2024-2025 Meltytech, LLC
+ * Copyright (C) 2024-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or modify
  * it under the terms of the GNU Lesser General Public License as published by
@@ -25,10 +25,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
-
 typedef struct
 {
     mlt_filter filter;
@@ -47,15 +43,6 @@ typedef struct
     float s_scale;
     float l_scale;
 } sliced_desc;
-
-static inline long fast_lrint_d(double x)
-{
-#if defined(__SSE2__)
-    return (long) _mm_cvtsd_si32(_mm_set_sd(x));
-#else
-    return lrint(x);
-#endif
-}
 
 static inline int adjust_pixel(float *r,
                                float *g,
@@ -198,9 +185,9 @@ static int sliced_proc(int id, int index, int jobs, void *data)
                              h_shift,
                              s_scale,
                              l_scale)) {
-                sample[0] = (uint8_t) fast_lrint_d((double) r * 255.0);
-                sample[1] = (uint8_t) fast_lrint_d((double) g * 255.0);
-                sample[2] = (uint8_t) fast_lrint_d((double) b * 255.0);
+                sample[0] = (uint8_t) lrint((double) r * 255.0);
+                sample[1] = (uint8_t) lrint((double) g * 255.0);
+                sample[2] = (uint8_t) lrint((double) b * 255.0);
             }
         }
         break;
@@ -229,9 +216,9 @@ static int sliced_proc(int id, int index, int jobs, void *data)
                              h_shift,
                              s_scale,
                              l_scale)) {
-                sample[0] = (uint8_t) fast_lrint_d((double) r * 255.0);
-                sample[1] = (uint8_t) fast_lrint_d((double) g * 255.0);
-                sample[2] = (uint8_t) fast_lrint_d((double) b * 255.0);
+                sample[0] = (uint8_t) lrint((double) r * 255.0);
+                sample[1] = (uint8_t) lrint((double) g * 255.0);
+                sample[2] = (uint8_t) lrint((double) b * 255.0);
             }
         }
         break;
@@ -260,9 +247,9 @@ static int sliced_proc(int id, int index, int jobs, void *data)
                              h_shift,
                              s_scale,
                              l_scale)) {
-                sample[0] = (uint16_t) fast_lrint_d((double) r * 65535.0);
-                sample[1] = (uint16_t) fast_lrint_d((double) g * 65535.0);
-                sample[2] = (uint16_t) fast_lrint_d((double) b * 65535.0);
+                sample[0] = (uint16_t) lrint((double) r * 65535.0);
+                sample[1] = (uint16_t) lrint((double) g * 65535.0);
+                sample[2] = (uint16_t) lrint((double) b * 65535.0);
             }
         }
         break;

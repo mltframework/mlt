@@ -1,7 +1,7 @@
 //interp.c
 /*
  * Copyright (C) 2010 Marko Cebokli   http://lea.hamradio.si/~s57uuu
- * Copyright (C) 2010-2025 Meltytech, LLC
+ * Copyright (C) 2010-2026 Meltytech, LLC
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
