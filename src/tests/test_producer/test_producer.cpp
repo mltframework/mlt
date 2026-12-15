@@ -124,6 +124,7 @@ private Q_SLOTS:
         std::unique_ptr<Properties> producers(m_repo->producers());
         QVERIFY(producers != nullptr);
 
+        const QByteArray longExt = QByteArray("/.all.") + QByteArray(1100, 'A');
         const QList<QByteArray> unsafeResources = {
             "%n",
             "%n?begin=1234",
@@ -139,6 +140,7 @@ private Q_SLOTS:
             "100%%",
             "foo%",
             "begin=%d?foo",
+            longExt,
         };
 
         int testedProducers = 0;

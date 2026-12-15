@@ -353,18 +353,24 @@ static int load_folder(producer_pixbuf self, mlt_properties properties, const ch
     int result = 0;
 
     // Obtain filenames with folder
-    if (strstr(filename, "/.all.") != NULL) {
+    if (filename && strstr(filename, "/.all.") != NULL) {
         char wildcard[1024];
         char *dir_name = strdup(filename);
+        if (!dir_name)
+            return result;
         char *extension = strrchr(dir_name, '.');
+        int n = snprintf(wildcard, sizeof(wildcard), "*%s", extension);
 
-        *(strstr(dir_name, "/.all.") + 1) = '\0';
-        sprintf(wildcard, "*%s", extension);
-
-        mlt_properties_dir_list(self->filenames, dir_name, wildcard, 1);
-
+        if (n > 0 && n < (int) sizeof(wildcard)) {
+            *(strstr(dir_name, "/.all.") + 1) = '\0';
+            mlt_properties_dir_list(self->filenames, dir_name, wildcard, 1);
+            result = 1;
+        } else {
+            mlt_log_warning(MLT_PRODUCER_SERVICE(&self->parent),
+                            "file extension too long: %s\n",
+                            filename);
+        }
         free(dir_name);
-        result = 1;
     }
     return result;
 }
