@@ -226,7 +226,7 @@ static void obscure_render(uint8_t *image, int width, int height, struct geometr
     if (area_w <= 1 || area_h <= 1 || mw <= 0 || mh <= 0)
         return;
 
-    int tile_rows = (area_h + mh - 1) / mh;
+    int tile_rows = 1 + (area_h - 1) / mh;
     obscure_slice_desc desc = {
         .base = image + area_y * width * 2 + area_x * 2,
         .stride = width << 1,
