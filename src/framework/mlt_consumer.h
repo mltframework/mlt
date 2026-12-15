@@ -45,6 +45,10 @@
  * render thread, defaults to 25
  * \properties \em prefill the number of frames to render before commencing
  * output when real_time <> 0, defaults to the size of buffer
+ * \properties \em paused_prefill the number of forward frames to prefill in
+ * the background while paused at rest (0 disables, clamped to buffer), defaults to 0
+ * \properties \em paused_prefill_delay delay in milliseconds after pausing or
+ * scrubbing before paused prefill begins, defaults to 500
  * \properties \em drop_max the maximum number of consecutively dropped frames, defaults to 5
  * \properties \em frequency the audio sample rate to use in Hertz, defaults to 48000
  * \properties \em channels the number of audio channels to use, defaults to 2

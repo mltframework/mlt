@@ -20,12 +20,14 @@
 #include "common.h"
 
 #include <SDL.h>
+#include <errno.h>
 #include <framework/mlt_consumer.h>
 #include <framework/mlt_deque.h>
 #include <framework/mlt_factory.h>
 #include <framework/mlt_filter.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_log.h>
+#include <framework/mlt_producer.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -644,6 +646,8 @@ static void *consumer_thread(void *arg)
                 // Calculate the next playtime
                 playtime += duration;
             } else if (self->running) {
+                int paused_prefill = mlt_properties_get_int(consumer_props, "paused_prefill");
+                int prefill_triggered = 0;
                 pthread_mutex_lock(&self->refresh_mutex);
                 consumer_play_video(self, frame);
                 mlt_frame_close(frame);
@@ -652,7 +656,31 @@ static void *consumer_thread(void *arg)
                 // Wait for a refresh, but not past a stop: consumer_stop() clears
                 // running and broadcasts, which is lost if it lands before this wait.
                 while (self->running && self->refresh_count <= 0) {
-                    pthread_cond_wait(&self->refresh_cond, &self->refresh_mutex);
+                    if (paused_prefill > 0 && !prefill_triggered) {
+                        int delay_ms = mlt_properties_get_int(consumer_props,
+                                                              "paused_prefill_delay");
+                        if (delay_ms <= 0)
+                            delay_ms = 500;
+                        struct timeval now;
+                        struct timespec tm;
+                        gettimeofday(&now, NULL);
+                        int64_t usec = (int64_t) now.tv_usec + (int64_t) delay_ms * 1000;
+                        tm.tv_sec = now.tv_sec + usec / 1000000;
+                        tm.tv_nsec = (usec % 1000000) * 1000;
+                        int rc = pthread_cond_timedwait(&self->refresh_cond,
+                                                        &self->refresh_mutex,
+                                                        &tm);
+                        if (rc == ETIMEDOUT && self->running && self->refresh_count <= 0) {
+                            prefill_triggered = 1;
+                            pthread_mutex_unlock(&self->refresh_mutex);
+                            mlt_events_fire(consumer_props,
+                                            "consumer-paused-prefill",
+                                            mlt_event_data_none());
+                            pthread_mutex_lock(&self->refresh_mutex);
+                        }
+                    } else {
+                        pthread_cond_wait(&self->refresh_cond, &self->refresh_mutex);
+                    }
                 }
                 pthread_mutex_unlock(&self->refresh_mutex);
             }
@@ -664,7 +692,17 @@ static void *consumer_thread(void *arg)
                 //					mlt_consumer_purge( consumer );
                 //				last_position = mlt_frame_get_position( frame );
             } else if (speed == 0.0) {
-                mlt_consumer_purge(consumer);
+                mlt_service prod_service = mlt_service_producer(MLT_CONSUMER_SERVICE(consumer));
+                int resume_prefill = mlt_properties_get_int(consumer_props, "_paused_prefill_ready")
+                                     && prod_service
+                                     && mlt_producer_get_speed(MLT_PRODUCER(prod_service)) == 1.0;
+                if (resume_prefill) {
+                    pthread_mutex_lock(&self->video_mutex);
+                    self->is_purge = 0;
+                    pthread_mutex_unlock(&self->video_mutex);
+                } else {
+                    mlt_consumer_purge(consumer);
+                }
             }
         }
     }
