@@ -2140,10 +2140,14 @@ static int seek_video(producer_avformat self,
                               self->video_expected,
                               self->last_position);
 
-                // Seek to the timestamp
-                self->video_codec->skip_loop_filter = AVDISCARD_NONREF;
-                if (self->video_codec->has_b_frames && req_position > 0)
-                    self->video_codec->skip_frame = AVDISCARD_NONREF;
+                // Seek to the timestamp. Do not discard non-reference frames during
+                // keyframe scrubbing so a frame-threaded decoder retains B-frames
+                // after the keyframe in case the scrub releases on one of them.
+                if (!scrub_keyframe) {
+                    self->video_codec->skip_loop_filter = AVDISCARD_NONREF;
+                    if (self->video_codec->has_b_frames && req_position > 0)
+                        self->video_codec->skip_frame = AVDISCARD_NONREF;
+                }
                 av_seek_frame(context, self->video_index, timestamp, AVSEEK_FLAG_BACKWARD);
 
                 // flush any pictures still in decode buffer

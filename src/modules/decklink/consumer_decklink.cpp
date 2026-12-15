@@ -411,8 +411,10 @@ protected:
                 r = d->m_op_res = need_preroll;
                 break;
 
-            case OP_REFRESH:
+            case OP_REFRESH: {
+                mlt_properties consumer_props = MLT_CONSUMER_PROPERTIES(d->getConsumer());
                 if (d->producerSpeed() != 0.0) {
+                    mlt_properties_set_int(consumer_props, "refresh", 0);
                     need_preroll = d->beginResume();
                     r = d->m_op_res = need_preroll;
                     break;
@@ -426,11 +428,13 @@ protected:
                     }
                     d->m_refresh--;
                     pthread_mutex_unlock(&d->m_op_arg_mutex);
+                    mlt_properties_set_int(consumer_props, "refresh", 0);
                     d->pullAndPresent();
                     r = 1;
                 }
                 d->m_op_res = r;
                 break;
+            }
             };
 
             pthread_mutex_lock(&d->m_op_arg_mutex);
@@ -569,6 +573,7 @@ protected:
         pthread_mutex_lock(&m_op_arg_mutex);
         m_refresh = 0;
         pthread_mutex_unlock(&m_op_arg_mutex);
+        mlt_properties_set_int(consumer_props, "refresh", 0);
 
         pthread_mutex_lock(&m_aqueue_lock);
         while (mlt_frame frame = (mlt_frame) mlt_deque_pop_back(m_aqueue))
@@ -679,6 +684,7 @@ protected:
         pthread_mutex_lock(&m_op_arg_mutex);
         m_refresh = 0;
         pthread_mutex_unlock(&m_op_arg_mutex);
+        mlt_properties_set_int(properties, "refresh", 0);
 
         // Set the running state
         m_running = true;
@@ -1370,8 +1376,11 @@ static void on_property_changed(void *, mlt_consumer consumer, mlt_event_data ev
             mlt_event_block(
                 (mlt_event) mlt_properties_get_data(properties, "list-devices-event", nullptr));
         } else if (!strcmp(name, "refresh")) {
-            auto *decklink = (DeckLinkConsumer *) consumer->child;
-            decklink->refresh();
+            // Clearing refresh writes 0 and must not trigger another refresh.
+            if (mlt_properties_get_int(properties, "refresh")) {
+                auto *decklink = (DeckLinkConsumer *) consumer->child;
+                decklink->refresh();
+            }
             return;
         } else {
             return;

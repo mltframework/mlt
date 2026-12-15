@@ -937,7 +937,7 @@ private Q_SLOTS:
         Producer scrub(profile, "avformat", clipPath.toUtf8().constData());
         QVERIFY(scrub.is_valid());
         scrub.set_speed(0.0);
-        scrub.set("video_cache", 0);
+        scrub.set("noimagecache", 1);
 
         // Reverse seek across every frame (tests I, P, and B frame targets).
         for (int i = kFrames - 1; i >= 0; --i) {
@@ -1042,6 +1042,16 @@ private Q_SLOTS:
         QCOMPARE(hashFrame(scrub, 35, false), truth[35]);
         // Seeking back to 20 with scrub_keyframe=0 decodes exact frame 20 (no stale cache).
         QCOMPARE(hashFrame(scrub, 20, false), truth[20]);
+        // Scrubbing into GOP [30..44] and releasing backward on B-frames right after keyframe 30
+        // must not return a later frame due to non-reference frame discarding during keyframe scrub.
+        QCOMPARE(hashFrame(scrub, 40, true), truth[30]);
+        QCOMPARE(hashFrame(scrub, 31, false), truth[31]);
+        // Forward scrub within the same GOP reuses exact frame 31 without jumping backward to 30.
+        QCOMPARE(hashFrame(scrub, 40, true), truth[31]);
+        QCOMPARE(hashFrame(scrub, 32, false), truth[32]);
+        // Fresh keyframe scrub into GOP [45..54] followed by release on uncached B-frame 47.
+        QCOMPARE(hashFrame(scrub, 50, true), truth[45]);
+        QCOMPARE(hashFrame(scrub, 47, false), truth[47]);
     }
 };
 

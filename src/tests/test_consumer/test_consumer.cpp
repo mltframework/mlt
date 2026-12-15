@@ -16,6 +16,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <atomic>
 #include <QElapsedTimer>
 #include <QThread>
 #include <QtTest>
@@ -61,6 +62,58 @@ private:
         }
         mlt_producer_prepare_next(self);
         return 0;
+    }
+
+    static int startupPurgeGetFrame(mlt_producer self, mlt_frame_ptr frame, int index)
+    {
+        (void) index;
+        mlt_properties props = MLT_PRODUCER_PROPERTIES(self);
+        mlt_position pos = mlt_producer_position(self);
+        *frame = mlt_frame_init(MLT_PRODUCER_SERVICE(self));
+        mlt_frame_set_position(*frame, pos);
+        if (mlt_properties_get_int(props, "_purge_on_first")) {
+            mlt_properties_set_int(props, "_purge_on_first", 0);
+            mlt_consumer consumer = static_cast<mlt_consumer>(
+                mlt_properties_get_data(props, "_purge_consumer", NULL));
+            mlt_producer_seek(self, 50);
+            if (consumer)
+                mlt_consumer_purge(consumer);
+        }
+        mlt_producer_prepare_next(self);
+        return 0;
+    }
+
+    static int stalePrefillRequestGetFrame(mlt_producer self, mlt_frame_ptr frame, int index)
+    {
+        (void) index;
+        mlt_properties props = MLT_PRODUCER_PROPERTIES(self);
+        auto *fetches = static_cast<std::atomic<int> *>(
+            mlt_properties_get_data(props, "_fetch_count", NULL));
+        int count = fetches ? ++(*fetches) : 0;
+        mlt_position pos = mlt_producer_position(self);
+        *frame = mlt_frame_init(MLT_PRODUCER_SERVICE(self));
+        mlt_frame_set_position(*frame, pos);
+        if (count == 2) {
+            mlt_consumer consumer = static_cast<mlt_consumer>(
+                mlt_properties_get_data(props, "_test_consumer", NULL));
+            if (consumer) {
+                mlt_events_fire(MLT_CONSUMER_PROPERTIES(consumer),
+                                "consumer-paused-prefill",
+                                mlt_event_data_none());
+            }
+            mlt_producer_set_speed(self, 1.0);
+            mlt_properties_set_int(MLT_FRAME_PROPERTIES(*frame), "_force_speed_1", 1);
+        }
+        mlt_producer_prepare_next(self);
+        return 0;
+    }
+
+    static mlt_frame forceSpeedFilterProcess(mlt_filter filter, mlt_frame frame)
+    {
+        (void) filter;
+        if (mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "_force_speed_1"))
+            mlt_properties_set_double(MLT_FRAME_PROPERTIES(frame), "_speed", 1.0);
+        return frame;
     }
 
     static mlt_consumer createMockConsumer(Profile &profile)
@@ -616,6 +669,149 @@ private Q_SLOTS:
         mlt_consumer_stop(consumer);
         mlt_consumer_close(consumer);
         mlt_producer_close(producer);
+    }
+
+    void WorkerStartupPurgeDiscardsStaleFrame()
+    {
+        Profile profile("atsc_720p_25");
+        mlt_producer producer = mlt_producer_new(profile.get_profile());
+        QVERIFY(producer != nullptr);
+        producer->get_frame = startupPurgeGetFrame;
+        mlt_properties pprops = MLT_PRODUCER_PROPERTIES(producer);
+        mlt_properties_set_int(pprops, "length", 100);
+        mlt_producer_set_in_and_out(producer, 0, 99);
+        mlt_producer_set_speed(producer, 0.0);
+        mlt_producer_seek(producer, 0);
+
+        mlt_consumer consumer = createMockConsumer(profile);
+        QVERIFY(consumer != nullptr);
+        mlt_properties props = MLT_CONSUMER_PROPERTIES(consumer);
+        mlt_properties_set_int(props, "real_time", 2);
+        mlt_properties_set_int(props, "buffer", 10);
+        mlt_properties_set_int(props, "prefill", 2);
+        mlt_properties_set_int(props, "audio_off", 1);
+        mlt_properties_set_int(props, "video_off", 1);
+
+        mlt_properties_set_data(pprops, "_purge_consumer", consumer, 0, NULL, NULL);
+        mlt_properties_set_int(pprops, "_purge_on_first", 1);
+
+        QCOMPARE(mlt_consumer_connect(consumer, MLT_PRODUCER_SERVICE(producer)), 0);
+        QCOMPARE(mlt_consumer_start(consumer), 0);
+
+        // A seek+purge during startup fill must discard the stale in-flight frame at 0.
+        mlt_frame first = mlt_consumer_rt_frame(consumer);
+        QVERIFY(first == nullptr);
+
+        mlt_frame second = mlt_consumer_rt_frame(consumer);
+        QVERIFY(second != nullptr);
+        QCOMPARE(mlt_frame_get_position(second), 50);
+        QCOMPARE(mlt_properties_get_int(MLT_FRAME_PROPERTIES(second), "rendered"), 1);
+        mlt_frame_close(second);
+
+        mlt_consumer_stop(consumer);
+        mlt_consumer_close(consumer);
+        mlt_producer_close(producer);
+    }
+
+    void PausedPrefillStaleRequestDoesNotBypassBufferLimit()
+    {
+        Profile profile("atsc_720p_25");
+        mlt_producer producer = mlt_producer_new(profile.get_profile());
+        QVERIFY(producer != nullptr);
+        producer->get_frame = stalePrefillRequestGetFrame;
+        mlt_properties pprops = MLT_PRODUCER_PROPERTIES(producer);
+        mlt_properties_set_int(pprops, "length", 100);
+        mlt_properties_set(pprops, "eof", "loop");
+        mlt_producer_set_in_and_out(producer, 0, 99);
+        mlt_producer_set_speed(producer, 0.0);
+        mlt_producer_seek(producer, 0);
+
+        mlt_filter filter = mlt_filter_new();
+        QVERIFY(filter != nullptr);
+        filter->process = forceSpeedFilterProcess;
+        QCOMPARE(mlt_producer_attach(producer, filter), 0);
+
+        mlt_consumer consumer = createMockConsumer(profile);
+        QVERIFY(consumer != nullptr);
+        mlt_properties props = MLT_CONSUMER_PROPERTIES(consumer);
+        mlt_properties_set_int(props, "real_time", 1);
+        mlt_properties_set_int(props, "buffer", 4);
+        mlt_properties_set_int(props, "prefill", 1);
+        mlt_properties_set_int(props, "paused_prefill", 4);
+        mlt_properties_set_int(props, "audio_off", 1);
+        mlt_properties_set_int(props, "video_off", 1);
+
+        std::atomic<int> fetches{0};
+        mlt_properties_set_data(pprops, "_fetch_count", &fetches, 0, NULL, NULL);
+        mlt_properties_set_data(pprops, "_test_consumer", consumer, 0, NULL, NULL);
+
+        QCOMPARE(mlt_consumer_connect(consumer, MLT_PRODUCER_SERVICE(producer)), 0);
+        QCOMPARE(mlt_consumer_start(consumer), 0);
+
+        // Fetch initial paused frame so the read-ahead thread advances to fetch #2,
+        // which triggers paused_prefill_requested right as playback resumes.
+        mlt_frame paused = mlt_consumer_rt_frame(consumer);
+        QVERIFY(paused != nullptr);
+        mlt_frame_close(paused);
+
+        QThread::msleep(100);
+        // Queue must stay bounded by buffer (+1 in-flight +1 consumed), not grow unboundedly.
+        QVERIFY2(fetches.load() <= 10,
+                 qPrintable(QStringLiteral("Unbounded read-ahead fetches: %1").arg(fetches.load())));
+
+        mlt_consumer_stop(consumer);
+        mlt_consumer_close(consumer);
+        mlt_filter_close(filter);
+        mlt_producer_close(producer);
+    }
+
+    void PausedPrefillReprefillAtNewPositionSingleThread()
+    {
+        Profile profile("atsc_720p_25");
+        Producer producer(profile, "color", "teal");
+        QVERIFY(producer.is_valid());
+        producer.set("length", 100);
+        producer.set_in_and_out(0, 99);
+        producer.set_speed(0.0);
+        producer.seek(10);
+
+        mlt_consumer consumer = createMockConsumer(profile);
+        QVERIFY(consumer != nullptr);
+        mlt_properties props = MLT_CONSUMER_PROPERTIES(consumer);
+        mlt_properties_set_int(props, "real_time", 1);
+        mlt_properties_set_int(props, "buffer", 20);
+        mlt_properties_set_int(props, "prefill", 4);
+        mlt_properties_set_int(props, "paused_prefill", 6);
+        mlt_properties_set_int(props, "audio_off", 1);
+
+        QCOMPARE(mlt_consumer_connect(consumer, producer.get_service()), 0);
+        QCOMPARE(mlt_consumer_start(consumer), 0);
+
+        mlt_frame paused = mlt_consumer_rt_frame(consumer);
+        QVERIFY(paused != nullptr);
+        mlt_frame_close(paused);
+
+        mlt_events_fire(props, "consumer-paused-prefill", mlt_event_data_none());
+        QVERIFY(waitForReady(consumer));
+        QThread::msleep(50);
+
+        // Seek to a new position without purging and trigger prefill again.
+        producer.seek(30);
+        mlt_events_fire(props, "consumer-paused-prefill", mlt_event_data_none());
+        QVERIFY(waitForReady(consumer));
+        QThread::msleep(50);
+
+        producer.set_speed(1.0);
+        for (int i = 0; i < 6; ++i) {
+            mlt_frame f = mlt_consumer_rt_frame(consumer);
+            QVERIFY(f != nullptr);
+            QCOMPARE(mlt_frame_get_position(f), 30 + i);
+            QCOMPARE(mlt_properties_get_int(MLT_FRAME_PROPERTIES(f), "rendered"), 1);
+            mlt_frame_close(f);
+        }
+
+        mlt_consumer_stop(consumer);
+        mlt_consumer_close(consumer);
     }
 };
 

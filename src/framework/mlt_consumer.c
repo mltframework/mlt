@@ -983,6 +983,8 @@ static void *consumer_read_ahead_thread(void *arg)
 
         // Put the current frame into the queue
         pthread_mutex_lock(&priv->queue_mutex);
+        if (priv->speed != 0)
+            priv->paused_prefill_requested = 0;
         while (priv->ahead && frame && mlt_deque_count(priv->queue) >= buffer
                && !priv->paused_prefill_requested)
             pthread_cond_wait(&priv->queue_cond, &priv->queue_mutex);
@@ -1081,9 +1083,18 @@ static void *consumer_read_ahead_thread(void *arg)
             priv->paused_prefill_handoff = 0;
             mlt_position next_pos = priv->paused_prefill_next;
             mlt_position pstart = priv->paused_prefill_start;
+            int sync_ready = 0;
+            if (!handoff && (priv->paused_prefill_active || priv->paused_prefill_ready)) {
+                priv->paused_prefill_active = 0;
+                priv->paused_prefill_ready = 0;
+                sync_ready = 1;
+            }
+            int retry_prefill = !handoff && priv->paused_prefill_requested && priv->speed == 0;
             if (priv->is_purge)
                 priv->is_purge = 0;
             pthread_mutex_unlock(&priv->queue_mutex);
+            if (sync_ready)
+                sync_paused_prefill_ready(self);
 
             if (handoff && producer && priv->ahead) {
                 mlt_producer_seek(producer, next_pos);
@@ -1094,6 +1105,8 @@ static void *consumer_read_ahead_thread(void *arg)
                 time_process = 0;
                 count = 0;
                 gettimeofday(&ante, NULL);
+            } else if (retry_prefill && priv->ahead) {
+                continue;
             }
         } else {
             if (frame) {
@@ -1451,6 +1464,7 @@ static void consumer_work_start(mlt_consumer self)
     // If we always start from the head, then we may likely not complete processing
     // before the frame is played out.
     priv->process_head = 0;
+    priv->is_purge = 0;
 
     // Create the queues
     priv->queue = mlt_deque_init();
@@ -1680,6 +1694,11 @@ static void worker_queue_frame(consumer_private *priv, mlt_frame frame)
     int speed = frame_speed_class(frame);
 
     pthread_mutex_lock(&priv->queue_mutex);
+    if (priv->is_purge) {
+        mlt_frame_close(frame);
+        pthread_mutex_unlock(&priv->queue_mutex);
+        return;
+    }
     mlt_deque_push_back(priv->queue, frame);
     priv->speed = speed;
     if (speed == 0) {
@@ -1855,14 +1874,24 @@ static void on_consumer_paused_prefill(mlt_properties owner,
             return;
 
         pthread_mutex_lock(&priv->queue_mutex);
+        int sync_ready = 0;
         if (priv->ahead && priv->speed == 0
             && (!priv->paused_prefill_active || priv->paused_prefill_start != start_pos)) {
+            if (priv->paused_prefill_active) {
+                while (mlt_deque_count(priv->queue))
+                    mlt_frame_close(mlt_deque_pop_back(priv->queue));
+                priv->paused_prefill_active = 0;
+                priv->paused_prefill_ready = 0;
+                sync_ready = 1;
+            }
             priv->paused_prefill_requested = 1;
             priv->paused_prefill_start = start_pos;
             priv->paused_prefill_next = start_pos;
             pthread_cond_broadcast(&priv->queue_cond);
         }
         pthread_mutex_unlock(&priv->queue_mutex);
+        if (sync_ready)
+            sync_paused_prefill_ready(self);
     } else if (abs(priv->real_time) > 1) {
         int threads = abs(priv->real_time);
         int buffer = mlt_properties_get_int(properties, "_buffer");
@@ -1886,12 +1915,16 @@ static void on_consumer_paused_prefill(mlt_properties owner,
         }
         while (mlt_deque_count(priv->queue))
             mlt_frame_close(mlt_deque_pop_back(priv->queue));
+        int clear_ready = priv->paused_prefill_ready;
         priv->is_purge = 0;
         priv->process_head = 0;
         priv->paused_prefill_active = 1;
+        priv->paused_prefill_ready = 0;
         priv->paused_prefill_start = start_pos;
         priv->paused_prefill_next = start_pos;
         pthread_mutex_unlock(&priv->queue_mutex);
+        if (clear_ready)
+            sync_paused_prefill_ready(self);
 
         int queued = 0;
         while (priv->ahead && queued < target && paused_prefill_can_fetch(producer, fetch_pos)) {
@@ -1973,7 +2006,7 @@ static mlt_frame worker_get_frame(mlt_consumer self, mlt_properties properties)
 
         // Fill the work queue.
         int i = buffer;
-        while (priv->ahead && i--) {
+        while (priv->ahead && !priv->is_purge && i--) {
             frame = mlt_consumer_get_frame(self);
             if (frame) {
                 // Process the audio
@@ -1998,21 +2031,55 @@ static mlt_frame worker_get_frame(mlt_consumer self, mlt_properties properties)
         // Nothing queues more while this waits, so only wait while a worker
         // still has a queued frame to start or finish. The check holds
         // done_mutex so a worker cannot broadcast between check and wait.
-        while (priv->ahead) {
+        while (priv->ahead && !priv->is_purge) {
             pthread_mutex_lock(&priv->done_mutex);
-            if (!priv->ahead || !worker_prefill_pending(self, prefill)) {
+            if (!priv->ahead || priv->is_purge || !worker_prefill_pending(self, prefill)) {
                 pthread_mutex_unlock(&priv->done_mutex);
                 break;
             }
             pthread_cond_wait(&priv->done_cond, &priv->done_mutex);
             pthread_mutex_unlock(&priv->done_mutex);
         }
-        // Leave process_head at 0 when the prefill ended on a paused frame.
-        if (priv->speed != 0) {
+        // Leave process_head at 0 when the prefill ended on a paused frame or purge.
+        pthread_mutex_lock(&priv->queue_mutex);
+        if (priv->speed != 0 && !priv->is_purge) {
             priv->process_head = threads;
             priv->preroll = 0;
         } else {
             priv->preroll = 1;
+        }
+        pthread_mutex_unlock(&priv->queue_mutex);
+    } else {
+        // Consume a purge raised between worker_get_frame() calls before
+        // fetching replacement frames, and check if we are resuming from paused prefill.
+        pthread_mutex_lock(&priv->queue_mutex);
+        priv->is_purge = 0;
+        if (priv->paused_prefill_active) {
+            mlt_service prod_service = mlt_service_producer(MLT_CONSUMER_SERVICE(self));
+            mlt_producer producer = prod_service ? MLT_PRODUCER(prod_service) : NULL;
+            int hit = producer && mlt_producer_get_speed(producer) == 1.0
+                      && mlt_producer_position(producer) == priv->paused_prefill_start
+                      && mlt_deque_count(priv->queue) > 0;
+            mlt_position next_pos = priv->paused_prefill_next;
+            priv->paused_prefill_active = 0;
+            priv->paused_prefill_ready = 0;
+            if (hit) {
+                priv->speed = 1;
+                priv->preroll = 1;
+                priv->process_head = 0;
+                pthread_mutex_unlock(&priv->queue_mutex);
+                sync_paused_prefill_ready(self);
+                mlt_producer_seek(producer, next_pos);
+            } else {
+                while (mlt_deque_count(priv->queue))
+                    mlt_frame_close(mlt_deque_pop_back(priv->queue));
+                priv->preroll = 1;
+                priv->process_head = 0;
+                pthread_mutex_unlock(&priv->queue_mutex);
+                sync_paused_prefill_ready(self);
+            }
+        } else {
+            pthread_mutex_unlock(&priv->queue_mutex);
         }
     }
 
@@ -2024,38 +2091,7 @@ static mlt_frame worker_get_frame(mlt_consumer self, mlt_properties properties)
     if (!priv->ahead)
         return NULL;
 
-    // Check if we are resuming from paused prefill.
-    pthread_mutex_lock(&priv->queue_mutex);
-    priv->is_purge = 0;
-    if (priv->paused_prefill_active) {
-        mlt_service prod_service = mlt_service_producer(MLT_CONSUMER_SERVICE(self));
-        mlt_producer producer = prod_service ? MLT_PRODUCER(prod_service) : NULL;
-        int hit = producer && mlt_producer_get_speed(producer) == 1.0
-                  && mlt_producer_position(producer) == priv->paused_prefill_start
-                  && mlt_deque_count(priv->queue) > 0;
-        mlt_position next_pos = priv->paused_prefill_next;
-        priv->paused_prefill_active = 0;
-        priv->paused_prefill_ready = 0;
-        if (hit) {
-            priv->speed = 1;
-            priv->preroll = 1;
-            priv->process_head = 0;
-            pthread_mutex_unlock(&priv->queue_mutex);
-            sync_paused_prefill_ready(self);
-            mlt_producer_seek(producer, next_pos);
-        } else {
-            while (mlt_deque_count(priv->queue))
-                mlt_frame_close(mlt_deque_pop_back(priv->queue));
-            priv->preroll = 1;
-            priv->process_head = 0;
-            pthread_mutex_unlock(&priv->queue_mutex);
-            sync_paused_prefill_ready(self);
-        }
-    } else {
-        pthread_mutex_unlock(&priv->queue_mutex);
-    }
-
-    while (priv->ahead && mlt_deque_count(priv->queue) < buffer) {
+    while (priv->ahead && !priv->is_purge && mlt_deque_count(priv->queue) < buffer) {
         frame = mlt_consumer_get_frame(self);
         if (frame) {
             // Process the audio
@@ -2120,11 +2156,11 @@ static mlt_frame worker_get_frame(mlt_consumer self, mlt_properties properties)
     // Get the frame from the queue.
     pthread_mutex_lock(&priv->queue_mutex);
     frame = mlt_deque_pop_front(priv->queue);
-    pthread_mutex_unlock(&priv->queue_mutex);
-    if (!frame) {
+    if (!frame)
         priv->is_purge = 0;
+    pthread_mutex_unlock(&priv->queue_mutex);
+    if (!frame)
         return frame;
-    }
 
     // Adapt the worker process head to the runtime conditions.
     if (priv->real_time > 0) {
@@ -2169,8 +2205,12 @@ static mlt_frame worker_get_frame(mlt_consumer self, mlt_properties properties)
             mlt_log_verbose(MLT_CONSUMER_SERVICE(self), "dropped video frame %d\n", dropped);
         }
     }
-    if (priv->is_purge) {
+    pthread_mutex_lock(&priv->queue_mutex);
+    int purged = priv->is_purge;
+    if (purged)
         priv->is_purge = 0;
+    pthread_mutex_unlock(&priv->queue_mutex);
+    if (purged) {
         mlt_frame_close(frame);
         return NULL;
     }
@@ -2250,6 +2290,8 @@ mlt_frame mlt_consumer_rt_frame(mlt_consumer self)
                 }
                 pthread_cond_broadcast(&priv->queue_cond);
             }
+        } else if (priv->paused_prefill_requested) {
+            priv->paused_prefill_requested = 0;
         }
         mlt_log_timings_begin();
         while (priv->ahead && mlt_deque_count(priv->queue) < size) {
