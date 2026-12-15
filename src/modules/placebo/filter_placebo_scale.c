@@ -234,6 +234,13 @@ static int filter_get_image(mlt_frame frame,
     mlt_properties_set_int(properties, "resize_width", out_w);
     mlt_properties_set_int(properties, "resize_height", out_h);
     mlt_properties_set_int(properties, "distort", 0);
+    if (have_aspect) {
+        /* Match filter_rescale.c: request the producer's native dimensions so
+           vector producers like glaxnimate render at full size instead of
+           clipping to the output dimensions. */
+        *width = aspect_w;
+        *height = aspect_h;
+    }
     if (has_rotate) {
         /* Defer to downstream placebo.rect so it can scale and rotate directly
            from the native resolution without viewport clipping or letterbox
