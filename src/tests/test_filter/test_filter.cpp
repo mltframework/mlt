@@ -16,6 +16,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <mlt++/Mlt.h>
@@ -48,6 +49,143 @@ public:
     }
 
 private Q_SLOTS:
+    void LiftGammaGainMatchesOriginalFormula_data()
+    {
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<int>("preset");
+        for (const QSize &size : {QSize(5, 3), QSize(17, 9), QSize(256, 256)}) {
+            for (int preset = 0; preset < 6; preset++) {
+                QByteArray name = QByteArray::number(size.width()) + "x"
+                                  + QByteArray::number(size.height()) + "-"
+                                  + QByteArray::number(preset);
+                QTest::newRow(name.constData()) << size << preset;
+            }
+        }
+    }
+
+    void LiftGammaGainMatchesOriginalFormula()
+    {
+        QFETCH(QSize, size);
+        QFETCH(int, preset);
+        Profile profile("dv_ntsc");
+        FilterPtr filter(mlt_factory_filter(profile.get_profile(), "lift_gamma_gain", nullptr),
+                         mlt_filter_close);
+        QVERIFY(filter);
+        mlt_filter_set_in_and_out(filter.get(), 0, 99);
+        mlt_properties properties = MLT_FILTER_PROPERTIES(filter.get());
+        const char *names[] = {"lift_r",
+                               "lift_g",
+                               "lift_b",
+                               "gamma_r",
+                               "gamma_g",
+                               "gamma_b",
+                               "gain_r",
+                               "gain_g",
+                               "gain_b"};
+        double values[] = {0.1, 0.03, 0.15, 0.85, 1.1, 1.25, 0.9, 1.02, 1.15};
+        for (int group = 0; group < 3; group++) {
+            int offset = group * 3;
+            if (preset == 1 || preset == 2)
+                values[offset + 1] = values[offset];
+            if (preset == 1 || preset == 3)
+                values[offset + 2] = values[offset];
+            if (preset == 4)
+                values[offset + 2] = values[offset + 1];
+        }
+        const char *animations[] = {"0=0.01;37=0.04;99=0.12",
+                                    "0=0.03;37=0.04;99=0.15",
+                                    "0=0.01;37=0.04;99=0.18",
+                                    "0=0.8;37=1.1;99=1.2",
+                                    "0=0.9;37=1.1;99=1.1",
+                                    "0=0.8;37=1.1;99=0.9",
+                                    "0=0.9;37=1;99=1.1",
+                                    "0=1.1;37=1;99=0.9",
+                                    "0=0.9;37=1;99=1.15"};
+        for (int i = 0; i < 9; i++) {
+            if (preset == 5)
+                mlt_properties_set(properties, names[i], animations[i]);
+            else
+                mlt_properties_set_double(properties, names[i], values[i]);
+        }
+        const int guard = 16;
+        const int pixels = size.width() * size.height();
+        for (int position : {0, 37, 99, 0}) {
+            double parameters[9];
+            for (int i = 0; i < 9; i++)
+                parameters[i] = mlt_properties_anim_get_double(properties, names[i], position, 100);
+            for (mlt_image_format format :
+                 {mlt_image_rgb, mlt_image_rgba64, mlt_image_rgba, mlt_image_rgba64}) {
+                bool wide = format == mlt_image_rgba64;
+                int channels = format == mlt_image_rgb ? 3 : 4;
+                int imageSize = pixels * channels * (wide ? 2 : 1);
+                int maximum = wide ? 65535 : 255;
+                QByteArray image(imageSize + guard * 2, '\x5a');
+                QByteArray alpha(pixels + guard * 2, '\x69');
+                auto setSample = [&](QByteArray &buffer, int index, int value) {
+                    if (wide)
+                        reinterpret_cast<uint16_t *>(buffer.data() + guard)[index] = value;
+                    else
+                        buffer[guard + index] = char(value);
+                };
+                for (int i = 0; i < pixels; i++) {
+                    for (int channel = 0; channel < channels; channel++)
+                        setSample(image,
+                                  i * channels + channel,
+                                  (i * (73 + channel * 28) + 27 + channel * 19) & maximum);
+                    alpha[guard + i] = char((i * 31 + 91) & 255);
+                }
+                QByteArray expected = image;
+                QByteArray expectedAlpha = alpha;
+                for (int i = 0; i < pixels; i++) {
+                    for (int channel = 0; channel < 3; channel++) {
+                        int index = i * channels + channel;
+                        int input = wide ? reinterpret_cast<const uint16_t *>(image.constData()
+                                                                              + guard)[index]
+                                         : uint8_t(image[guard + index]);
+                        double value = std::pow(double(input) / maximum, 1.0 / 2.2);
+                        value += parameters[channel] * (1.0 - value);
+                        value = std::fmax(value, 0.0);
+                        value = std::pow(value, 2.2 / parameters[channel + 3]);
+                        value *= std::pow(parameters[channel + 6], 1.0 / parameters[channel + 3]);
+                        value = std::fmin(std::fmax(value, 0.0), 1.0);
+                        setSample(expected, index, std::lrint(value * maximum));
+                    }
+                }
+
+                FramePtr frame(mlt_frame_init(nullptr), mlt_frame_close);
+                QVERIFY(frame);
+                mlt_frame_set_position(frame.get(), position);
+                mlt_properties frameProperties = MLT_FRAME_PROPERTIES(frame.get());
+                mlt_properties_set_int(frameProperties, "width", size.width());
+                mlt_properties_set_int(frameProperties, "height", size.height());
+                mlt_properties_set_int(frameProperties, "format", format);
+                mlt_frame_set_image(frame.get(),
+                                    reinterpret_cast<uint8_t *>(image.data() + guard),
+                                    imageSize,
+                                    nullptr);
+                mlt_frame_set_alpha(frame.get(),
+                                    reinterpret_cast<uint8_t *>(alpha.data() + guard),
+                                    pixels,
+                                    nullptr);
+                mlt_filter_process(filter.get(), frame.get());
+                uint8_t *output = nullptr;
+                mlt_image_format actualFormat = format;
+                int width = size.width();
+                int height = size.height();
+                QCOMPARE(mlt_frame_get_image(frame.get(), &output, &actualFormat, &width, &height, 0),
+                         0);
+                QCOMPARE(actualFormat, format);
+                QCOMPARE(width, size.width());
+                QCOMPARE(height, size.height());
+                QVERIFY(output);
+                QCOMPARE(QByteArray(reinterpret_cast<char *>(output), imageSize),
+                         expected.mid(guard, imageSize));
+                QCOMPARE(image, expected);
+                QCOMPARE(alpha, expectedAlpha);
+            }
+        }
+    }
+
     void ProcessModifiesFrame()
     {
         Profile profile("dv_ntsc");
