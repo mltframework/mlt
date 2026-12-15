@@ -428,7 +428,7 @@ static int producer_get_frame(mlt_producer parent, mlt_frame_ptr frame, int trac
             mlt_frame first_video = NULL;
 
             // Used for fx_cut propagation through tractors
-            int fx_cut_passthrough = mlt_properties_get_int(properties, "fx_cut_passthrough");
+            int fx_cut_passthrough = mlt_properties_get_int(properties, "meta.fx_cut_passthrough");
             mlt_frame *fx_videos = NULL;
             int fx_video_count = 0;
 
@@ -477,7 +477,7 @@ static int producer_get_frame(mlt_producer parent, mlt_frame_ptr frame, int trac
                 done = mlt_properties_get_int(temp_properties, "last_track");
 
                 // Handle fx only tracks. Hide the dummy when nothing below has
-                // supplied video/audio yet (unless fx_cut_passthrough is set on
+                // supplied video/audio yet (unless meta.fx_cut_passthrough is set on
                 // the tractor, in which case unhidden video fx_cuts are propagated to
                 // the output frame). If a transition already hid this frame,
                 // keep that hide bit — do not overwrite — so tractor stacking

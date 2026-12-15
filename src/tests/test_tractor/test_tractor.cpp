@@ -17,6 +17,7 @@
  */
 
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <QString>
 #include <QtTest>
@@ -79,7 +80,7 @@ static void setupTrack(Profile &profile,
         tr.set_track(p1, 1);
     }
     if (passthrough)
-        tr.set("fx_cut_passthrough", 1);
+        tr.set("meta.fx_cut_passthrough", 1);
 }
 
 static bool sampleCenterRgb(Frame *frame, int &r, int &g, int &b)
