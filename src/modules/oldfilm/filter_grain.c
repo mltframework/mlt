@@ -1,6 +1,7 @@
 /*
  * filter_grain.c -- grain filter
  * Copyright (c) 2007 Marco Gittler <g.marco@freenet.de>
+ * Copyright (c) 2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -58,9 +59,6 @@ static int slice_proc(int id, int index, int jobs, void *data)
         oldfilm_init_seed(&seed, d->pos * jobs + index);
         unsigned int sx = seed.x;
         unsigned int sy = seed.y;
-#if defined(__SIZEOF_INT128__)
-        const uint64_t inv_noise = ((UINT64_C(1) << 63) + (uint64_t) noise - 1) / (uint64_t) noise;
-#endif
         for (int n = 0; n < count; n++, p += 2) {
             uint8_t y = p[0];
             if (y > 20) {
@@ -69,12 +67,7 @@ static int slice_proc(int id, int index, int jobs, void *data)
                 sy = 30903u * (sy & 65535u) + (sy >> 16);
                 int r = (int) ((sx << 16) + (sy & 65535u));
                 int ar = abs(r);
-#if defined(__SIZEOF_INT128__)
-                uint32_t q = (uint32_t) (((unsigned __int128) (uint32_t) ar * inv_noise) >> 63);
-                int rem = ar - (int) (q * (uint32_t) noise);
-#else
                 int rem = ar % noise;
-#endif
                 pix -= rem - noise;
                 p[0] = (uint8_t) CLAMP(pix, min_luma, max_luma);
             }

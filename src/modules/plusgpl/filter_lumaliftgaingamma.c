@@ -1,6 +1,7 @@
 /*
  * filter_lumaliftgaingamma.c -- Lift Gain Gamma filter for luma correction
  * Copyright (C) 2014 Janne Liljeblad
+ * Copyright (C) 2026 Meltytech, LLC
  * Author: Janne Liljeblad
  *
  * This filter is a port from Gimp and is distributed under a compatible license.

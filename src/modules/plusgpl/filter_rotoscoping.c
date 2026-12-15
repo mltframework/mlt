@@ -1,7 +1,7 @@
 /*
  * rotoscoping.c -- keyframable vector based rotoscoping
  * Copyright (C) 2011 Till Theato <root@ttill.de>
- * Copyright (C) 2021 Meltytech, LLC
+ * Copyright (C) 2021-2026 Meltytech, LLC
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -328,6 +328,13 @@ static void blur(uint8_t *map, int width, int height, int radius, int passes)
  * \param map array of integers of the dimension width * height.
  *            The map entries belonging to the points in the polygon will be set to \param set * 255 the others to !set * 255.
  */
+static int cmp_int(const void *a, const void *b)
+{
+    int ia = *(const int *) a;
+    int ib = *(const int *) b;
+    return (ia > ib) - (ia < ib);
+}
+
 static void fillMap(PointF *vertices, int count, int width, int height, int invert, uint8_t *map)
 {
     int nodes, nodeX[1024], pixelY, i, j, value;
@@ -356,15 +363,22 @@ static void fillMap(PointF *vertices, int count, int width, int height, int inve
             double yi = vertices[i].y;
             double yj = vertices[j].y;
             if ((yi > py) != (yj > py)) {
-                int x = (int) (vertices[i].x
-                               + (py - yi) / (yj - yi) * (vertices[j].x - vertices[i].x));
-                int k = nodes++;
-                while (k > 0 && nodeX[k - 1] > x) {
+                nodeX[nodes++] = (int) (vertices[i].x
+                                        + (py - yi) / (yj - yi) * (vertices[j].x - vertices[i].x));
+            }
+        }
+        if (nodes <= 32) {
+            for (i = 1; i < nodes; i++) {
+                int key = nodeX[i];
+                int k = i;
+                while (k > 0 && nodeX[k - 1] > key) {
                     nodeX[k] = nodeX[k - 1];
                     k--;
                 }
-                nodeX[k] = x;
+                nodeX[k] = key;
             }
+        } else {
+            qsort(nodeX, nodes, sizeof(int), cmp_int);
         }
 
         // Set map values for points between the node pairs to 1

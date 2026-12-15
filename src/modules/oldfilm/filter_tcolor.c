@@ -1,7 +1,7 @@
 /*
  * filter_tcolor.c -- tcolor filter
  * Copyright (c) 2007 Marco Gittler <g.marco@freenet.de>
- * Copyright (c) 2022 Meltytech, LLC
+ * Copyright (c) 2022-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -44,11 +44,17 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
     const int line_size = desc->width * 2;
     const uint8_t *lut_cb = desc->lut_cb;
     const uint8_t *lut_cr = desc->lut_cr;
-    uint8_t *p = desc->image + (size_t) slice_line_start * line_size;
-    const size_t total_bytes = (size_t) slice_height * line_size;
-    for (size_t x = 0; x < total_bytes; x += 4) {
-        p[x + 1] = lut_cb[p[x + 1]];
-        p[x + 3] = lut_cr[p[x + 3]];
+    uint8_t *row = desc->image + (size_t) slice_line_start * line_size;
+    const int paired_bytes = line_size & ~3;
+    const int has_odd_pixel = (line_size & 2) != 0;
+    for (int y = 0; y < slice_height; y++, row += line_size) {
+        for (int x = 0; x < paired_bytes; x += 4) {
+            row[x + 1] = lut_cb[row[x + 1]];
+            row[x + 3] = lut_cr[row[x + 3]];
+        }
+        if (has_odd_pixel) {
+            row[paired_bytes + 1] = lut_cb[row[paired_bytes + 1]];
+        }
     }
     return 0;
 }
