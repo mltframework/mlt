@@ -2037,11 +2037,9 @@ static mlt_frame worker_get_frame(mlt_consumer self, mlt_properties properties)
         priv->paused_prefill_active = 0;
         priv->paused_prefill_ready = 0;
         if (hit) {
-            mlt_frame front = MLT_FRAME(mlt_deque_peek_front(priv->queue));
-            int head_ready = frame_fetch_finished(front);
             priv->speed = 1;
-            priv->preroll = head_ready ? 0 : 1;
-            priv->process_head = head_ready ? threads : 0;
+            priv->preroll = 1;
+            priv->process_head = 0;
             pthread_mutex_unlock(&priv->queue_mutex);
             sync_paused_prefill_ready(self);
             mlt_producer_seek(producer, next_pos);
@@ -2049,6 +2047,7 @@ static mlt_frame worker_get_frame(mlt_consumer self, mlt_properties properties)
             while (mlt_deque_count(priv->queue))
                 mlt_frame_close(mlt_deque_pop_back(priv->queue));
             priv->preroll = 1;
+            priv->process_head = 0;
             pthread_mutex_unlock(&priv->queue_mutex);
             sync_paused_prefill_ready(self);
         }
@@ -2081,6 +2080,8 @@ static mlt_frame worker_get_frame(mlt_consumer self, mlt_properties properties)
 
     // Wait for prefill when resuming playback after a pause or purge.
     if (priv->preroll && priv->speed != 0) {
+        int preroll_count = (priv->real_time > 1) ? MIN(MAX(prefill, threads + 1), buffer)
+                                                  : prefill;
         pthread_mutex_lock(&priv->queue_mutex);
         if (priv->process_head != 0) {
             priv->process_head = 0;
@@ -2089,18 +2090,26 @@ static mlt_frame worker_get_frame(mlt_consumer self, mlt_properties properties)
         pthread_mutex_unlock(&priv->queue_mutex);
         while (priv->ahead && !priv->is_purge) {
             pthread_mutex_lock(&priv->done_mutex);
-            if (!priv->ahead || priv->is_purge || !worker_prefill_rendered_pending(self, prefill)) {
+            if (!priv->ahead || priv->is_purge
+                || !worker_prefill_rendered_pending(self, preroll_count)) {
                 pthread_mutex_unlock(&priv->done_mutex);
                 break;
             }
             pthread_cond_wait(&priv->done_cond, &priv->done_mutex);
             pthread_mutex_unlock(&priv->done_mutex);
         }
-        priv->process_head = threads;
-        priv->preroll = 0;
+        pthread_mutex_lock(&priv->queue_mutex);
+        if (!priv->is_purge) {
+            priv->process_head = threads;
+            priv->preroll = 0;
+        }
+        pthread_mutex_unlock(&priv->queue_mutex);
     } else if (priv->speed == 0) {
         priv->preroll = 1;
     }
+
+    if (!priv->ahead)
+        return NULL;
 
     // real_time < 0 plays only rendered frames. Realtime mode (real_time > 1)
     // drops late frames instead, but a paused frame must be rendered too.

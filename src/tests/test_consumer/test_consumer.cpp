@@ -48,6 +48,21 @@ private:
         return !mlt_properties_get_int(MLT_CONSUMER_PROPERTIES(self), "_mock_running");
     }
 
+    static int resumeRaceGetFrame(mlt_producer self, mlt_frame_ptr frame, int index)
+    {
+        (void) index;
+        *frame = mlt_frame_init(MLT_PRODUCER_SERVICE(self));
+        mlt_position pos = mlt_producer_position(self);
+        mlt_frame_set_position(*frame, pos);
+        mlt_properties props = MLT_PRODUCER_PROPERTIES(self);
+        if (mlt_properties_get_int(props, "_resume_at_pos") == pos) {
+            mlt_properties_set_int(props, "_resume_at_pos", -1);
+            mlt_producer_set_speed(self, 1.0);
+        }
+        mlt_producer_prepare_next(self);
+        return 0;
+    }
+
     static mlt_consumer createMockConsumer(Profile &profile)
     {
         mlt_consumer consumer = mlt_consumer_new(profile.get_profile());
@@ -450,6 +465,157 @@ private Q_SLOTS:
 
         mlt_consumer_stop(consumer);
         mlt_consumer_close(consumer);
+    }
+
+    void PausedPrefillSmallCountWorkerThreads()
+    {
+        Profile profile("atsc_720p_25");
+        Producer producer(profile, "color", "orange");
+        QVERIFY(producer.is_valid());
+        producer.set("length", 100);
+        producer.set_in_and_out(0, 99);
+        producer.set_speed(0.0);
+        producer.seek(10);
+
+        mlt_consumer consumer = createMockConsumer(profile);
+        QVERIFY(consumer != nullptr);
+        mlt_properties props = MLT_CONSUMER_PROPERTIES(consumer);
+        mlt_properties_set_int(props, "real_time", 2);
+        mlt_properties_set_int(props, "buffer", 20);
+        mlt_properties_set_int(props, "prefill", 1);
+        mlt_properties_set_int(props, "paused_prefill", 1);
+        mlt_properties_set_int(props, "audio_off", 1);
+
+        QCOMPARE(mlt_consumer_connect(consumer, producer.get_service()), 0);
+        QCOMPARE(mlt_consumer_start(consumer), 0);
+
+        mlt_frame paused = mlt_consumer_rt_frame(consumer);
+        QVERIFY(paused != nullptr);
+        mlt_frame_close(paused);
+
+        mlt_events_fire(props, "consumer-paused-prefill", mlt_event_data_none());
+        QVERIFY(waitForReady(consumer));
+        QThread::msleep(50);
+
+        producer.set_speed(1.0);
+        // Leading uncached frames (positions 11 and 12) must not be skipped when resuming with real_time=2.
+        for (int i = 0; i < 3; ++i) {
+            mlt_frame f = mlt_consumer_rt_frame(consumer);
+            QVERIFY(f != nullptr);
+            QCOMPARE(mlt_frame_get_position(f), 10 + i);
+            QCOMPARE(mlt_properties_get_int(MLT_FRAME_PROPERTIES(f), "rendered"), 1);
+            mlt_frame_close(f);
+        }
+        QCOMPARE(mlt_properties_get_int(props, "drop_count"), 0);
+
+        mlt_consumer_stop(consumer);
+        mlt_consumer_close(consumer);
+    }
+
+    void PausedPrefillNeedPreviousNext()
+    {
+        Profile profile("atsc_720p_25");
+        Producer producer(profile, "color", "purple");
+        QVERIFY(producer.is_valid());
+        producer.set("length", 100);
+        producer.set_in_and_out(0, 99);
+        producer.set("_need_previous_next", 1);
+        producer.set_speed(0.0);
+        producer.seek(10);
+
+        mlt_consumer consumer = createMockConsumer(profile);
+        QVERIFY(consumer != nullptr);
+        mlt_properties props = MLT_CONSUMER_PROPERTIES(consumer);
+        mlt_properties_set_int(props, "real_time", 2);
+        mlt_properties_set_int(props, "buffer", 20);
+        mlt_properties_set_int(props, "prefill", 4);
+        mlt_properties_set_int(props, "paused_prefill", 6);
+        mlt_properties_set_int(props, "audio_off", 1);
+
+        QCOMPARE(mlt_consumer_connect(consumer, producer.get_service()), 0);
+        QCOMPARE(mlt_consumer_start(consumer), 0);
+
+        mlt_frame paused = mlt_consumer_rt_frame(consumer);
+        QVERIFY(paused != nullptr);
+        mlt_frame_close(paused);
+
+        mlt_events_fire(props, "consumer-paused-prefill", mlt_event_data_none());
+        QVERIFY(waitForReady(consumer));
+        QThread::msleep(100);
+
+        // Temporal-neighbor seeks during prefill must not move the shared paused playhead.
+        QCOMPARE(producer.position(), 10);
+
+        producer.set_speed(1.0);
+        for (int i = 0; i < 6; ++i) {
+            mlt_frame f = mlt_consumer_rt_frame(consumer);
+            QVERIFY(f != nullptr);
+            QCOMPARE(mlt_frame_get_position(f), 10 + i);
+            mlt_properties fprops = MLT_FRAME_PROPERTIES(f);
+            mlt_frame prev = MLT_FRAME(mlt_properties_get_data(fprops, "previous frame", nullptr));
+            mlt_frame next = MLT_FRAME(mlt_properties_get_data(fprops, "next frame", nullptr));
+            QVERIFY(prev != nullptr);
+            QVERIFY(next != nullptr);
+            QCOMPARE(mlt_frame_get_position(prev), 9 + i);
+            QCOMPARE(mlt_frame_get_position(next), 11 + i);
+            mlt_frame_close(f);
+        }
+
+        mlt_consumer_stop(consumer);
+        mlt_consumer_close(consumer);
+    }
+
+    void PausedPrefillResumeDuringFetchDoesNotAdvancePlayhead()
+    {
+        Profile profile("atsc_720p_25");
+        mlt_producer producer = mlt_producer_new(profile.get_profile());
+        QVERIFY(producer != nullptr);
+        producer->get_frame = resumeRaceGetFrame;
+        mlt_properties pprops = MLT_PRODUCER_PROPERTIES(producer);
+        mlt_properties_set_int(pprops, "length", 100);
+        mlt_producer_set_in_and_out(producer, 0, 99);
+        mlt_properties_set_int(pprops, "_resume_at_pos", -1);
+        mlt_producer_set_speed(producer, 0.0);
+        mlt_producer_seek(producer, 10);
+
+        mlt_consumer consumer = createMockConsumer(profile);
+        QVERIFY(consumer != nullptr);
+        mlt_properties props = MLT_CONSUMER_PROPERTIES(consumer);
+        mlt_properties_set_int(props, "real_time", 2);
+        mlt_properties_set_int(props, "buffer", 20);
+        mlt_properties_set_int(props, "prefill", 4);
+        mlt_properties_set_int(props, "paused_prefill", 6);
+        mlt_properties_set_int(props, "audio_off", 1);
+        mlt_properties_set_int(props, "video_off", 1);
+
+        QCOMPARE(mlt_consumer_connect(consumer, MLT_PRODUCER_SERVICE(producer)), 0);
+        QCOMPARE(mlt_consumer_start(consumer), 0);
+
+        mlt_frame paused = mlt_consumer_rt_frame(consumer);
+        QVERIFY(paused != nullptr);
+        QCOMPARE(mlt_frame_get_position(paused), 10);
+        mlt_frame_close(paused);
+
+        // Simulate playback resuming mid-prefill before mlt_producer_prepare_next().
+        mlt_properties_set_int(pprops, "_resume_at_pos", 12);
+        mlt_events_fire(props, "consumer-paused-prefill", mlt_event_data_none());
+
+        // Shared playhead must still be at 10 so resume hits the prefilled queue.
+        QCOMPARE(mlt_producer_get_speed(producer), 1.0);
+        QCOMPARE(mlt_producer_position(producer), 10);
+
+        for (int i = 0; i < 6; ++i) {
+            mlt_frame f = mlt_consumer_rt_frame(consumer);
+            QVERIFY(f != nullptr);
+            QCOMPARE(mlt_frame_get_position(f), 10 + i);
+            if (i < 4)
+                QCOMPARE(mlt_properties_get_int(MLT_FRAME_PROPERTIES(f), "rendered"), 1);
+            mlt_frame_close(f);
+        }
+
+        mlt_consumer_stop(consumer);
+        mlt_consumer_close(consumer);
+        mlt_producer_close(producer);
     }
 };
 

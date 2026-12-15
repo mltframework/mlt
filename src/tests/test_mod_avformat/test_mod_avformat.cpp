@@ -893,7 +893,11 @@ private Q_SLOTS:
         QProcess enc;
         enc.start(ffmpeg, args);
         QVERIFY(enc.waitForFinished(15000));
-        QCOMPARE(enc.exitCode(), 0);
+        const QByteArray encError = enc.readAllStandardError();
+        if (encError.contains("Unknown encoder"))
+            QSKIP(encError.constData());
+        QCOMPARE(enc.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(enc.exitCode() == 0, encError.constData());
 
         auto hashFrame = [](Producer &p, int pos) -> quint64 {
             p.seek(pos);
@@ -980,7 +984,11 @@ private Q_SLOTS:
                    "2",
                    clipPath});
         QVERIFY(enc.waitForFinished(15000));
-        QCOMPARE(enc.exitCode(), 0);
+        const QByteArray encError = enc.readAllStandardError();
+        if (encError.contains("Unknown encoder"))
+            QSKIP(encError.constData());
+        QCOMPARE(enc.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(enc.exitCode() == 0, encError.constData());
 
         auto hashFrame = [](Producer &p, int pos, bool scrubKeyframe) -> quint64 {
             p.seek(pos);

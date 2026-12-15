@@ -327,6 +327,15 @@ mlt_properties mlt_producer_properties(mlt_producer self)
     return MLT_SERVICE_PROPERTIES(&self->parent);
 }
 
+#ifdef _MSC_VER
+#define MLT_THREAD_LOCAL __declspec(thread)
+#else
+#define MLT_THREAD_LOCAL _Thread_local
+#endif
+
+static MLT_THREAD_LOCAL mlt_producer tls_prefill_producer = NULL;
+static MLT_THREAD_LOCAL mlt_position tls_prefill_position = 0;
+
 /** Seek to a specified position.
  *
  * \public \memberof mlt_producer_s
@@ -339,6 +348,28 @@ mlt_properties mlt_producer_properties(mlt_producer self)
 
 int mlt_producer_seek(mlt_producer self, mlt_position position)
 {
+    if (self && self == tls_prefill_producer) {
+        mlt_properties properties = MLT_PRODUCER_PROPERTIES(self);
+        char *eof = mlt_properties_get(properties, "eof");
+        int use_points = 1 - mlt_properties_get_int(properties, "ignore_points");
+        mlt_position playtime = mlt_producer_get_playtime(self);
+
+        // Keep seeks on the thread-local prefill cursor without mutating shared
+        // producer properties or speed (e.g. _need_previous_next temporal fetches).
+        if (mlt_service_identify(MLT_PRODUCER_SERVICE(self)) == mlt_service_link_type) {
+            // Do not bounds check a link.
+        } else if (position < 0 || playtime <= 0) {
+            position = 0;
+        } else if (use_points && (eof == NULL || !strcmp(eof, "pause")) && position >= playtime) {
+            position = playtime - 1;
+        } else if (use_points && eof && !strcmp(eof, "loop") && position >= playtime) {
+            position = (int) position % (int) playtime;
+        }
+
+        tls_prefill_position = position;
+        return 0;
+    }
+
     // A seek starts the playback over: drop the fraction kept by mlt_producer_prepare_next(),
     // which sets it again after its own seek.
     mlt_properties_clear(MLT_PRODUCER_PROPERTIES(self), "_fraction");
@@ -397,15 +428,6 @@ int mlt_producer_seek_time(mlt_producer self, const char *time)
     mlt_position position = mlt_properties_get_position(MLT_PRODUCER_PROPERTIES(self), "_seek_time");
     return mlt_producer_seek(self, position);
 }
-
-#ifdef _MSC_VER
-#define MLT_THREAD_LOCAL __declspec(thread)
-#else
-#define MLT_THREAD_LOCAL _Thread_local
-#endif
-
-static MLT_THREAD_LOCAL mlt_producer tls_prefill_producer = NULL;
-static MLT_THREAD_LOCAL mlt_position tls_prefill_position = 0;
 
 /** Override a producer's position on the calling thread for paused prefill.
  *
@@ -659,6 +681,8 @@ char *mlt_producer_get_length_time(mlt_producer self, mlt_time_format format)
 
 void mlt_producer_prepare_next(mlt_producer self)
 {
+    if (self && self == tls_prefill_producer)
+        return;
     double speed = mlt_producer_get_speed(self);
     if (speed == 0)
         return;
