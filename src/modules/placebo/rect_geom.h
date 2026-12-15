@@ -57,8 +57,13 @@ int placebo_rect_compute(int out_w,
 int placebo_rect_is_zero_rotation(double degrees);
 
 /* Non-zero when dst_crop rotated by rotate_deg (clockwise, degrees) around its
-   center intersects the [0, out_w] x [0, out_h] output bounds. */
-int placebo_rect_rotated_visible(
-    int out_w, int out_h, pl_rect2df dst_crop, double dst_sar, double rotate_deg);
+   alignment pivot (halign/valign) intersects the [0, out_w] x [0, out_h] output bounds. */
+int placebo_rect_rotated_visible(int out_w,
+                                 int out_h,
+                                 pl_rect2df dst_crop,
+                                 double dst_sar,
+                                 double rotate_deg,
+                                 const char *halign,
+                                 const char *valign);
 
 #endif /* RECT_GEOM_H */

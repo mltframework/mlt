@@ -80,8 +80,8 @@ parameters:
   - identifier: rotate
     title: Rotation
     description: >
-      Flat 2D clockwise rotation angle in degrees around the center of the
-      fitted rectangle.
+      Flat 2D clockwise rotation angle in degrees around the alignment pivot
+      (halign/valign) of the fitted rectangle.
     type: float
     default: 0
     minimum: -360

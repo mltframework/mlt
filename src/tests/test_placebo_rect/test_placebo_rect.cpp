@@ -460,6 +460,8 @@ private Q_SLOTS:
         }
 
         Filter rect(profile, "placebo.rect", "16 16 32 32");
+        rect.set("halign", "center");
+        rect.set("valign", "middle");
         rect.set("rotate", 90.0);
         frame->set("consumer.rescale", "nearest");
         rect.process(*frame);
@@ -484,12 +486,121 @@ private Q_SLOTS:
         QCOMPARE(int(left[3]), 255);
     }
 
+    void RotatePivotAlignment()
+    {
+        if (!gpuAvailable)
+            QSKIP("No GPU available for libplacebo");
+
+        // halign=left, valign=top (default): pivot at top-left (32, 32).
+        // +90 deg clockwise moves [32,48) x [32,48) to [16,32) x [32,48).
+        {
+            Filter rect(profile, "placebo.rect", "32 32 16 16");
+            rect.set("halign", "left");
+            rect.set("valign", "top");
+            rect.set("rotate", 90.0);
+            auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+            frame->set("consumer.rescale", "nearest");
+            rect.process(*frame);
+
+            mlt_image_format fmt = mlt_image_rgba;
+            int w = 64, h = 64;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img || fmt != mlt_image_rgba)
+                QSKIP("GPU rendering unavailable");
+
+            QVERIFY(pixelAt(img, w, 24, 40)[1] > 240);
+            QCOMPARE(int(pixelAt(img, w, 24, 40)[3]), 255);
+            QCOMPARE(int(pixelAt(img, w, 40, 40)[3]), 0);
+        }
+
+        // halign=right, valign=bottom: pivot at bottom-right (32, 32).
+        // +90 deg clockwise moves [16,32) x [16,32) to [32,48) x [16,32).
+        {
+            Filter rect(profile, "placebo.rect", "16 16 16 16");
+            rect.set("halign", "right");
+            rect.set("valign", "bottom");
+            rect.set("rotate", 90.0);
+            auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+            frame->set("consumer.rescale", "nearest");
+            rect.process(*frame);
+
+            mlt_image_format fmt = mlt_image_rgba;
+            int w = 64, h = 64;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img || fmt != mlt_image_rgba)
+                QSKIP("GPU rendering unavailable");
+
+            QVERIFY(pixelAt(img, w, 40, 24)[1] > 240);
+            QCOMPARE(int(pixelAt(img, w, 40, 24)[3]), 255);
+            QCOMPARE(int(pixelAt(img, w, 24, 24)[3]), 0);
+        }
+
+        // Offscreen rect rotated 180 deg around bottom-right pivot (32, 0) swings onscreen
+        // into [32, 48) x [0, 16); center-based visibility culling would falsely skip it.
+        {
+            Filter rect(profile, "placebo.rect", "16 -16 16 16");
+            rect.set("halign", "right");
+            rect.set("valign", "bottom");
+            rect.set("rotate", 180.0);
+            auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+            frame->set("consumer.rescale", "nearest");
+            rect.process(*frame);
+
+            mlt_image_format fmt = mlt_image_rgba;
+            int w = 64, h = 64;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img || fmt != mlt_image_rgba)
+                QSKIP("GPU rendering unavailable");
+
+            QVERIFY(pixelAt(img, w, 40, 8)[1] > 240);
+            QCOMPARE(int(pixelAt(img, w, 40, 8)[3]), 255);
+            QCOMPARE(int(pixelAt(img, w, 24, 8)[3]), 0);
+        }
+
+        // Rotational motion blur with halign=left, valign=top pivots around (32, 32).
+        {
+            Filter rect(profile, "placebo.rect", "32 32 16 16");
+            rect.set("halign", "left");
+            rect.set("valign", "top");
+            rect.set("rotate", "0=0;1=90");
+            rect.set("shutter_angle", 360.0);
+            rect.set("samples", 9);
+            rect.set_in_and_out(0, 1);
+
+            auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
+            mlt_frame_set_position(frame->get_frame(), 1);
+            frame->set("consumer.rescale", "bilinear");
+            rect.process(*frame);
+
+            mlt_image_format fmt = mlt_image_rgba;
+            int w = 64, h = 64;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img || fmt != mlt_image_rgba)
+                QSKIP("GPU rendering unavailable");
+
+            // At 0 deg (frame 0) it covered [32,48)x[32,48); at 90 deg (frame 1) [16,32)x[32,48).
+            // Both mid-quadrants should have partial alpha from the sweep around (32, 32).
+            const uint8_t *trail = pixelAt(img, w, 40, 40);
+            QVERIFY2(trail[3] > 20 && trail[3] < 220,
+                     qPrintable(QString("Expected pivot blur trail, got a=%1").arg(trail[3])));
+            QVERIFY(trail[1] > 240);
+            const uint8_t *dest = pixelAt(img, w, 24, 40);
+            QVERIFY2(dest[3] > 20 && dest[3] < 220,
+                     qPrintable(QString("Expected pivot blur dest, got a=%1").arg(dest[3])));
+            QVERIFY(dest[1] > 240);
+            // Above the pivot (y < 32) is never swept by [0, 90] deg clockwise rotation.
+            QCOMPARE(int(pixelAt(img, w, 40, 24)[3]), 0);
+        }
+    }
+
     void Rotate45TransparentCorners()
     {
         if (!gpuAvailable)
             QSKIP("No GPU available for libplacebo");
 
         Filter rect(profile, "placebo.rect", "16 16 32 32");
+        rect.set("halign", "center");
+        rect.set("valign", "middle");
         rect.set("rotate", 45.0);
         auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
         frame->set("consumer.rescale", "bilinear");
@@ -517,6 +628,8 @@ private Q_SLOTS:
             QSKIP("No GPU available for libplacebo");
 
         Filter rect(profile, "placebo.rect");
+        rect.set("halign", "center");
+        rect.set("valign", "middle");
         rect.set("rotate", 45.0);
         auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
         frame->set("consumer.rescale", "bilinear");
@@ -540,6 +653,8 @@ private Q_SLOTS:
             QSKIP("No GPU available for libplacebo");
 
         Filter rect(profile, "placebo.rect", "16 16 32 32");
+        rect.set("halign", "center");
+        rect.set("valign", "middle");
         rect.set("rotate", 90.0);
         rect.set("distort", 1);
         Filter scale(profile, "placebo.scale");
@@ -576,6 +691,8 @@ private Q_SLOTS:
         // so place at (32, -8): y in [-14, -2), completely above y=0 when unrotated,
         // but rotated 90 degrees its height becomes 40 -> y in [-28, 12), visible in [0, 12)!
         Filter rect(profile, "placebo.rect", "12 -14 40 12");
+        rect.set("halign", "center");
+        rect.set("valign", "middle");
         rect.set("distort", 1);
         rect.set("rotate", 90.0);
         auto frame = makeSolidFrame(64, 64, 0, 255, 0, 255);
@@ -599,6 +716,8 @@ private Q_SLOTS:
             QSKIP("No GPU available for libplacebo");
 
         Filter rect(profile, "placebo.rect", "16 16 32 32");
+        rect.set("halign", "center");
+        rect.set("valign", "middle");
         rect.set("rotate", "0=0;10=90");
         rect.set_in_and_out(0, 10);
 
@@ -677,6 +796,8 @@ private Q_SLOTS:
         // Rotate from 45 deg at frame 0 to 0 deg at frame 1.
         // Even though rotate==0 on frame 1, motion blur must still run!
         Filter rect(profile, "placebo.rect", "16 16 32 32");
+        rect.set("halign", "center");
+        rect.set("valign", "middle");
         rect.set("rotate", "0=45;1=0");
         rect.set("shutter_angle", 360.0);
         rect.set("samples", 9);
