@@ -842,6 +842,67 @@ private Q_SLOTS:
         const uint16_t afterBright = evalMidPq(probe);
         QCOMPARE(afterDark, afterBright);
     }
+
+    void InverseTonemapExpandsSdrToHdr()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        QVector<uint16_t> levels;
+        for (int i = 0; i < 64; i++)
+            levels << (4000 + i * 900);
+
+        // Baseline: SDR into PQ without inverse tone mapping.
+        std::unique_ptr<Frame> baseFrame = greyFrame("bt709", levels, 709, "bt709");
+        QVERIFY(baseFrame);
+        const QVector<uint16_t> baseline = grade(*baseFrame, {"linear", "smpte2084"});
+        QVERIFY(!baseline.isEmpty());
+
+        const QStringList curves = {"spline", "bt.2446a", "linear", "linearlight"};
+        for (const QString &curve : curves) {
+            std::unique_ptr<Frame> frame = greyFrame("bt709", levels, 709, "bt709", false);
+            QVERIFY(frame);
+            frame->set("consumer.mlt_color_trc", "linear");
+            frame->set("consumer.color_trc", "smpte2084");
+
+            Filter ct(profile, "color_transform");
+            Filter inv(profile, "placebo.inverse_tonemap");
+            QVERIFY(ct.is_valid() && inv.is_valid());
+            inv.set("tonemapping", qPrintable(curve));
+            inv.set("target_peak", 1000.0);
+            inv.set("gamut_expansion", curve == "spline" ? 1 : 0);
+
+            ct.process(*frame);
+            inv.process(*frame);
+
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 8;
+            int height = 8;
+            QVERIFY(frame->get_image(format, width, height) != nullptr);
+            QCOMPARE(format, mlt_image_vulkan);
+            if (curve == "spline") {
+                QCOMPARE(mlt_image_color_pri_id(frame->get("color_primaries")),
+                         mlt_color_pri_bt2020);
+            }
+
+            format = mlt_image_rgba64;
+            uint8_t *out = frame->get_image(format, width, height);
+            QVERIFY(out != nullptr);
+            QCOMPARE(format, mlt_image_rgba64);
+
+            uint16_t peakRed = 0;
+            uint16_t peakAlpha = 0;
+            memcpy(&peakRed, out + 8 * 63, 2);
+            memcpy(&peakAlpha, out + 8 * 63 + 6, 2);
+            QVERIFY2(peakRed > baseline[63] + 3000,
+                     qPrintable(QString("curve %1 peak %2 did not expand above baseline %3")
+                                    .arg(curve)
+                                    .arg(peakRed)
+                                    .arg(baseline[63])));
+            QCOMPARE(peakAlpha, uint16_t(65535));
+        }
+    }
+
 private:
     // The HDR transfers the linear tests run for.
     static void addHdrTransfers()
