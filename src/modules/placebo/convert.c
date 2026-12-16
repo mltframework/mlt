@@ -372,6 +372,11 @@ static int download_vulkan(mlt_frame frame,
     dst_color = placebo_color_space_retarget(&mapped.color, dst_transfer, output_transfer);
     pl_dst = placebo_rgba_frame(dst, &dst_color);
     params = placebo_render_params(frame);
+    struct pl_color_map_params color_map;
+    placebo_apply_color_map(&params,
+                            &color_map,
+                            mlt_properties_get(properties, "consumer.tonemapping"),
+                            0);
     placebo_render_params_preserve_alpha(&params);
     ok = placebo_render(PLACEBO_SITE_CONVERT, &mapped, &pl_dst, &params);
     placebo_unmap_vulkan_image(gpu, &mapped);

@@ -37,4 +37,20 @@ void placebo_render_params_skip_background(struct pl_render_params *params);
 /* Skip the background and keep the picture's partial alpha. */
 void placebo_render_params_preserve_alpha(struct pl_render_params *params);
 
+/* Map a tonemapping curve name onto a libplacebo function. Unknown or NULL
+   names return &pl_tone_map_auto. */
+const struct pl_tone_map_function *placebo_tone_map_function(const char *name);
+
+/* Map an inverse tonemapping curve name onto a libplacebo function that
+   implements map_inverse. Unknown or NULL names return &pl_tone_map_spline. */
+const struct pl_tone_map_function *placebo_inverse_tone_map_function(const char *name);
+
+/* Configure color_map_params and peak_detect_params on params.
+   When peak_detect is 0, temporal peak detection is disabled for deterministic
+   NLE/render output. */
+void placebo_apply_color_map(struct pl_render_params *params,
+                             struct pl_color_map_params *color_map,
+                             const char *tonemapping,
+                             int peak_detect);
+
 #endif /* RENDER_PARAMS_H */

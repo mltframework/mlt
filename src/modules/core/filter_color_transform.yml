@@ -63,3 +63,14 @@ parameters:
     readonly: no
     mutable: no
     default: unset
+
+  - identifier: peak_detect
+    title: Dynamic Peak Detection
+    type: boolean
+    description: |
+      Enable temporal HDR peak detection during GPU tone mapping (placebo.color_transform).
+      Defaults to off (0) for deterministic frame rendering in NLE and render workflows.
+    required: no
+    readonly: no
+    mutable: yes
+    default: 0

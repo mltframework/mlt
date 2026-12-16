@@ -751,6 +751,97 @@ private Q_SLOTS:
         }
     }
 
+    void ConsumerTonemappingCurve()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        QVector<uint16_t> levels;
+        for (int i = 0; i < 64; i++)
+            levels << (20000 + i * 700);
+
+        auto runWithCurve = [&](const char *curve) -> QVector<uint16_t> {
+            std::unique_ptr<Frame> frame = greyFrame("smpte2084", levels, 2020, "bt2020", false);
+            if (!frame)
+                return {};
+            frame->set("consumer.mlt_color_trc", "linear");
+            frame->set("consumer.color_trc", "bt709");
+            frame->set("consumer.tonemapping", curve);
+            Filter ct(profile, "color_transform");
+            if (!ct.is_valid())
+                return {};
+            ct.process(*frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 8;
+            int height = 8;
+            if (!frame->get_image(format, width, height) || format != mlt_image_vulkan)
+                return {};
+            format = mlt_image_rgba64;
+            uint8_t *out = frame->get_image(format, width, height);
+            if (!out || format != mlt_image_rgba64)
+                return {};
+            QVector<uint16_t> result;
+            for (int i = 0; i < 64; i++) {
+                uint16_t red;
+                memcpy(&red, out + 8 * i, 2);
+                result << red;
+            }
+            return result;
+        };
+
+        const QVector<uint16_t> clipped = runWithCurve("clip");
+        const QVector<uint16_t> bt2390 = runWithCurve("bt.2390");
+        const QVector<uint16_t> bt2446a = runWithCurve("bt.2446a");
+        const QVector<uint16_t> spline = runWithCurve("spline");
+        QVERIFY(!clipped.isEmpty() && !bt2390.isEmpty() && !bt2446a.isEmpty() && !spline.isEmpty());
+
+        // Clip flattens both highlights to SDR white; tone mapping curves separate them.
+        QVERIFY(qAbs(int(clipped[63]) - int(clipped[48])) <= 16);
+        QVERIFY(bt2390[63] > bt2390[48]);
+        QVERIFY(bt2446a[63] > bt2446a[48]);
+        QVERIFY(spline[63] > spline[48]);
+    }
+
+    void ColorTransformPeakDetectDefaultOff()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        Filter ct(profile, "color_transform");
+        QVERIFY(ct.is_valid());
+        QCOMPARE(ct.get_int("peak_detect"), 0);
+
+        auto evalMidPq = [&](const QVector<uint16_t> &levels) -> uint16_t {
+            std::unique_ptr<Frame> frame = greyFrame("smpte2084", levels, 2020, "bt2020", false);
+            if (!frame)
+                return 0;
+            frame->set("consumer.mlt_color_trc", "linear");
+            frame->set("consumer.color_trc", "bt709");
+            ct.process(*frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 8;
+            int height = 8;
+            if (!frame->get_image(format, width, height) || format != mlt_image_vulkan)
+                return 0;
+            format = mlt_image_rgba64;
+            uint8_t *out = frame->get_image(format, width, height);
+            if (!out || format != mlt_image_rgba64)
+                return 0;
+            uint16_t red = 0;
+            memcpy(&red, out + 8 * 32, 2);
+            return red;
+        };
+
+        QVector<uint16_t> dark(64, 10000);
+        QVector<uint16_t> bright(64, 62000);
+        QVector<uint16_t> probe(64, 42000);
+
+        evalMidPq(dark);
+        const uint16_t afterDark = evalMidPq(probe);
+        evalMidPq(bright);
+        const uint16_t afterBright = evalMidPq(probe);
+        QCOMPARE(afterDark, afterBright);
+    }
 private:
     // The HDR transfers the linear tests run for.
     static void addHdrTransfers()

@@ -285,6 +285,11 @@ static int convert_trc(mlt_filter filter,
     struct pl_frame pl_dst = placebo_rgba_frame(dst_tex, &dst_color);
 
     struct pl_render_params params = placebo_render_params(frame);
+    struct pl_color_map_params color_map;
+    const char *tonemapping = mlt_properties_get(MLT_FRAME_PROPERTIES(frame),
+                                                 "consumer.tonemapping");
+    int peak_detect = mlt_properties_get_int(MLT_FILTER_PROPERTIES(filter), "peak_detect");
+    placebo_apply_color_map(&params, &color_map, tonemapping, peak_detect);
     /* A YUV frame has no alpha. An RGBA frame, such as qtext, does. The
        default background composites that coverage onto black and leaves an
        opaque card, which hides the picture under a source-over blend. */
@@ -397,5 +402,6 @@ mlt_filter filter_placebo_color_transform_init(mlt_profile profile,
         return NULL;
     }
     filter->process = filter_process;
+    mlt_properties_set_int(MLT_FILTER_PROPERTIES(filter), "peak_detect", 0);
     return filter;
 }

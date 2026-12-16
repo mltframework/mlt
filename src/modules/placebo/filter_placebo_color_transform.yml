@@ -44,3 +44,16 @@ parameters:
     readonly: no
     mutable: no
     default: unset
+
+  - identifier: peak_detect
+    title: Dynamic Peak Detection
+    type: boolean
+    description: >
+      Enable libplacebo temporal HDR peak detection during tone mapping.
+      Defaults to off (0) for deterministic frame rendering in NLE and
+      render workflows. Tone mapping curve selection follows
+      consumer.tonemapping.
+    required: no
+    readonly: no
+    mutable: yes
+    default: 0
