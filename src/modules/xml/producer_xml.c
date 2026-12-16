@@ -1742,12 +1742,22 @@ static void on_internal_subset(void *ctx,
     struct _xmlParserCtxt *xmlcontext = (struct _xmlParserCtxt *) ctx;
     deserialise_context context = (deserialise_context) (xmlcontext->_private);
 
-    context->publicId = publicId;
-    context->systemId = systemId;
-    xmlCreateIntSubset(context->entity_doc, name, publicId, systemId);
+    context->publicId = NULL;
+    context->systemId = NULL;
+    xmlCreateIntSubset(context->entity_doc, name, NULL, NULL);
 
     // Override default entities with our parameters
     params_to_entities(context);
+}
+
+static xmlParserInputPtr on_resolve_entity(void *ctx,
+                                           const xmlChar *publicId,
+                                           const xmlChar *systemId)
+{
+    mlt_log_warning(NULL,
+                    "[producer_xml] refusing to resolve external entity: %s\n",
+                    systemId ? (const char *) systemId : "");
+    return NULL;
 }
 
 // TODO: Check this with Dan... I think this is for parameterisation
@@ -1762,7 +1772,13 @@ static void on_entity_declaration(void *ctx,
     struct _xmlParserCtxt *xmlcontext = (struct _xmlParserCtxt *) ctx;
     deserialise_context context = (deserialise_context) (xmlcontext->_private);
 
-    xmlAddDocEntity(context->entity_doc, name, type, publicId, systemId, content);
+    if (type != XML_INTERNAL_GENERAL_ENTITY || publicId != NULL || systemId != NULL) {
+        mlt_log_warning(NULL,
+                        "[producer_xml] ignoring external entity declaration: %s\n",
+                        name ? (const char *) name : "");
+        return;
+    }
+    xmlAddDocEntity(context->entity_doc, name, type, NULL, NULL, content);
 }
 
 // TODO: Check this functionality (see on_entity_declaration)
@@ -1774,9 +1790,9 @@ static xmlEntityPtr on_get_entity(void *ctx, const xmlChar *name)
 
     // Setup for entity declarations if not ready
     if (xmlGetIntSubset(context->entity_doc) == NULL) {
-        xmlCreateIntSubset(context->entity_doc, _x("mlt"), _x(""), _x(""));
-        context->publicId = _x("");
-        context->systemId = _x("");
+        xmlCreateIntSubset(context->entity_doc, _x("mlt"), NULL, NULL);
+        context->publicId = NULL;
+        context->systemId = NULL;
     }
 
     // Add our parameters if not already
@@ -1787,8 +1803,11 @@ static xmlEntityPtr on_get_entity(void *ctx, const xmlChar *name)
     // Send signal to on_characters that an entity substitution is pending
     if (e == NULL) {
         e = xmlGetDocEntity(context->entity_doc, name);
-        if (e != NULL)
+        if (e != NULL) {
+            if (e->etype != XML_INTERNAL_GENERAL_ENTITY)
+                return NULL;
             context->entity_is_replace = 1;
+        }
     }
 
     return e;
@@ -2063,8 +2082,13 @@ mlt_producer producer_xml_init(mlt_profile profile,
 
     // Setup SAX callbacks for first pass
     sax = calloc(1, sizeof(xmlSAXHandler));
+    if (!sax) {
+        context_close(context);
+        return NULL;
+    }
     sax->startElement = on_start_element;
     sax->characters = on_characters;
+    sax->resolveEntity = on_resolve_entity;
     sax->warning = on_error;
     sax->error = on_error;
     sax->fatalError = on_error;
@@ -2087,7 +2111,11 @@ mlt_producer producer_xml_init(mlt_profile profile,
         free(sax);
         return NULL;
     }
-    xmlCtxtUseOptions(xmlcontext, XML_PARSE_NOENT);
+    int parse_options = XML_PARSE_NOENT | XML_PARSE_NONET;
+#if defined(LIBXML_VERSION) && LIBXML_VERSION >= 21300
+    parse_options |= XML_PARSE_NO_XXE;
+#endif
+    xmlCtxtUseOptions(xmlcontext, parse_options);
 
     // Parse
     sax_orig = xmlcontext->sax;
@@ -2136,6 +2164,7 @@ mlt_producer producer_xml_init(mlt_profile profile,
         free(sax);
         return NULL;
     }
+    xmlCtxtUseOptions(xmlcontext, parse_options);
 
     // Reset the stack.
     mlt_deque_close(context->stack_service);

@@ -16,17 +16,14 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <QDir>
 #include <QString>
+#include <QTemporaryFile>
 #include <QtTest>
 
 #include <cstring>
 
-#include <mlt++/Mlt.h>
-using namespace Mlt;
-
-#include <QString>
-#include <QtTest>
-
+#include <libxml/parser.h>
 #include <mlt++/Mlt.h>
 using namespace Mlt;
 
@@ -38,6 +35,42 @@ public:
     TestXml() { Factory::init(); }
 
 private:
+    struct ScopedExternalEntityCounter
+    {
+        static inline int loads = 0;
+        static inline QString ignoredUrl;
+        static inline xmlExternalEntityLoader previousLoader = nullptr;
+
+        static xmlParserInputPtr countingLoader(const char *url,
+                                                const char *id,
+                                                xmlParserCtxtPtr context)
+        {
+            if (!(url && !ignoredUrl.isEmpty() && QString::fromUtf8(url) == ignoredUrl))
+                ++loads;
+            return previousLoader ? previousLoader(url, id, context) : nullptr;
+        }
+
+        explicit ScopedExternalEntityCounter(const QString &allowedUrl = QString())
+        {
+            xmlInitParser();
+            Q_ASSERT(previousLoader == nullptr);
+            loads = 0;
+            ignoredUrl = allowedUrl;
+            previousLoader = xmlGetExternalEntityLoader();
+            xmlSetExternalEntityLoader(countingLoader);
+        }
+
+        ~ScopedExternalEntityCounter()
+        {
+            xmlSetExternalEntityLoader(previousLoader);
+            previousLoader = nullptr;
+            ignoredUrl.clear();
+        }
+
+        ScopedExternalEntityCounter(const ScopedExternalEntityCounter &) = delete;
+        ScopedExternalEntityCounter &operator=(const ScopedExternalEntityCounter &) = delete;
+    };
+
     static Filter *findFilter(Producer &producer, const char *id)
     {
         for (int i = 0; i < producer.filter_count(); i++) {
@@ -250,6 +283,148 @@ private Q_SLOTS:
         QCOMPARE(QString::fromUtf8(restoredFilter->get("resource")), resource);
         QCOMPARE(QString::fromUtf8(restoredFilter->get("param.amount")), QString("0=0.5;10=2"));
         delete restoredFilter;
+    }
+
+    void ExternalFileEntityNotResolved()
+    {
+        QTemporaryFile secretFile;
+        QVERIFY(secretFile.open());
+        secretFile.write("SECRET_XXE_VALUE");
+        secretFile.flush();
+
+        const QByteArray xml = QStringLiteral(R"(<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mlt [
+  <!ENTITY xxe SYSTEM "%1">
+]>
+<mlt>
+  <producer id="producer0" mlt_service="colour">
+    <property name="resource">red</property>
+    <property name="caption">&xxe;</property>
+  </producer>
+</mlt>)")
+                                   .arg(secretFile.fileName())
+                                   .toUtf8();
+
+        Profile profile;
+        {
+            ScopedExternalEntityCounter counter;
+            Producer producer(profile, "xml-string", xml.constData());
+            QCOMPARE(counter.loads, 0);
+            if (producer.is_valid()) {
+                QString caption = QString::fromUtf8(producer.get("caption"));
+                QVERIFY(!caption.contains("SECRET_XXE_VALUE"));
+            }
+
+            // Also verify rejected/malformed documents trigger zero external loads.
+            const QByteArray malformedXml = QStringLiteral(R"(<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mlt [
+  <!ENTITY xxe SYSTEM "%1">
+]>
+<mlt>
+  <producer id="producer0" mlt_service="colour">
+    <property name="caption">&xxe;</property>
+  </producer>
+</mlt_unclosed>)")
+                                                .arg(secretFile.fileName())
+                                                .toUtf8();
+
+            Producer malformedProducer(profile, "xml-string", malformedXml.constData());
+            QVERIFY(!malformedProducer.is_valid());
+            QCOMPARE(counter.loads, 0);
+        }
+
+        // Also verify file-based xml producer triggers zero external loads.
+        QTemporaryFile projectFile(QDir::tempPath() + "/mlt-xxe-XXXXXX.mlt");
+        QVERIFY(projectFile.open());
+        projectFile.write(xml);
+        projectFile.flush();
+
+        ScopedExternalEntityCounter fileCounter(projectFile.fileName());
+        Producer fileProducer(profile, "xml", projectFile.fileName().toUtf8().constData());
+        QCOMPARE(fileCounter.loads, 0);
+        if (fileProducer.is_valid()) {
+            QString caption = QString::fromUtf8(fileProducer.get("caption"));
+            QVERIFY(!caption.contains("SECRET_XXE_VALUE"));
+        }
+    }
+
+    void ExternalParameterEntityAndDtdNotResolved()
+    {
+        QTemporaryFile dtdFile;
+        QVERIFY(dtdFile.open());
+        dtdFile.write("<!ENTITY leaked \"SECRET_DTD_VALUE\">");
+        dtdFile.flush();
+
+        const QByteArray peXml = QStringLiteral(R"(<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mlt [
+  <!ENTITY % pe SYSTEM "%1">
+  %pe;
+]>
+<mlt>
+  <producer id="producer0" mlt_service="colour">
+    <property name="resource">red</property>
+    <property name="caption">&leaked;</property>
+  </producer>
+</mlt>)")
+                                     .arg(dtdFile.fileName())
+                                     .toUtf8();
+
+        ScopedExternalEntityCounter counter;
+        Profile profile;
+        Producer peProducer(profile, "xml-string", peXml.constData());
+        QCOMPARE(counter.loads, 0);
+        if (peProducer.is_valid()) {
+            QString caption = QString::fromUtf8(peProducer.get("caption"));
+            QVERIFY(!caption.contains("SECRET_DTD_VALUE"));
+        }
+
+        const QByteArray dtdXml = QStringLiteral(R"(<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mlt SYSTEM "%1">
+<mlt>
+  <producer id="producer0" mlt_service="colour">
+    <property name="resource">red</property>
+    <property name="caption">&leaked;</property>
+  </producer>
+</mlt>)")
+                                      .arg(dtdFile.fileName())
+                                      .toUtf8();
+
+        Producer dtdProducer(profile, "xml-string", dtdXml.constData());
+        QCOMPARE(counter.loads, 0);
+        QVERIFY(dtdProducer.is_valid());
+        QString caption = QString::fromUtf8(dtdProducer.get("caption"));
+        QVERIFY(!caption.contains("SECRET_DTD_VALUE"));
+
+        // Also verify rejected/malformed external DTD document triggers zero loads.
+        const QByteArray malformedDtdXml = QStringLiteral(R"(<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mlt SYSTEM "%1">
+<mlt>
+  <producer id="producer0" mlt_service="colour">
+    <property name="caption">&leaked;</property>
+  </producer>
+</mlt_unclosed>)")
+                                               .arg(dtdFile.fileName())
+                                               .toUtf8();
+
+        Producer malformedDtdProducer(profile, "xml-string", malformedDtdXml.constData());
+        QVERIFY(!malformedDtdProducer.is_valid());
+        QCOMPARE(counter.loads, 0);
+    }
+
+    void PredefinedEntitiesWork()
+    {
+        const char *xml = R"(<?xml version="1.0" encoding="utf-8"?>
+<mlt>
+  <producer id="producer0" mlt_service="colour">
+    <property name="resource">red</property>
+    <property name="caption">A &amp; B &lt;1&gt; &quot;ok&quot; &apos;yes&apos;</property>
+  </producer>
+</mlt>)";
+
+        Profile profile;
+        Producer producer(profile, "xml-string", xml);
+        QVERIFY(producer.is_valid());
+        QCOMPARE(QString::fromUtf8(producer.get("caption")), QString("A & B <1> \"ok\" 'yes'"));
     }
 };
 
