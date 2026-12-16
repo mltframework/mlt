@@ -429,10 +429,11 @@ int mlt_producer_seek_time(mlt_producer self, const char *time)
     return mlt_producer_seek(self, position);
 }
 
-/** Override a producer's position on the calling thread for paused prefill.
+/** Override a producer's position and speed on the calling thread for paused prefill.
  *
- * Internal to libmlt (used by mlt_consumer.c). Does not mutate the producer's
- * properties, so other threads continue to observe the paused playhead.
+ * Internal to libmlt (used by mlt_consumer.c). Reports playback speed 1.0 and
+ * the prefill position without mutating the producer's properties, so other
+ * threads continue to observe the paused playhead and speed.
  */
 
 void mlt_producer_set_prefill_position(mlt_producer self, mlt_position position)
@@ -515,6 +516,8 @@ int mlt_producer_set_speed(mlt_producer self, double speed)
 
 double mlt_producer_get_speed(mlt_producer self)
 {
+    if (self && self == tls_prefill_producer)
+        return 1.0;
     return mlt_properties_get_double(MLT_PRODUCER_PROPERTIES(self), "_speed");
 }
 

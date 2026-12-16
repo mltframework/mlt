@@ -577,11 +577,8 @@ static int producer_get_frame(mlt_producer parent, mlt_frame_ptr frame, int inde
         // Obtain the current position
         mlt_position position = mlt_producer_frame(parent);
 
-        // Get the parent properties
-        mlt_properties producer_properties = MLT_PRODUCER_PROPERTIES(parent);
-
         // Get the speed
-        double speed = mlt_properties_get_double(producer_properties, "_speed");
+        double speed = mlt_producer_get_speed(parent);
 
         if (hide == 3) {
             *frame = mlt_frame_init(MLT_PRODUCER_SERVICE(producer));

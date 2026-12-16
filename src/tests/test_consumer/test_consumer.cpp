@@ -116,6 +116,212 @@ private:
         return frame;
     }
 
+    static int unequalAudioGetAudio(mlt_frame frame,
+                                    void **buffer,
+                                    mlt_audio_format *format,
+                                    int *frequency,
+                                    int *channels,
+                                    int *samples)
+    {
+        (void) frequency;
+        mlt_properties fprops = MLT_FRAME_PROPERTIES(frame);
+        int delta = mlt_properties_get_int(fprops, "_audio_delta");
+        mlt_position pos = mlt_frame_get_position(frame);
+        int count = *samples + ((pos % 2 == 0) ? delta : -delta);
+        if (count < 1)
+            count = 1;
+        *format = mlt_audio_f32le;
+        *channels = 2;
+        *samples = count;
+        int size = mlt_audio_format_size(*format, *samples, *channels);
+        auto *pcm = static_cast<float *>(mlt_pool_alloc(size));
+        if (!pcm)
+            return 1;
+        for (int s = 0; s < count; ++s) {
+            float v = delta ? ((pos * 2000 + s) / 100000.0f) : 0.0f;
+            pcm[s * 2] = v;
+            pcm[s * 2 + 1] = v;
+        }
+        *buffer = pcm;
+        mlt_frame_set_audio(frame, pcm, *format, size, mlt_pool_release);
+        return 0;
+    }
+
+    static int unequalAudioGetFrame(mlt_producer self, mlt_frame_ptr frame, int index)
+    {
+        (void) index;
+        *frame = mlt_frame_init(MLT_PRODUCER_SERVICE(self));
+        mlt_position pos = mlt_producer_position(self);
+        mlt_frame_set_position(*frame, pos);
+        mlt_properties_set_int(MLT_FRAME_PROPERTIES(*frame),
+                               "_audio_delta",
+                               mlt_properties_get_int(MLT_PRODUCER_PROPERTIES(self),
+                                                      "_audio_delta"));
+        mlt_properties_set_int(MLT_FRAME_PROPERTIES(*frame), "test_audio", 0);
+        mlt_frame_push_audio(*frame, (void *) unequalAudioGetAudio);
+        mlt_producer_prepare_next(self);
+        return 0;
+    }
+
+    static mlt_producer createUnequalAudioTrack(Profile &profile, int delta)
+    {
+        mlt_producer p = mlt_producer_new(profile.get_profile());
+        if (p) {
+            p->get_frame = unequalAudioGetFrame;
+            mlt_properties props = MLT_PRODUCER_PROPERTIES(p);
+            mlt_properties_set_int(props, "length", 100);
+            mlt_properties_set_int(props, "_audio_delta", delta);
+            mlt_producer_set_in_and_out(p, 0, 99);
+        }
+        return p;
+    }
+
+    void runMultitrackAudioMixPrefill(int realTime)
+    {
+        Profile profile("atsc_720p_25");
+        auto buildTractor = [&](mlt_producer &trackA, mlt_producer &trackB) -> mlt_tractor {
+            mlt_tractor tractor = mlt_tractor_new();
+            if (!tractor)
+                return nullptr;
+            mlt_service_set_profile(MLT_TRACTOR_SERVICE(tractor), profile.get_profile());
+            trackA = createUnequalAudioTrack(profile, 0);
+            trackB = createUnequalAudioTrack(profile, 4);
+            mlt_transition mix = mlt_factory_transition(profile.get_profile(), "mix", nullptr);
+            if (!trackA || !trackB || !mix) {
+                mlt_transition_close(mix);
+                mlt_tractor_close(tractor);
+                mlt_producer_close(trackA);
+                mlt_producer_close(trackB);
+                trackA = nullptr;
+                trackB = nullptr;
+                return nullptr;
+            }
+            mlt_tractor_set_track(tractor, trackA, 0);
+            mlt_tractor_set_track(tractor, trackB, 1);
+            mlt_properties mprops = MLT_TRANSITION_PROPERTIES(mix);
+            mlt_properties_set_int(mprops, "a_track", 0);
+            mlt_properties_set_int(mprops, "b_track", 1);
+            mlt_properties_set_int(mprops, "always_active", 1);
+            mlt_properties_set_int(mprops, "sum", 1);
+            mlt_field_plant_transition(mlt_tractor_field(tractor), mix, 0, 1);
+            mlt_transition_close(mix);
+            mlt_tractor_refresh(tractor);
+            mlt_producer_set_in_and_out(MLT_TRACTOR_PRODUCER(tractor), 0, 99);
+            return tractor;
+        };
+
+        // Reference normal playback starting at position 10.
+        QVector<QVector<float>> expectedAudio(4);
+        {
+            mlt_producer trackA = nullptr, trackB = nullptr;
+            mlt_tractor ref = buildTractor(trackA, trackB);
+            QVERIFY(ref != nullptr);
+            mlt_producer refProd = MLT_TRACTOR_PRODUCER(ref);
+            mlt_producer_seek(refProd, 10);
+            mlt_producer_set_speed(refProd, 1.0);
+
+            mlt_consumer consumer = createMockConsumer(profile);
+            QVERIFY(consumer != nullptr);
+            mlt_properties cprops = MLT_CONSUMER_PROPERTIES(consumer);
+            mlt_properties_set_int(cprops, "real_time", realTime);
+            mlt_properties_set_int(cprops, "buffer", 20);
+            mlt_properties_set_int(cprops, "prefill", 4);
+            mlt_properties_set_int(cprops, "audio_off", 0);
+            mlt_properties_set_int(cprops, "video_off", 1);
+            mlt_properties_set_int(cprops, "frequency", 48000);
+            mlt_properties_set_int(cprops, "channels", 2);
+
+            QCOMPARE(mlt_consumer_connect(consumer, MLT_TRACTOR_SERVICE(ref)), 0);
+            QCOMPARE(mlt_consumer_start(consumer), 0);
+
+            for (int i = 0; i < 4; ++i) {
+                mlt_frame f = mlt_consumer_rt_frame(consumer);
+                QVERIFY(f != nullptr);
+                QCOMPARE(mlt_frame_get_position(f), 10 + i);
+                mlt_audio_format fmt = mlt_audio_f32le;
+                int freq = 48000, ch = 2, samples = 1920;
+                void *buf = nullptr;
+                QCOMPARE(mlt_frame_get_audio(f, &buf, &fmt, &freq, &ch, &samples), 0);
+                QCOMPARE(samples, 1920);
+                QVERIFY(buf != nullptr);
+                const auto *pcm = static_cast<const float *>(buf);
+                expectedAudio[i] = QVector<float>(pcm, pcm + samples * ch);
+                mlt_frame_close(f);
+            }
+
+            mlt_consumer_stop(consumer);
+            mlt_consumer_close(consumer);
+            mlt_tractor_close(ref);
+            mlt_producer_close(trackA);
+            mlt_producer_close(trackB);
+        }
+        // Confirm frame 11 actually starts with frame 10's leftover sample (index 1920),
+        // proving transition_mix retained the extra samples across frames.
+        QVERIFY(expectedAudio[1].size() == 1920 * 2);
+        QVERIFY(qAbs(expectedAudio[1][0] - (10 * 2000 + 1920) / 100000.0f) < 1e-5f);
+
+        // Paused prefill starting at position 10 must preserve unequal-sample leftovers
+        // identically to normal playback while keeping the visible playhead paused at 10.
+        {
+            mlt_producer trackA = nullptr, trackB = nullptr;
+            mlt_tractor tractor = buildTractor(trackA, trackB);
+            QVERIFY(tractor != nullptr);
+            mlt_producer prod = MLT_TRACTOR_PRODUCER(tractor);
+            mlt_producer_seek(prod, 10);
+            mlt_producer_set_speed(prod, 0.0);
+
+            mlt_consumer consumer = createMockConsumer(profile);
+            QVERIFY(consumer != nullptr);
+            mlt_properties cprops = MLT_CONSUMER_PROPERTIES(consumer);
+            mlt_properties_set_int(cprops, "real_time", realTime);
+            mlt_properties_set_int(cprops, "buffer", 20);
+            mlt_properties_set_int(cprops, "prefill", 4);
+            mlt_properties_set_int(cprops, "paused_prefill", 6);
+            mlt_properties_set_int(cprops, "audio_off", 0);
+            mlt_properties_set_int(cprops, "video_off", 1);
+            mlt_properties_set_int(cprops, "frequency", 48000);
+            mlt_properties_set_int(cprops, "channels", 2);
+
+            QCOMPARE(mlt_consumer_connect(consumer, MLT_TRACTOR_SERVICE(tractor)), 0);
+            QCOMPARE(mlt_consumer_start(consumer), 0);
+
+            mlt_frame paused = mlt_consumer_rt_frame(consumer);
+            QVERIFY(paused != nullptr);
+            QCOMPARE(mlt_frame_get_position(paused), 10);
+            mlt_frame_close(paused);
+
+            mlt_events_fire(cprops, "consumer-paused-prefill", mlt_event_data_none());
+            QVERIFY(waitForReady(consumer));
+            QThread::msleep(100);
+
+            QCOMPARE(mlt_producer_position(prod), 10);
+            QCOMPARE(mlt_producer_get_speed(prod), 0.0);
+
+            mlt_producer_set_speed(prod, 1.0);
+            for (int i = 0; i < 4; ++i) {
+                mlt_frame f = mlt_consumer_rt_frame(consumer);
+                QVERIFY(f != nullptr);
+                QCOMPARE(mlt_frame_get_position(f), 10 + i);
+                mlt_audio_format fmt = mlt_audio_f32le;
+                int freq = 48000, ch = 2, samples = 1920;
+                void *buf = nullptr;
+                QCOMPARE(mlt_frame_get_audio(f, &buf, &fmt, &freq, &ch, &samples), 0);
+                QCOMPARE(samples, 1920);
+                QVERIFY(buf != nullptr);
+                const auto *pcm = static_cast<const float *>(buf);
+                QVector<float> actual(pcm, pcm + samples * ch);
+                QCOMPARE(actual, expectedAudio[i]);
+                mlt_frame_close(f);
+            }
+
+            mlt_consumer_stop(consumer);
+            mlt_consumer_close(consumer);
+            mlt_tractor_close(tractor);
+            mlt_producer_close(trackA);
+            mlt_producer_close(trackB);
+        }
+    }
+
     static mlt_consumer createMockConsumer(Profile &profile)
     {
         mlt_consumer consumer = mlt_consumer_new(profile.get_profile());
@@ -813,6 +1019,10 @@ private Q_SLOTS:
         mlt_consumer_stop(consumer);
         mlt_consumer_close(consumer);
     }
+
+    void PausedPrefillMultitrackAudioMixSingleThread() { runMultitrackAudioMixPrefill(1); }
+
+    void PausedPrefillMultitrackAudioMixWorkerThreads() { runMultitrackAudioMixPrefill(2); }
 };
 
 QTEST_APPLESS_MAIN(TestConsumer)
