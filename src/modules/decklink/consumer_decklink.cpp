@@ -22,6 +22,7 @@
 #include "mltdecklink_export.h"
 #include <algorithm>
 #include <atomic>
+#include <errno.h>
 #include <framework/mlt.h>
 #include <limits.h>
 #include <pthread.h>
@@ -299,6 +300,7 @@ public:
     // Promote pending work, or a leftover still-count, into m_op_id.
     int waitOp()
     {
+        bool prefill_triggered = false;
         pthread_mutex_lock(&m_op_arg_mutex);
         for (;;) {
             if (OP_NONE == m_op_id && OP_NONE != m_pending_op) {
@@ -309,7 +311,31 @@ public:
             }
             if (OP_NONE != m_op_id)
                 break;
-            pthread_cond_wait(&m_op_arg_cond, &m_op_arg_mutex);
+            mlt_properties consumer_props = MLT_CONSUMER_PROPERTIES(getConsumer());
+            if (m_running && m_currentSpeed == 0 && !prefill_triggered
+                && mlt_properties_get_int(consumer_props, "paused_prefill") > 0) {
+                int delay_ms = mlt_properties_get_int(consumer_props, "paused_prefill_delay");
+                if (delay_ms <= 0)
+                    delay_ms = 500;
+                struct timeval now;
+                struct timespec tm;
+                gettimeofday(&now, nullptr);
+                int64_t usec = (int64_t) now.tv_usec + (int64_t) delay_ms * 1000;
+                tm.tv_sec = now.tv_sec + usec / 1000000;
+                tm.tv_nsec = (usec % 1000000) * 1000;
+                int rc = pthread_cond_timedwait(&m_op_arg_cond, &m_op_arg_mutex, &tm);
+                if (rc == ETIMEDOUT && OP_NONE == m_op_id && OP_NONE == m_pending_op
+                    && m_refresh <= 0 && m_running && m_currentSpeed == 0) {
+                    prefill_triggered = true;
+                    pthread_mutex_unlock(&m_op_arg_mutex);
+                    mlt_events_fire(consumer_props,
+                                    "consumer-paused-prefill",
+                                    mlt_event_data_none());
+                    pthread_mutex_lock(&m_op_arg_mutex);
+                }
+            } else {
+                pthread_cond_wait(&m_op_arg_cond, &m_op_arg_mutex);
+            }
         }
         const int o = m_op_id;
         pthread_mutex_unlock(&m_op_arg_mutex);
@@ -385,8 +411,10 @@ protected:
                 r = d->m_op_res = need_preroll;
                 break;
 
-            case OP_REFRESH:
+            case OP_REFRESH: {
+                mlt_properties consumer_props = MLT_CONSUMER_PROPERTIES(d->getConsumer());
                 if (d->producerSpeed() != 0.0) {
+                    mlt_properties_set_int(consumer_props, "refresh", 0);
                     need_preroll = d->beginResume();
                     r = d->m_op_res = need_preroll;
                     break;
@@ -400,11 +428,13 @@ protected:
                     }
                     d->m_refresh--;
                     pthread_mutex_unlock(&d->m_op_arg_mutex);
+                    mlt_properties_set_int(consumer_props, "refresh", 0);
                     d->pullAndPresent();
                     r = 1;
                 }
                 d->m_op_res = r;
                 break;
+            }
             };
 
             pthread_mutex_lock(&d->m_op_arg_mutex);
@@ -534,11 +564,16 @@ protected:
         m_deckLinkOutput->StopScheduledPlayback(0, nullptr, 0);
         m_count = 0;
         m_previousSpeed = 1;
-        mlt_consumer_purge(getConsumer());
+        mlt_properties consumer_props = MLT_CONSUMER_PROPERTIES(getConsumer());
+        bool resume_prefill = mlt_properties_get_int(consumer_props, "_paused_prefill_ready")
+                              && producerSpeed() == 1.0;
+        if (!resume_prefill)
+            mlt_consumer_purge(getConsumer());
         m_purge = false;
         pthread_mutex_lock(&m_op_arg_mutex);
         m_refresh = 0;
         pthread_mutex_unlock(&m_op_arg_mutex);
+        mlt_properties_set_int(consumer_props, "refresh", 0);
 
         pthread_mutex_lock(&m_aqueue_lock);
         while (mlt_frame frame = (mlt_frame) mlt_deque_pop_back(m_aqueue))
@@ -649,6 +684,7 @@ protected:
         pthread_mutex_lock(&m_op_arg_mutex);
         m_refresh = 0;
         pthread_mutex_unlock(&m_op_arg_mutex);
+        mlt_properties_set_int(properties, "refresh", 0);
 
         // Set the running state
         m_running = true;
@@ -1340,8 +1376,11 @@ static void on_property_changed(void *, mlt_consumer consumer, mlt_event_data ev
             mlt_event_block(
                 (mlt_event) mlt_properties_get_data(properties, "list-devices-event", nullptr));
         } else if (!strcmp(name, "refresh")) {
-            auto *decklink = (DeckLinkConsumer *) consumer->child;
-            decklink->refresh();
+            // Clearing refresh writes 0 and must not trigger another refresh.
+            if (mlt_properties_get_int(properties, "refresh")) {
+                auto *decklink = (DeckLinkConsumer *) consumer->child;
+                decklink->refresh();
+            }
             return;
         } else {
             return;

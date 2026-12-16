@@ -17,6 +17,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <errno.h>
 #include <framework/mlt.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -583,12 +584,37 @@ public:
                     // the handler may set "refresh" and take that same lock.
                     // stop() clears running and broadcasts; that must not be lost
                     // if it arrives before the wait.
+                    int paused_prefill = mlt_properties_get_int(consumer_props, "paused_prefill");
+                    bool prefill_triggered = false;
                     play_video(frame);
                     mlt_frame_close(frame);
                     frame = nullptr;
                     pthread_mutex_lock(&refresh_mutex);
-                    while (running && refresh_count == 0)
-                        pthread_cond_wait(&refresh_cond, &refresh_mutex);
+                    while (running && refresh_count == 0) {
+                        if (paused_prefill > 0 && !prefill_triggered) {
+                            int delay_ms = mlt_properties_get_int(consumer_props,
+                                                                  "paused_prefill_delay");
+                            if (delay_ms <= 0)
+                                delay_ms = 500;
+                            struct timeval now;
+                            struct timespec tm;
+                            gettimeofday(&now, nullptr);
+                            int64_t usec = (int64_t) now.tv_usec + (int64_t) delay_ms * 1000;
+                            tm.tv_sec = now.tv_sec + usec / 1000000;
+                            tm.tv_nsec = (usec % 1000000) * 1000;
+                            int rc = pthread_cond_timedwait(&refresh_cond, &refresh_mutex, &tm);
+                            if (rc == ETIMEDOUT && running && refresh_count == 0) {
+                                prefill_triggered = true;
+                                pthread_mutex_unlock(&refresh_mutex);
+                                mlt_events_fire(consumer_props,
+                                                "consumer-paused-prefill",
+                                                mlt_event_data_none());
+                                pthread_mutex_lock(&refresh_mutex);
+                            }
+                        } else {
+                            pthread_cond_wait(&refresh_cond, &refresh_mutex);
+                        }
+                    }
                     pthread_mutex_unlock(&refresh_mutex);
                 } else {
                     mlt_frame_close(frame);
@@ -602,7 +628,20 @@ public:
                     //					mlt_consumer_purge( consumer );
                     //				last_position = mlt_frame_get_position( frame );
                 } else if (speed == 0.0) {
-                    mlt_consumer_purge(getConsumer());
+                    mlt_service prod_service = mlt_service_producer(
+                        MLT_CONSUMER_SERVICE(getConsumer()));
+                    bool resume_prefill = mlt_properties_get_int(consumer_props,
+                                                                 "_paused_prefill_ready")
+                                          && prod_service
+                                          && mlt_producer_get_speed(MLT_PRODUCER(prod_service))
+                                                 == 1.0;
+                    if (resume_prefill) {
+                        pthread_mutex_lock(&video_mutex);
+                        is_purge = false;
+                        pthread_mutex_unlock(&video_mutex);
+                    } else {
+                        mlt_consumer_purge(getConsumer());
+                    }
                     //				last_position = -1;
                 }
             }

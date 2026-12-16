@@ -844,6 +844,248 @@ private Q_SLOTS:
             QCOMPARE(height, 64);
         }
     }
+
+    void SeekAccuracy_data()
+    {
+        QTest::addColumn<int>("gopSize");
+        QTest::addColumn<int>("bFrames");
+        QTest::addColumn<bool>("openGop");
+        QTest::addColumn<QString>("extension");
+        QTest::newRow("gop-bframes") << 15 << 2 << false << QStringLiteral("mp4");
+        QTest::newRow("open-gop") << 15 << 2 << true << QStringLiteral("mp4");
+        QTest::newRow("intra-only") << 1 << 0 << false << QStringLiteral("mp4");
+        QTest::newRow("mpegts") << 15 << 2 << false << QStringLiteral("ts");
+    }
+
+    void SeekAccuracy()
+    {
+        QFETCH(int, gopSize);
+        QFETCH(int, bFrames);
+        QFETCH(bool, openGop);
+        QFETCH(QString, extension);
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        if (ffmpeg.isEmpty())
+            QSKIP("ffmpeg is required to generate the seek accuracy test clip");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString clipPath = dir.filePath(QStringLiteral("seek_test.") + extension);
+
+        // Generate a 60-frame test clip where every frame is visually distinct.
+        QStringList args{"-y",
+                         "-v",
+                         "error",
+                         "-f",
+                         "lavfi",
+                         "-i",
+                         "testsrc2=size=160x90:rate=25:duration=2.4",
+                         "-c:v",
+                         "libx264",
+                         "-pix_fmt",
+                         "yuv420p",
+                         "-g",
+                         QString::number(gopSize),
+                         "-bf",
+                         QString::number(bFrames)};
+        if (openGop)
+            args << "-x264-params"
+                 << "open-gop=1:scenecut=0";
+        args << clipPath;
+        QProcess enc;
+        enc.start(ffmpeg, args);
+        QVERIFY(enc.waitForFinished(15000));
+        const QByteArray encError = enc.readAllStandardError();
+        if (encError.contains("Unknown encoder"))
+            QSKIP(encError.constData());
+        QCOMPARE(enc.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(enc.exitCode() == 0, encError.constData());
+
+        auto hashFrame = [](Producer &p, int pos) -> quint64 {
+            p.seek(pos);
+            QScopedPointer<Frame> frame(p.get_frame());
+            if (!frame || !frame->is_valid())
+                return 0;
+            mlt_image_format fmt = mlt_image_yuv420p;
+            int w = 160, h = 90;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img)
+                return 0;
+            const size_t sz = size_t(w) * size_t(h) * 3 / 2;
+            quint64 hash = 14695981039346656037ULL;
+            for (size_t i = 0; i < sz; ++i) {
+                hash ^= img[i];
+                hash *= 1099511628211ULL;
+            }
+            return hash;
+        };
+
+        Profile profile("atsc_720p_25");
+        profile.set_width(160);
+        profile.set_height(90);
+
+        constexpr int kFrames = 55;
+        QVector<quint64> truth(kFrames);
+        {
+            Producer seq(profile, "avformat", clipPath.toUtf8().constData());
+            QVERIFY(seq.is_valid());
+            seq.set_speed(1.0);
+            for (int i = 0; i < kFrames; ++i) {
+                truth[i] = hashFrame(seq, i);
+                QVERIFY(truth[i] != 0);
+            }
+        }
+
+        Producer scrub(profile, "avformat", clipPath.toUtf8().constData());
+        QVERIFY(scrub.is_valid());
+        scrub.set_speed(0.0);
+        scrub.set("noimagecache", 1);
+
+        // Reverse seek across every frame (tests I, P, and B frame targets).
+        for (int i = kFrames - 1; i >= 0; --i) {
+            QCOMPARE(hashFrame(scrub, i), truth[i]);
+        }
+
+        // Forward jumps both within and across GOP boundaries.
+        const int jumps[] = {0, 4, 9, 13, 14, 15, 16, 17, 29, 30, 31, 44, 45, 50, 54};
+        for (int pos : jumps) {
+            QCOMPARE(hashFrame(scrub, pos), truth[pos]);
+        }
+    }
+
+    void ScrubKeyframe()
+    {
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        if (ffmpeg.isEmpty())
+            QSKIP("ffmpeg is required to generate the keyframe scrub test clip");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString clipPath = dir.filePath("scrub_keyframe.mp4");
+
+        // 15-frame fixed GOP (keyframes at 0, 15, 30, 45) with B-frames.
+        QProcess enc;
+        enc.start(ffmpeg,
+                  {"-y",
+                   "-v",
+                   "error",
+                   "-f",
+                   "lavfi",
+                   "-i",
+                   "testsrc2=size=160x90:rate=25:duration=2.4",
+                   "-c:v",
+                   "libx264",
+                   "-pix_fmt",
+                   "yuv420p",
+                   "-g",
+                   "15",
+                   "-keyint_min",
+                   "15",
+                   "-x264-params",
+                   "scenecut=0",
+                   "-bf",
+                   "2",
+                   clipPath});
+        QVERIFY(enc.waitForFinished(15000));
+        const QByteArray encError = enc.readAllStandardError();
+        if (encError.contains("Unknown encoder"))
+            QSKIP(encError.constData());
+        QCOMPARE(enc.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(enc.exitCode() == 0, encError.constData());
+
+        auto hashFrame = [](Producer &p, int pos, bool scrubKeyframe) -> quint64 {
+            p.seek(pos);
+            QScopedPointer<Frame> frame(p.get_frame());
+            if (!frame || !frame->is_valid())
+                return 0;
+            frame->set("consumer.scrub_keyframe", scrubKeyframe ? 1 : 0);
+            mlt_image_format fmt = mlt_image_yuv420p;
+            int w = 160, h = 90;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            if (!img)
+                return 0;
+            const size_t sz = size_t(w) * size_t(h) * 3 / 2;
+            quint64 hash = 14695981039346656037ULL;
+            for (size_t i = 0; i < sz; ++i) {
+                hash ^= img[i];
+                hash *= 1099511628211ULL;
+            }
+            return hash;
+        };
+
+        Profile profile("atsc_720p_25");
+        profile.set_width(160);
+        profile.set_height(90);
+
+        constexpr int kFrames = 55;
+        QVector<quint64> truth(kFrames);
+        {
+            Producer seq(profile, "avformat", clipPath.toUtf8().constData());
+            QVERIFY(seq.is_valid());
+            seq.set_speed(1.0);
+            for (int i = 0; i < kFrames; ++i) {
+                truth[i] = hashFrame(seq, i, false);
+                QVERIFY(truth[i] != 0);
+            }
+        }
+
+        // Keep image cache enabled to verify keyframe scrubbing never pollutes it.
+        Producer scrub(profile, "avformat", clipPath.toUtf8().constData());
+        QVERIFY(scrub.is_valid());
+        scrub.set_speed(0.0);
+
+        // Scrubbing into GOP [15..29] returns keyframe 15.
+        QCOMPARE(hashFrame(scrub, 20, true), truth[15]);
+        // Continuing within the same GOP reuses keyframe 15.
+        QCOMPARE(hashFrame(scrub, 23, true), truth[15]);
+        QCOMPARE(hashFrame(scrub, 26, true), truth[15]);
+        // Crossing into GOP [30..44] switches to keyframe 30.
+        QCOMPARE(hashFrame(scrub, 35, true), truth[30]);
+        // Releasing scrub (scrub_keyframe=0) at 35 decodes exact frame 35.
+        QCOMPARE(hashFrame(scrub, 35, false), truth[35]);
+        // Seeking back to 20 with scrub_keyframe=0 decodes exact frame 20 (no stale cache).
+        QCOMPARE(hashFrame(scrub, 20, false), truth[20]);
+        // Scrubbing into GOP [30..44] and releasing backward on B-frames right after keyframe 30
+        // must not return a later frame due to non-reference frame discarding during keyframe scrub.
+        QCOMPARE(hashFrame(scrub, 40, true), truth[30]);
+        QCOMPARE(hashFrame(scrub, 31, false), truth[31]);
+        // Starting a new keyframe scrub after an exact decode seeks to the GOP keyframe
+        // rather than reusing the non-keyframe frame, then reuses that keyframe within the GOP.
+        QCOMPARE(hashFrame(scrub, 40, true), truth[30]);
+        QCOMPARE(hashFrame(scrub, 42, true), truth[30]);
+        QCOMPARE(hashFrame(scrub, 32, false), truth[32]);
+        // Fresh keyframe scrub into GOP [45..54] followed by release on uncached B-frame 47.
+        QCOMPARE(hashFrame(scrub, 50, true), truth[45]);
+        QCOMPARE(hashFrame(scrub, 47, false), truth[47]);
+        // Targets immediately before GOP boundaries (where MP4 DTS-based keyframe indexes can
+        // land on the next GOP's keyframe) must still return the preceding keyframe.
+        QCOMPARE(hashFrame(scrub, 44, true), truth[30]);
+        QCOMPARE(hashFrame(scrub, 29, true), truth[15]);
+        QCOMPARE(hashFrame(scrub, 28, true), truth[15]);
+        QCOMPARE(hashFrame(scrub, 14, true), truth[0]);
+
+        // Holding an exact frame near the end of a GOP (where its PTS >= the next keyframe's
+        // DTS in the MP4 index) must not reuse across the GOP boundary when scrubbing forward.
+        Producer boundaryScrub(profile, "avformat", clipPath.toUtf8().constData());
+        QVERIFY(boundaryScrub.is_valid());
+        boundaryScrub.set_speed(0.0);
+        boundaryScrub.set("noimagecache", 1);
+
+        QCOMPARE(hashFrame(boundaryScrub, 29, false), truth[29]);
+        QCOMPARE(hashFrame(boundaryScrub, 35, true), truth[30]);
+
+        QCOMPARE(hashFrame(boundaryScrub, 28, false), truth[28]);
+        QCOMPARE(hashFrame(boundaryScrub, 30, true), truth[30]);
+
+        QCOMPARE(hashFrame(boundaryScrub, 28, false), truth[28]);
+        QCOMPARE(hashFrame(boundaryScrub, 35, true), truth[30]);
+
+        QCOMPARE(hashFrame(boundaryScrub, 14, false), truth[14]);
+        QCOMPARE(hashFrame(boundaryScrub, 20, true), truth[15]);
+
+        QCOMPARE(hashFrame(boundaryScrub, 29, false), truth[29]);
+        QCOMPARE(hashFrame(boundaryScrub, 29, true), truth[29]);
+
+        QCOMPARE(hashFrame(boundaryScrub, 32, true), truth[30]);
+        QCOMPARE(hashFrame(boundaryScrub, 40, true), truth[30]);
+    }
 };
 
 QTEST_GUILESS_MAIN(TestModAvformat)

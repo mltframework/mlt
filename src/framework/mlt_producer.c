@@ -327,6 +327,15 @@ mlt_properties mlt_producer_properties(mlt_producer self)
     return MLT_SERVICE_PROPERTIES(&self->parent);
 }
 
+#ifdef _MSC_VER
+#define MLT_THREAD_LOCAL __declspec(thread)
+#else
+#define MLT_THREAD_LOCAL _Thread_local
+#endif
+
+static MLT_THREAD_LOCAL mlt_producer tls_prefill_producer = NULL;
+static MLT_THREAD_LOCAL mlt_position tls_prefill_position = 0;
+
 /** Seek to a specified position.
  *
  * \public \memberof mlt_producer_s
@@ -339,6 +348,28 @@ mlt_properties mlt_producer_properties(mlt_producer self)
 
 int mlt_producer_seek(mlt_producer self, mlt_position position)
 {
+    if (self && self == tls_prefill_producer) {
+        mlt_properties properties = MLT_PRODUCER_PROPERTIES(self);
+        char *eof = mlt_properties_get(properties, "eof");
+        int use_points = 1 - mlt_properties_get_int(properties, "ignore_points");
+        mlt_position playtime = mlt_producer_get_playtime(self);
+
+        // Keep seeks on the thread-local prefill cursor without mutating shared
+        // producer properties or speed (e.g. _need_previous_next temporal fetches).
+        if (mlt_service_identify(MLT_PRODUCER_SERVICE(self)) == mlt_service_link_type) {
+            // Do not bounds check a link.
+        } else if (position < 0 || playtime <= 0) {
+            position = 0;
+        } else if (use_points && (eof == NULL || !strcmp(eof, "pause")) && position >= playtime) {
+            position = playtime - 1;
+        } else if (use_points && eof && !strcmp(eof, "loop") && position >= playtime) {
+            position = (int) position % (int) playtime;
+        }
+
+        tls_prefill_position = position;
+        return 0;
+    }
+
     // A seek starts the playback over: drop the fraction kept by mlt_producer_prepare_next(),
     // which sets it again after its own seek.
     mlt_properties_clear(MLT_PRODUCER_PROPERTIES(self), "_fraction");
@@ -398,6 +429,28 @@ int mlt_producer_seek_time(mlt_producer self, const char *time)
     return mlt_producer_seek(self, position);
 }
 
+/** Override a producer's position and speed on the calling thread for paused prefill.
+ *
+ * Internal to libmlt (used by mlt_consumer.c). Reports playback speed 1.0 and
+ * the prefill position without mutating the producer's properties, so other
+ * threads continue to observe the paused playhead and speed.
+ */
+
+void mlt_producer_set_prefill_position(mlt_producer self, mlt_position position)
+{
+    tls_prefill_producer = self;
+    tls_prefill_position = position;
+}
+
+/** Clear the calling thread's paused-prefill position override.
+ */
+
+void mlt_producer_clear_prefill_position(void)
+{
+    tls_prefill_producer = NULL;
+    tls_prefill_position = 0;
+}
+
 /** Get the current position (relative to in point).
  *
  * \public \memberof mlt_producer_s
@@ -407,6 +460,8 @@ int mlt_producer_seek_time(mlt_producer self, const char *time)
 
 mlt_position mlt_producer_position(mlt_producer self)
 {
+    if (self && self == tls_prefill_producer)
+        return tls_prefill_position;
     return mlt_properties_get_position(MLT_PRODUCER_PROPERTIES(self), "_position");
 }
 
@@ -419,6 +474,10 @@ mlt_position mlt_producer_position(mlt_producer self)
 
 mlt_position mlt_producer_frame(mlt_producer self)
 {
+    if (self && self == tls_prefill_producer) {
+        int use_points = 1 - mlt_properties_get_int(MLT_PRODUCER_PROPERTIES(self), "ignore_points");
+        return use_points * mlt_producer_get_in(self) + tls_prefill_position;
+    }
     return mlt_properties_get_position(MLT_PRODUCER_PROPERTIES(self), "_frame");
 }
 
@@ -457,6 +516,8 @@ int mlt_producer_set_speed(mlt_producer self, double speed)
 
 double mlt_producer_get_speed(mlt_producer self)
 {
+    if (self && self == tls_prefill_producer)
+        return 1.0;
     return mlt_properties_get_double(MLT_PRODUCER_PROPERTIES(self), "_speed");
 }
 
@@ -623,6 +684,8 @@ char *mlt_producer_get_length_time(mlt_producer self, mlt_time_format format)
 
 void mlt_producer_prepare_next(mlt_producer self)
 {
+    if (self && self == tls_prefill_producer)
+        return;
     double speed = mlt_producer_get_speed(self);
     if (speed == 0)
         return;
@@ -742,9 +805,7 @@ static int producer_get_frame(mlt_service service, mlt_frame_ptr frame, int inde
         }
 
         // We need to seek to the correct position in the clone
-        mlt_producer_seek(clone,
-                          mlt_producer_get_in(self)
-                              + mlt_properties_get_int(properties, "_position"));
+        mlt_producer_seek(clone, mlt_producer_get_in(self) + mlt_producer_position(self));
 
         // Assign the clone property to the parent
         mlt_properties_set_data(parent_properties, "use_clone", clone, 0, NULL, NULL);
