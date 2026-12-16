@@ -27,8 +27,7 @@
 typedef struct
 {
     uint8_t *image;
-    int width;
-    int height;
+    int total_pairs;
     int u_lo;
     int u_hi;
     int v_lo;
@@ -45,12 +44,11 @@ static int sliced_proc(int id, int index, int jobs, void *data)
 {
     (void) id;
     chroma_hold_desc *d = (chroma_hold_desc *) data;
-    int start_row, slice_h = mlt_slices_size_slice(jobs, index, d->height, &start_row);
-    int pairs = (slice_h * d->width) / 2;
+    int start_pair, pairs = mlt_slices_size_slice(jobs, index, d->total_pairs, &start_pair);
     if (pairs <= 0)
         return 0;
 
-    uint8_t *p = d->image + (size_t) start_row * d->width * 2;
+    uint8_t *p = d->image + (size_t) start_pair * 4;
     const int u_lo = d->u_lo;
     const int u_hi = d->u_hi;
     const int v_lo = d->v_lo;
@@ -133,21 +131,25 @@ static int filter_get_image(mlt_frame frame,
 
     *format = mlt_image_yuv422;
     if (mlt_frame_get_image(frame, image, format, width, height, writable) == 0) {
-        if (*height <= 0 || *width < 2)
+        if (*width <= 0 || *height <= 0)
+            return 0;
+        int total_pairs = (*width * *height) / 2;
+        if (total_pairs <= 0)
             return 0;
         int jobs = mlt_slices_count_normal();
         if (jobs > 64)
             jobs = 64;
+        if (jobs > total_pairs)
+            jobs = total_pairs;
         while (jobs > 1) {
             int last_start = 0;
-            if (mlt_slices_size_slice(jobs, jobs - 1, *height, &last_start) > 0)
+            if (mlt_slices_size_slice(jobs, jobs - 1, total_pairs, &last_start) > 0)
                 break;
             jobs--;
         }
         chroma_hold_desc desc;
         desc.image = *image;
-        desc.width = *width;
-        desc.height = *height;
+        desc.total_pairs = total_pairs;
         desc.u_lo = (int) u - variance;
         desc.u_hi = (int) u + variance;
         desc.v_lo = (int) v - variance;
@@ -158,11 +160,11 @@ static int filter_get_image(mlt_frame frame,
         desc.v2_hi = desc.v_hi * 2 + 1;
 
         for (int idx = 1; idx < jobs; idx++) {
-            int start_row;
-            mlt_slices_size_slice(jobs, idx, *height, &start_row);
-            uint8_t *row = *image + (size_t) start_row * (*width) * 2;
-            desc.boundary_u[idx] = row[1];
-            desc.boundary_v[idx] = row[3];
+            int start_pair;
+            mlt_slices_size_slice(jobs, idx, total_pairs, &start_pair);
+            uint8_t *pair = *image + (size_t) start_pair * 4;
+            desc.boundary_u[idx] = pair[1];
+            desc.boundary_v[idx] = pair[3];
         }
         mlt_slices_run_normal(jobs, sliced_proc, &desc);
     }
