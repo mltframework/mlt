@@ -1052,6 +1052,12 @@ private Q_SLOTS:
         // Fresh keyframe scrub into GOP [45..54] followed by release on uncached B-frame 47.
         QCOMPARE(hashFrame(scrub, 50, true), truth[45]);
         QCOMPARE(hashFrame(scrub, 47, false), truth[47]);
+        // Targets immediately before GOP boundaries (where MP4 DTS-based keyframe indexes can
+        // land on the next GOP's keyframe) must still return the preceding keyframe.
+        QCOMPARE(hashFrame(scrub, 44, true), truth[30]);
+        QCOMPARE(hashFrame(scrub, 29, true), truth[15]);
+        QCOMPARE(hashFrame(scrub, 28, true), truth[15]);
+        QCOMPARE(hashFrame(scrub, 14, true), truth[0]);
     }
 };
 

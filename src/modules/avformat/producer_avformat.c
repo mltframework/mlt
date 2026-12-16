@@ -2089,8 +2089,8 @@ static int seek_video(producer_avformat self,
 
             int has_index = stream_has_keyframe_index(context, self->video_index)
                             && mlt_properties_get_double(properties, "video_delay") == 0.0;
-            if (scrub_keyframe && has_index && self->video_frame && self->current_position >= 0
-                && self->current_position <= req_position
+            if (scrub_keyframe && preseek <= 1 && has_index && self->video_frame
+                && self->current_position >= 0 && self->current_position <= req_position
                 && (self->video_frame->linesize[0] || self->video_frame->format == AV_PIX_FMT_VULKAN
                     || self->video_frame->format == AV_PIX_FMT_VIDEOTOOLBOX)
                 && self->pkt.stream_index == self->video_index
@@ -2119,7 +2119,32 @@ static int seek_video(producer_avformat self,
 
             if (should_seek) {
                 int use_preseek = scrub_keyframe ? 0 : preseek;
-                if (use_preseek == 1 && has_index && req_position > 0) {
+                int found_prev = 0;
+                if (scrub_keyframe && preseek > 1) {
+                    // Keyframe-scrub retry after overshoot (e.g. MP4 DTS-based keyframe index
+                    // landed on the next GOP's keyframe): step back to the preceding indexed
+                    // keyframe, or fall back to -2s preseek when unindexed.
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(59, 0, 100)
+                    if (has_index) {
+                        AVStream *st = context->streams[self->video_index];
+                        int idx = av_index_search_timestamp(st, timestamp, AVSEEK_FLAG_BACKWARD);
+                        if (idx > 0) {
+                            const AVIndexEntry *cur = avformat_index_get_entry(st, idx);
+                            for (int j = idx - 1; j >= 0; j--) {
+                                const AVIndexEntry *e = avformat_index_get_entry(st, j);
+                                if (e && (e->flags & AVINDEX_KEYFRAME)
+                                    && (!cur || e->timestamp < cur->timestamp)) {
+                                    timestamp = e->timestamp;
+                                    found_prev = 1;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+#endif
+                    if (!found_prev)
+                        use_preseek = 2;
+                } else if (use_preseek == 1 && has_index && req_position > 0) {
                     // Indexed containers (MP4/MOV/MKV/AVI) already seek directly to the
                     // preceding keyframe; skip the -2s preseek and let producer_get_image()
                     // retry with preseek=2 only if the first decoded frame overshoots.
@@ -2129,7 +2154,7 @@ static int seek_video(producer_avformat self,
                 }
                 if (use_preseek && av_q2d(self->video_time_base) != 0)
                     timestamp -= 2 / av_q2d(self->video_time_base);
-                if (timestamp < 0)
+                if (!found_prev && timestamp < 0)
                     timestamp = 0;
                 // cppcheck-suppress syntaxError
                 mlt_log_debug(MLT_PRODUCER_SERVICE(producer),
@@ -3553,13 +3578,13 @@ static int producer_get_image(mlt_frame frame,
 
                     if (!saw_first_frame) {
                         saw_first_frame = 1;
-                        if (skipped_preseek && !retried_preseek && int_position > req_position
-                            && req_position > 0) {
-                            // Direct seek overshot (e.g. open-GOP leading B-frame or imprecise index);
-                            // fall back to the -2s preseek for frame accuracy.
+                        if ((skipped_preseek || scrub_keyframe) && !retried_preseek
+                            && int_position > req_position && req_position > 0) {
+                            // Direct seek overshot (e.g. open-GOP leading B-frame or MP4 DTS index);
+                            // retry earlier (preceding keyframe for scrub_keyframe, -2s otherwise).
                             retried_preseek = 1;
                             skipped_preseek = 0;
-                            seek_video(self, position, req_position, 2, 0, NULL);
+                            seek_video(self, position, req_position, 2, scrub_keyframe, NULL);
                             got_picture = 0;
                             continue;
                         }

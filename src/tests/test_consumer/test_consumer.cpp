@@ -1023,6 +1023,61 @@ private Q_SLOTS:
     void PausedPrefillMultitrackAudioMixSingleThread() { runMultitrackAudioMixPrefill(1); }
 
     void PausedPrefillMultitrackAudioMixWorkerThreads() { runMultitrackAudioMixPrefill(2); }
+
+    void PausedPrefillHandoffDoesNotOverwriteSeek()
+    {
+        Profile profile("atsc_720p_25");
+        Producer producer(profile, "color", "olive");
+        QVERIFY(producer.is_valid());
+        producer.set("length", 100);
+        producer.set_in_and_out(0, 99);
+        producer.set_speed(0.0);
+        producer.seek(10);
+
+        mlt_consumer consumer = createMockConsumer(profile);
+        QVERIFY(consumer != nullptr);
+        mlt_properties props = MLT_CONSUMER_PROPERTIES(consumer);
+        mlt_properties_set_int(props, "real_time", 1);
+        mlt_properties_set_int(props, "buffer", 20);
+        mlt_properties_set_int(props, "prefill", 4);
+        mlt_properties_set_int(props, "paused_prefill", 6);
+        mlt_properties_set_int(props, "audio_off", 1);
+
+        QCOMPARE(mlt_consumer_connect(consumer, producer.get_service()), 0);
+        QCOMPARE(mlt_consumer_start(consumer), 0);
+
+        mlt_frame paused = mlt_consumer_rt_frame(consumer);
+        QVERIFY(paused != nullptr);
+        mlt_frame_close(paused);
+
+        mlt_events_fire(props, "consumer-paused-prefill", mlt_event_data_none());
+        QVERIFY(waitForReady(consumer));
+        QThread::msleep(50);
+
+        // Hold the producer service lock across resume handoff so the read-ahead thread
+        // reaches paused_prefill_commit_seek() right as a concurrent seek+purge arrives.
+        mlt_service_lock(producer.get_service());
+        producer.set_speed(1.0);
+        mlt_frame first = mlt_consumer_rt_frame(consumer);
+        QVERIFY(first != nullptr);
+        QCOMPARE(mlt_frame_get_position(first), 10);
+        mlt_frame_close(first);
+
+        QThread::msleep(20);
+        producer.seek(50);
+        mlt_consumer_purge(consumer);
+        mlt_service_unlock(producer.get_service());
+
+        mlt_frame afterSeek = nullptr;
+        for (int tries = 0; tries < 5 && !afterSeek; ++tries)
+            afterSeek = mlt_consumer_rt_frame(consumer);
+        QVERIFY(afterSeek != nullptr);
+        QCOMPARE(mlt_frame_get_position(afterSeek), 50);
+        mlt_frame_close(afterSeek);
+
+        mlt_consumer_stop(consumer);
+        mlt_consumer_close(consumer);
+    }
 };
 
 QTEST_APPLESS_MAIN(TestConsumer)
