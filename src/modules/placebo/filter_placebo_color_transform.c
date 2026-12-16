@@ -162,12 +162,37 @@ static pl_fmt output_tex_format(mlt_filter filter,
     return placebo_rgba8_format(gpu);
 }
 
+/* Preserve the source transfer and primaries before CPU YUV-to-RGB conversion
+   rewrites colorspace to rgb. */
+static void resolve_cpu_color_properties(mlt_frame frame, mlt_image_format format, int height)
+{
+    mlt_properties properties = MLT_FRAME_PROPERTIES(frame);
+    mlt_colorspace colorspace = mlt_image_colorspace_id(
+        mlt_properties_get(properties, "colorspace"));
+    if (colorspace == mlt_colorspace_invalid || colorspace == mlt_colorspace_unspecified)
+        colorspace = mlt_image_default_colorspace(format, height);
+
+    mlt_color_trc trc = mlt_image_color_trc_id(mlt_properties_get(properties, "color_trc"));
+    if (trc == mlt_color_trc_none || trc == mlt_color_trc_unspecified
+        || trc == mlt_color_trc_invalid)
+        mlt_properties_set_int(properties, "color_trc", mlt_image_default_trc(colorspace));
+
+    mlt_color_primaries primaries = mlt_image_color_pri_id(
+        mlt_properties_get(properties, "color_primaries"));
+    if (primaries == mlt_color_pri_none || primaries == mlt_color_pri_invalid)
+        mlt_properties_set_int(properties,
+                               "color_primaries",
+                               mlt_image_default_primaries(colorspace, height));
+}
+
 /* A texture already in the output's transfer can be used as is when it is also
    in the format a render would produce. Any texture is fine for a private
    request. */
 static int tex_matches_request(
     mlt_filter filter, pl_tex tex, pl_gpu gpu, mlt_color_trc out_trc, mlt_image_format requested)
 {
+    if (requested == mlt_image_vulkan)
+        return 0;
     return requested == mlt_image_private
            || placebo_tex_is(tex, output_tex_format(filter, gpu, out_trc, requested));
 }
@@ -330,8 +355,17 @@ static int filter_get_image(mlt_frame frame,
     int error = pull_image(frame, image, format, width, height, writable);
     if (error || !*image)
         return error;
-    if (!placebo_frame_is_tex(frame, *format) && !placebo_frame_is_vulkan(frame, *format))
-        return 0;
+    if (!placebo_frame_is_tex(frame, *format) && !placebo_frame_is_vulkan(frame, *format)) {
+        if (!request_is_gpu(frame, requested) || *format == mlt_image_none
+            || mlt_image_format_is_gpu(*format))
+            return 0;
+        resolve_cpu_color_properties(frame, *format, *height);
+        placebo_frame_set_requested_tex(frame, 1);
+        error = placebo_convert_image(frame, image, format, mlt_image_private);
+        placebo_frame_set_requested_tex(frame, 0);
+        if (error || !placebo_frame_is_tex(frame, *format))
+            return 0;
+    }
 
     return convert_trc(filter, frame, image, format, width, height, out_trc, requested);
 }

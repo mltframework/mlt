@@ -639,6 +639,81 @@ private Q_SLOTS:
         QVERIFY(viaLinear[63] > viaLinear[48]);
     }
 
+    void CpuHdrToSdrViaColorTransform_data() { addHdrTransfers(); }
+
+    // A CPU-decoded HDR frame entering color_transform on a GPU request
+    // (LinearVulkan) must be uploaded and tone mapped to SDR on the way into
+    // linear light, matching the direct GPU HDR-to-SDR conversion.
+    void CpuHdrToSdrViaColorTransform()
+    {
+        QFETCH(QString, transfer);
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        QVector<uint16_t> levels;
+        for (int i = 0; i < 64; i++)
+            levels << (20000 + i * 700);
+        std::unique_ptr<Frame> directFrame = greyFrame(transfer, levels, 2020, "bt2020", false);
+        std::unique_ptr<Frame> cpuFrame = greyFrame(transfer, levels, 2020, "bt2020", false);
+        QVERIFY(directFrame && cpuFrame);
+
+        directFrame->set("consumer.color_trc", "bt709");
+        Filter directTransform(profile, "color_transform");
+        QVERIFY(directTransform.is_valid());
+        directTransform.set("force_trc", "bt709");
+        directTransform.process(*directFrame);
+        mlt_image_format format = mlt_image_vulkan;
+        int width = 8;
+        int height = 8;
+        QVERIFY(directFrame->get_image(format, width, height) != nullptr);
+        QCOMPARE(format, mlt_image_vulkan);
+        format = mlt_image_rgba64;
+        uint8_t *directOut = directFrame->get_image(format, width, height);
+        QVERIFY(directOut != nullptr);
+        QCOMPARE(format, mlt_image_rgba64);
+        QVector<uint16_t> direct;
+        for (int i = 0; i < 64; i++) {
+            uint16_t red;
+            memcpy(&red, directOut + 8 * i, 2);
+            direct << red;
+        }
+
+        cpuFrame->set("consumer.mlt_color_trc", "linear");
+        cpuFrame->set("consumer.color_trc", "bt709");
+        Filter colorTransform(profile, "color_transform");
+        QVERIFY(colorTransform.is_valid());
+        colorTransform.process(*cpuFrame);
+
+        format = mlt_image_vulkan;
+        width = 8;
+        height = 8;
+        uint8_t *vulkanImage = cpuFrame->get_image(format, width, height);
+        QVERIFY(vulkanImage != nullptr);
+        QCOMPARE(format, mlt_image_vulkan);
+        QCOMPARE(mlt_image_color_trc_id(cpuFrame->get("color_trc")), mlt_color_trc_linear);
+
+        // Read back as rgba64; download_vulkan encodes linear to consumer.color_trc (bt709).
+        format = mlt_image_rgba64;
+        uint8_t *output = cpuFrame->get_image(format, width, height);
+        QVERIFY(output != nullptr);
+        QCOMPARE(format, mlt_image_rgba64);
+
+        QVector<uint16_t> viaCpu;
+        for (int i = 0; i < 64; i++) {
+            uint16_t red;
+            memcpy(&red, output + 8 * i, 2);
+            viaCpu << red;
+        }
+        for (int i = 0; i < 64; i++) {
+            QVERIFY2(qAbs(int(viaCpu[i]) - int(direct[i])) <= 300,
+                     qPrintable(QString("level %1: %2 via cpu, %3 direct")
+                                    .arg(levels[i])
+                                    .arg(viaCpu[i])
+                                    .arg(direct[i])));
+        }
+        QVERIFY(viaCpu[63] > viaCpu[48]);
+    }
+
     void SdrIntoHdr_data() { addHdrTransfers(); }
 
     // An SDR clip in an HDR project goes through linear light too. Linear
@@ -690,7 +765,8 @@ private:
     std::unique_ptr<Frame> greyFrame(const QString &transfer,
                                      const QVector<uint16_t> &levels,
                                      int colorspace = 2020,
-                                     const char *primaries = "bt2020")
+                                     const char *primaries = "bt2020",
+                                     bool upload = true)
     {
         if (levels.size() != 64)
             return nullptr;
@@ -719,7 +795,8 @@ private:
         frame->set("colorspace", colorspace);
         frame->set("color_primaries", primaries);
         frame->set("color_trc", qPrintable(transfer));
-        renderer->process(*frame);
+        if (upload)
+            renderer->process(*frame);
         return frame;
     }
 
