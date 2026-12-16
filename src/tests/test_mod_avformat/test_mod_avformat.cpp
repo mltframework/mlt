@@ -1046,8 +1046,10 @@ private Q_SLOTS:
         // must not return a later frame due to non-reference frame discarding during keyframe scrub.
         QCOMPARE(hashFrame(scrub, 40, true), truth[30]);
         QCOMPARE(hashFrame(scrub, 31, false), truth[31]);
-        // Forward scrub within the same GOP reuses exact frame 31 without jumping backward to 30.
-        QCOMPARE(hashFrame(scrub, 40, true), truth[31]);
+        // Starting a new keyframe scrub after an exact decode seeks to the GOP keyframe
+        // rather than reusing the non-keyframe frame, then reuses that keyframe within the GOP.
+        QCOMPARE(hashFrame(scrub, 40, true), truth[30]);
+        QCOMPARE(hashFrame(scrub, 42, true), truth[30]);
         QCOMPARE(hashFrame(scrub, 32, false), truth[32]);
         // Fresh keyframe scrub into GOP [45..54] followed by release on uncached B-frame 47.
         QCOMPARE(hashFrame(scrub, 50, true), truth[45]);
@@ -1058,6 +1060,31 @@ private Q_SLOTS:
         QCOMPARE(hashFrame(scrub, 29, true), truth[15]);
         QCOMPARE(hashFrame(scrub, 28, true), truth[15]);
         QCOMPARE(hashFrame(scrub, 14, true), truth[0]);
+
+        // Holding an exact frame near the end of a GOP (where its PTS >= the next keyframe's
+        // DTS in the MP4 index) must not reuse across the GOP boundary when scrubbing forward.
+        Producer boundaryScrub(profile, "avformat", clipPath.toUtf8().constData());
+        QVERIFY(boundaryScrub.is_valid());
+        boundaryScrub.set_speed(0.0);
+        boundaryScrub.set("noimagecache", 1);
+
+        QCOMPARE(hashFrame(boundaryScrub, 29, false), truth[29]);
+        QCOMPARE(hashFrame(boundaryScrub, 35, true), truth[30]);
+
+        QCOMPARE(hashFrame(boundaryScrub, 28, false), truth[28]);
+        QCOMPARE(hashFrame(boundaryScrub, 30, true), truth[30]);
+
+        QCOMPARE(hashFrame(boundaryScrub, 28, false), truth[28]);
+        QCOMPARE(hashFrame(boundaryScrub, 35, true), truth[30]);
+
+        QCOMPARE(hashFrame(boundaryScrub, 14, false), truth[14]);
+        QCOMPARE(hashFrame(boundaryScrub, 20, true), truth[15]);
+
+        QCOMPARE(hashFrame(boundaryScrub, 29, false), truth[29]);
+        QCOMPARE(hashFrame(boundaryScrub, 29, true), truth[29]);
+
+        QCOMPARE(hashFrame(boundaryScrub, 32, true), truth[30]);
+        QCOMPARE(hashFrame(boundaryScrub, 40, true), truth[30]);
     }
 };
 

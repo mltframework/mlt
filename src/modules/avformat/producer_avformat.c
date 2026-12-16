@@ -103,6 +103,8 @@ struct producer_avformat_s
     int seekable; /// This one is used for both audio and file level seekability.
     atomic_int_fast64_t current_position;
     int64_t last_source_index;
+    int64_t scrub_keyframe_next_pos;
+    int64_t scrub_keyframe_entry_ts;
     mlt_position nonseek_position;
     atomic_int top_field_first;
     int progressive;
@@ -241,6 +243,8 @@ mlt_producer producer_avformat_init(mlt_profile profile, const char *service, ch
     if (file) {
         // Construct the producer
         producer_avformat self = calloc(1, sizeof(struct producer_avformat_s));
+        self->scrub_keyframe_next_pos = POSITION_INVALID;
+        self->scrub_keyframe_entry_ts = AV_NOPTS_VALUE;
         avformat_conceal_init(&self->conceal);
         producer = calloc(1, sizeof(struct mlt_producer_s));
 
@@ -1610,6 +1614,8 @@ static int producer_open(
             self->first_pts = AV_NOPTS_VALUE;
             self->last_position = POSITION_INITIAL;
             self->last_source_index = POSITION_INVALID;
+            self->scrub_keyframe_next_pos = POSITION_INVALID;
+            self->scrub_keyframe_entry_ts = AV_NOPTS_VALUE;
 
             AVDictionaryEntry *hwaccel = av_dict_get(params, "hwaccel", NULL, 0);
             AVDictionaryEntry *hwaccel_device = av_dict_get(params, "hwaccel_device", NULL, 0);
@@ -1776,6 +1782,8 @@ static void prepare_reopen(producer_avformat self)
     }
     avcodec_free_context(&self->video_codec);
     av_frame_unref(self->video_frame);
+    self->scrub_keyframe_next_pos = POSITION_INVALID;
+    self->scrub_keyframe_entry_ts = AV_NOPTS_VALUE;
     av_buffer_unref(&self->hwaccel.device_ctx);
     self->hwaccel.device_ctx = NULL;
     self->hwaccel.shared_device = 0;
@@ -1996,53 +2004,52 @@ static int index_has_closer_keyframe(producer_avformat self,
 #endif
 }
 
-static int index_same_keyframe(producer_avformat self,
-                               AVFormatContext *context,
-                               double source_fps,
-                               int64_t target_ts,
-                               int seek_threshold)
-{
 #if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(59, 0, 100)
-    if (self->current_position < 0)
-        return 0;
-    AVStream *stream = context->streams[self->video_index];
+static int64_t scrub_keyframe_next_position(producer_avformat self,
+                                            AVStream *stream,
+                                            double source_fps,
+                                            int seek_idx,
+                                            int seek_threshold,
+                                            int64_t *entry_ts)
+{
+    if (entry_ts)
+        *entry_ts = AV_NOPTS_VALUE;
+    if (self->first_pts == AV_NOPTS_VALUE || !(av_q2d(self->video_time_base) * source_fps > 0.0))
+        return POSITION_INVALID;
     int count = avformat_index_get_entries_count(stream);
-    if (count <= 1)
-        return 0;
-    double tb_fps = av_q2d(self->video_time_base) * source_fps;
-    if (tb_fps <= 0.0)
-        return 0;
+    if (seek_idx < 0 || seek_idx >= count || count <= 1)
+        return POSITION_INVALID;
+    const AVIndexEntry *gop_entry = avformat_index_get_entry(stream, seek_idx);
+    if (!gop_entry || !(gop_entry->flags & AVINDEX_KEYFRAME))
+        return POSITION_INVALID;
+    if (entry_ts)
+        *entry_ts = gop_entry->timestamp;
 
-    // If target_ts is far past the end of the index table, the index may be
-    // incomplete; do not assume target_ts shares the last indexed keyframe.
+    // Keyframe PTS >= DTS (or PTS == index timestamp for PTS-indexed containers),
+    // so the next keyframe's index timestamp is a safe lower bound on the next
+    // GOP's presentation start.
+    for (int j = seek_idx + 1; j < count; j++) {
+        const AVIndexEntry *e = avformat_index_get_entry(stream, j);
+        if (e && (e->flags & AVINDEX_KEYFRAME) && e->timestamp > gop_entry->timestamp) {
+            int64_t next_rel = e->timestamp - self->first_pts;
+            if (next_rel <= 0)
+                return POSITION_INVALID;
+            return source_frame_index(av_q2d(self->video_time_base) * next_rel, source_fps);
+        }
+    }
+
+    // Last indexed keyframe: cap reuse to seek_threshold past the end of the index
+    // in case the index table is incomplete.
     const AVIndexEntry *last_entry = avformat_index_get_entry(stream, count - 1);
-    int64_t threshold_ts = (int64_t) (seek_threshold / tb_fps);
-    if (last_entry && target_ts - last_entry->timestamp >= threshold_ts)
-        return 0;
-
-    int target_idx = av_index_search_timestamp(stream, target_ts, AVSEEK_FLAG_BACKWARD);
-    if (target_idx < 0)
-        return 0;
-    const AVIndexEntry *target_entry = avformat_index_get_entry(stream, target_idx);
-    if (!target_entry || !(target_entry->flags & AVINDEX_KEYFRAME))
-        return 0;
-
-    int64_t cur_ts = (int64_t) (self->current_position / tb_fps);
-    if (self->first_pts != AV_NOPTS_VALUE)
-        cur_ts += self->first_pts;
-    else if (stream->start_time != AV_NOPTS_VALUE)
-        cur_ts += stream->start_time;
-    int cur_idx = av_index_search_timestamp(stream, cur_ts, AVSEEK_FLAG_BACKWARD);
-    return (cur_idx == target_idx) ? 1 : 0;
-#else
-    (void) self;
-    (void) context;
-    (void) source_fps;
-    (void) target_ts;
-    (void) seek_threshold;
-    return 0;
-#endif
+    if (!last_entry)
+        return POSITION_INVALID;
+    int64_t last_rel = last_entry->timestamp - self->first_pts;
+    int64_t last_pos = (last_rel > 0) ? source_frame_index(av_q2d(self->video_time_base) * last_rel,
+                                                           source_fps)
+                                      : 0;
+    return last_pos + seek_threshold;
 }
+#endif
 
 static int seek_video(producer_avformat self,
                       mlt_position position,
@@ -2089,12 +2096,14 @@ static int seek_video(producer_avformat self,
 
             int has_index = stream_has_keyframe_index(context, self->video_index)
                             && mlt_properties_get_double(properties, "video_delay") == 0.0;
-            if (scrub_keyframe && preseek <= 1 && has_index && self->video_frame
-                && self->current_position >= 0 && self->current_position <= req_position
+            if (scrub_keyframe && preseek <= 1 && self->video_frame && self->current_position >= 0
+                && self->current_position <= req_position
                 && (self->video_frame->linesize[0] || self->video_frame->format == AV_PIX_FMT_VULKAN
                     || self->video_frame->format == AV_PIX_FMT_VIDEOTOOLBOX)
                 && self->pkt.stream_index == self->video_index
-                && index_same_keyframe(self, context, source_fps, timestamp, seek_threshold)) {
+                && (self->current_position == req_position
+                    || (has_index && self->scrub_keyframe_next_pos >= 0
+                        && req_position < self->scrub_keyframe_next_pos))) {
                 // Already holding the keyframe for this GOP; reuse it with zero decode.
                 paused = 1;
                 pthread_mutex_unlock(&self->packets_mutex);
@@ -2120,6 +2129,7 @@ static int seek_video(producer_avformat self,
             if (should_seek) {
                 int use_preseek = scrub_keyframe ? 0 : preseek;
                 int found_prev = 0;
+                int scrub_seek_idx = -1;
                 if (scrub_keyframe && preseek > 1) {
                     // Keyframe-scrub retry after overshoot (e.g. MP4 DTS-based keyframe index
                     // landed on the next GOP's keyframe): step back to the preceding indexed
@@ -2135,6 +2145,7 @@ static int seek_video(producer_avformat self,
                                 if (e && (e->flags & AVINDEX_KEYFRAME)
                                     && (!cur || e->timestamp < cur->timestamp)) {
                                     timestamp = e->timestamp;
+                                    scrub_seek_idx = j;
                                     found_prev = 1;
                                     break;
                                 }
@@ -2173,7 +2184,29 @@ static int seek_video(producer_avformat self,
                     if (self->video_codec->has_b_frames && req_position > 0)
                         self->video_codec->skip_frame = AVDISCARD_NONREF;
                 }
-                av_seek_frame(context, self->video_index, timestamp, AVSEEK_FLAG_BACKWARD);
+                int seek_ret
+                    = av_seek_frame(context, self->video_index, timestamp, AVSEEK_FLAG_BACKWARD);
+                self->scrub_keyframe_next_pos = POSITION_INVALID;
+                self->scrub_keyframe_entry_ts = AV_NOPTS_VALUE;
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(59, 0, 100)
+                if (seek_ret >= 0 && scrub_keyframe && has_index && !use_preseek) {
+                    AVStream *st = context->streams[self->video_index];
+                    if (scrub_seek_idx < 0)
+                        scrub_seek_idx = av_index_search_timestamp(st,
+                                                                   timestamp,
+                                                                   AVSEEK_FLAG_BACKWARD);
+                    self->scrub_keyframe_next_pos
+                        = scrub_keyframe_next_position(self,
+                                                       st,
+                                                       source_fps,
+                                                       scrub_seek_idx,
+                                                       seek_threshold,
+                                                       &self->scrub_keyframe_entry_ts);
+                }
+#else
+                (void) seek_ret;
+                (void) scrub_seek_idx;
+#endif
 
                 // flush any pictures still in decode buffer
                 avcodec_flush_buffers(self->video_codec);
@@ -3409,6 +3442,10 @@ static int producer_get_image(mlt_frame frame,
             self->video_frame = av_frame_alloc();
         else
             av_frame_unref(self->video_frame);
+        if (!scrub_keyframe) {
+            self->scrub_keyframe_next_pos = POSITION_INVALID;
+            self->scrub_keyframe_entry_ts = AV_NOPTS_VALUE;
+        }
 
         if (!self->is_thread_init) {
             pthread_cond_init(&self->packets_cond, NULL);
@@ -3547,7 +3584,10 @@ static int producer_get_image(mlt_frame frame,
 #if LIBAVCODEC_VERSION_MAJOR < 61
                     int_position = self->video_frame->reordered_opaque;
 #endif
-                    pts = best_pts(self, self->video_frame->pts, self->video_frame->pkt_dts);
+                    int64_t raw_pts = best_pts(self,
+                                               self->video_frame->pts,
+                                               self->video_frame->pkt_dts);
+                    pts = raw_pts;
                     if (pts != AV_NOPTS_VALUE) {
                         // Some streams are not marking their key frames even though
                         // there are I frames, and find_first_pts() fails as a result.
@@ -3592,6 +3632,10 @@ static int producer_get_image(mlt_frame frame,
 
                     if (scrub_keyframe) {
                         // Keyframe scrubbing: return the first decoded keyframe immediately.
+                        if (self->scrub_keyframe_entry_ts != AV_NOPTS_VALUE
+                            && (raw_pts == AV_NOPTS_VALUE
+                                || raw_pts < self->scrub_keyframe_entry_ts))
+                            self->scrub_keyframe_next_pos = POSITION_INVALID;
                         self->video_codec->skip_loop_filter = AVDISCARD_NONE;
                         self->video_codec->skip_frame = AVDISCARD_NONE;
                     } else if (int_position < req_position) {
@@ -4187,6 +4231,8 @@ static void producer_set_up_video(producer_avformat self, mlt_frame frame)
         mlt_properties_set_int(properties, "_probe_complete", 0);
         pthread_mutex_lock(&self->open_mutex);
         avcodec_free_context(&self->video_codec);
+        self->scrub_keyframe_next_pos = POSITION_INVALID;
+        self->scrub_keyframe_entry_ts = AV_NOPTS_VALUE;
         set_up_discard(self, self->audio_index, index);
         pthread_mutex_unlock(&self->open_mutex);
     }
