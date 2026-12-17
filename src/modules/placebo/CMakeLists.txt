@@ -14,6 +14,7 @@ add_library(mltplacebo MODULE
   filter_placebo_color_transform.c
   filter_placebo_crop.c
   filter_placebo_deinterlace.c
+  filter_placebo_inverse_tonemap.c
   filter_placebo_lut3d.c
   filter_placebo_matte.c
   filter_placebo_rect.c
@@ -88,6 +89,7 @@ set(PLACEBO_YML
   filter_placebo_color_transform.yml
   filter_placebo_crop.yml
   filter_placebo_deinterlace.yml
+  filter_placebo_inverse_tonemap.yml
   filter_placebo_lut3d.yml
   filter_placebo_matte.yml
   filter_placebo_rect.yml

@@ -70,26 +70,6 @@ static enum pl_dither_method lookup_dither(const char *name)
     return PL_DITHER_BLUE_NOISE;
 }
 
-/* Map tonemapping name to pl_tone_map_function */
-static const struct pl_tone_map_function *lookup_tonemap(const char *name)
-{
-    if (!name || !*name || !strcmp(name, "auto"))
-        return &pl_tone_map_auto;
-    if (!strcmp(name, "clip"))
-        return &pl_tone_map_clip;
-    if (!strcmp(name, "mobius"))
-        return &pl_tone_map_mobius;
-    if (!strcmp(name, "reinhard"))
-        return &pl_tone_map_reinhard;
-    if (!strcmp(name, "hable"))
-        return &pl_tone_map_hable;
-    if (!strcmp(name, "bt.2390") || !strcmp(name, "bt2390"))
-        return &pl_tone_map_bt2390;
-    if (!strcmp(name, "spline"))
-        return &pl_tone_map_spline;
-    return &pl_tone_map_auto;
-}
-
 static int render_frame(mlt_filter filter, const struct pl_frame *src, struct pl_frame *dst)
 {
     mlt_properties filter_props = MLT_FILTER_PROPERTIES(filter);
@@ -128,7 +108,7 @@ static int render_frame(mlt_filter filter, const struct pl_frame *src, struct pl
 
     const char *tonemap_name = mlt_properties_get(filter_props, "tonemapping");
     struct pl_color_map_params color_map_params = pl_color_map_default_params;
-    color_map_params.tone_mapping_function = lookup_tonemap(tonemap_name);
+    color_map_params.tone_mapping_function = placebo_tone_map_function(tonemap_name);
     params.color_map_params = &color_map_params;
     placebo_render_params_preserve_alpha(&params);
 

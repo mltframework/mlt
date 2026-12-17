@@ -1,0 +1,76 @@
+schema_version: 7.3
+type: filter
+identifier: placebo.inverse_tonemap
+title: SDR to HDR (Inverse Tone Mapping)
+version: 1
+copyright: Meltytech, LLC
+license: LGPLv2.1
+language: en
+url: https://libplacebo.org/
+tags:
+  - Video
+description: >
+  GPU-accelerated SDR-to-HDR inverse tone mapping via libplacebo.
+  Expands SDR luminance (203 nits reference white) up to target_peak nits
+  in linear light while preserving alpha. Optionally expands BT.709/sRGB
+  color gamut into BT.2020.
+image_formats:
+  - rgba
+  - rgba64
+  - private
+  - vulkan
+parameters:
+  - identifier: tonemapping
+    title: Tone Mapping Curve
+    type: string
+    description: >
+      Inverse tone mapping curve to expand SDR luminance into HDR.
+      Only libplacebo curves that implement inverse mapping are supported.
+    default: spline
+    mutable: yes
+    readonly: no
+    widget: combo
+    values:
+      - spline
+      - bt.2446a
+      - linear
+      - linearlight
+
+  - identifier: target_peak
+    title: Target Peak
+    type: float
+    description: >
+      Target HDR peak luminance in nits.
+    unit: nits
+    minimum: 203.0
+    maximum: 10000.0
+    default: 1000.0
+    mutable: yes
+    readonly: no
+    widget: spinner
+
+  - identifier: contrast
+    title: Contrast
+    type: float
+    description: >
+      Spline contrast setting (used when tonemapping is spline).
+      Higher values preserve midtones and concentrate expansion in highlights;
+      lower values lift midtones more uniformly.
+    minimum: 0.0
+    maximum: 1.5
+    default: 0.5
+    mutable: yes
+    readonly: no
+    widget: spinner
+
+  - identifier: gamut_expansion
+    title: Expand Color Gamut
+    type: boolean
+    description: >
+      Expand SDR (BT.709/sRGB) chroma into the wider BT.2020 color gamut.
+      Disabled by default to preserve accurate skin tones and graphics colors
+      while expanding luminance.
+    default: 0
+    mutable: yes
+    readonly: no
+    widget: checkbox

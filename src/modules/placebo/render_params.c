@@ -21,6 +21,7 @@
 
 #include <libplacebo/config.h>
 #include <libplacebo/filters.h>
+#include <libplacebo/tone_mapping.h>
 
 #include <string.h>
 
@@ -55,4 +56,60 @@ void placebo_render_params_preserve_alpha(struct pl_render_params *params)
     params->border = PL_CLEAR_SKIP;
 #endif
     params->background_transparency = 1.f;
+}
+
+const struct pl_tone_map_function *placebo_tone_map_function(const char *name)
+{
+    if (!name || !*name || !strcmp(name, "auto"))
+        return &pl_tone_map_auto;
+    if (!strcmp(name, "clip"))
+        return &pl_tone_map_clip;
+    if (!strcmp(name, "mobius"))
+        return &pl_tone_map_mobius;
+    if (!strcmp(name, "reinhard"))
+        return &pl_tone_map_reinhard;
+    if (!strcmp(name, "hable"))
+        return &pl_tone_map_hable;
+    if (!strcmp(name, "bt.2390") || !strcmp(name, "bt2390"))
+        return &pl_tone_map_bt2390;
+    if (!strcmp(name, "spline"))
+        return &pl_tone_map_spline;
+    if (!strcmp(name, "bt.2446a") || !strcmp(name, "bt2446a"))
+        return &pl_tone_map_bt2446a;
+    if (!strcmp(name, "linear"))
+        return &pl_tone_map_linear;
+#if PL_API_VER >= 297
+    if (!strcmp(name, "linearlight") || !strcmp(name, "linear_light"))
+        return &pl_tone_map_linear_light;
+#endif
+    return &pl_tone_map_auto;
+}
+
+const struct pl_tone_map_function *placebo_inverse_tone_map_function(const char *name)
+{
+    if (!name || !*name || !strcmp(name, "spline") || !strcmp(name, "auto"))
+        return &pl_tone_map_spline;
+    if (!strcmp(name, "bt.2446a") || !strcmp(name, "bt2446a"))
+        return &pl_tone_map_bt2446a;
+    if (!strcmp(name, "linear"))
+        return &pl_tone_map_linear;
+#if PL_API_VER >= 297
+    if (!strcmp(name, "linearlight") || !strcmp(name, "linear_light"))
+        return &pl_tone_map_linear_light;
+#else
+    if (!strcmp(name, "linearlight") || !strcmp(name, "linear_light"))
+        return &pl_tone_map_linear;
+#endif
+    return &pl_tone_map_spline;
+}
+
+void placebo_apply_color_map(struct pl_render_params *params,
+                             struct pl_color_map_params *color_map,
+                             const char *tonemapping,
+                             int peak_detect)
+{
+    *color_map = pl_color_map_default_params;
+    color_map->tone_mapping_function = placebo_tone_map_function(tonemapping);
+    params->color_map_params = color_map;
+    params->peak_detect_params = peak_detect ? &pl_peak_detect_default_params : NULL;
 }

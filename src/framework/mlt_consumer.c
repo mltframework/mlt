@@ -741,6 +741,9 @@ mlt_frame mlt_consumer_get_frame(mlt_consumer self)
                            "consumer.mlt_color_trc",
                            mlt_properties_get(properties, "mlt_color_trc"));
         mlt_properties_set(frame_properties,
+                           "consumer.tonemapping",
+                           mlt_properties_get(properties, "tonemapping"));
+        mlt_properties_set(frame_properties,
                            "consumer.channel_layout",
                            mlt_properties_get(properties, "channel_layout"));
         mlt_properties_set(frame_properties,

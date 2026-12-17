@@ -281,17 +281,17 @@ static void on_property_changed(mlt_service owner, mlt_filter self, mlt_event_da
 {
     (void) owner;
     const char *name = mlt_event_data_to_string(event_data);
-    if (!name || strcmp(name, "force_trc") != 0)
+    if (!name || (strcmp(name, "force_trc") != 0 && strcmp(name, "peak_detect") != 0))
         return;
     mlt_properties props = MLT_FILTER_PROPERTIES(self);
     mlt_filter gpu = mlt_properties_get_data(props, "_gpu_color", NULL);
     if (!gpu)
         return;
-    const char *force_trc = mlt_properties_get(props, "force_trc");
-    if (force_trc)
-        mlt_properties_set(MLT_FILTER_PROPERTIES(gpu), "force_trc", force_trc);
+    const char *value = mlt_properties_get(props, name);
+    if (value)
+        mlt_properties_set(MLT_FILTER_PROPERTIES(gpu), name, value);
     else
-        mlt_properties_clear(MLT_FILTER_PROPERTIES(gpu), "force_trc");
+        mlt_properties_clear(MLT_FILTER_PROPERTIES(gpu), name);
 }
 
 static int filter_get_image(mlt_frame frame,
@@ -397,6 +397,7 @@ mlt_filter filter_color_transform_init(mlt_profile profile,
         self->close = filter_close;
         mlt_properties properties = MLT_FILTER_PROPERTIES(self);
         mlt_properties_set(properties, "method", method);
+        mlt_properties_set_int(properties, "peak_detect", 0);
         /* Absent unless another placebo service has already published the
            GPU context. This filter does not publish that context. */
         mlt_filter gpu = mlt_factory_filter(profile, "placebo.color_transform", NULL);
