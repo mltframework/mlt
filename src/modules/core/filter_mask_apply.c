@@ -152,7 +152,10 @@ static mlt_frame process(mlt_filter filter, mlt_frame frame)
         mlt_properties_pass(transition_props, properties, "transition.");
 
         // Only if video transition on visible track.
-        if ((type & 1) && !mlt_frame_is_test_card(frame) && !(hide & 1)) {
+        if ((type & 1)
+            && (!mlt_frame_is_test_card(frame)
+                || mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "fx_cut"))
+            && !(hide & 1)) {
             mlt_image_format configured = mlt_image_format_id(
                 mlt_properties_get(properties, "mlt_image_format"));
             if (mlt_properties_get_int(transition_props, "_transition_gpu")
