@@ -25,6 +25,30 @@ class TestProfile : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void LoadStringReadsEachLine()
+    {
+        mlt_profile profile = mlt_profile_load_string("description=Test 360p\n"
+                                                      "colorspace=bt709\n"
+                                                      "# comment\n"
+                                                      "\n"
+                                                      "width=640\n"
+                                                      "height=360\n"
+                                                      "frame_rate_num=30\n"
+                                                      "frame_rate_den=1\n");
+        QCOMPARE(QByteArray(profile->description), QByteArray("Test 360p"));
+        QCOMPARE(profile->colorspace, mlt_colorspace_bt709);
+        QCOMPARE(profile->width, 640);
+        QCOMPARE(profile->height, 360);
+        QCOMPARE(profile->frame_rate_num, 30);
+        QCOMPARE(profile->frame_rate_den, 1);
+
+        mlt_profile clone = mlt_profile_clone(profile);
+        QCOMPARE(QByteArray(clone->description), QByteArray("Test 360p"));
+        QVERIFY(clone->description != profile->description);
+        mlt_profile_close(clone);
+        mlt_profile_close(profile);
+    }
+
     void CloneWithoutDescription()
     {
         mlt_profile profile = mlt_profile_load_string("width=646\n"

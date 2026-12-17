@@ -222,20 +222,23 @@ mlt_profile mlt_profile_load_properties(mlt_properties properties)
 mlt_profile mlt_profile_load_string(const char *string)
 {
     mlt_properties properties = mlt_properties_new();
+    char *copy = strdup(string);
     mlt_profile profile = NULL;
 
-    if (properties) {
-        const char *p = string;
-        while (p) {
-            if (strcmp(p, "") && p[0] != '#')
-                mlt_properties_parse(properties, p);
-            p = strchr(p, '\n');
-            if (p)
-                p++;
+    if (properties && copy) {
+        char *line = copy;
+        while (line) {
+            char *next = strchr(line, '\n');
+            if (next)
+                *next++ = '\0';
+            if (strcmp(line, "") && line[0] != '#')
+                mlt_properties_parse(properties, line);
+            line = next;
         }
         profile = mlt_profile_load_properties(properties);
-        mlt_properties_close(properties);
     }
+    mlt_properties_close(properties);
+    free(copy);
     return profile;
 }
 
