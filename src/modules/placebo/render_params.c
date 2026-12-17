@@ -78,8 +78,10 @@ const struct pl_tone_map_function *placebo_tone_map_function(const char *name)
         return &pl_tone_map_bt2446a;
     if (!strcmp(name, "linear"))
         return &pl_tone_map_linear;
+#if PL_API_VER >= 297
     if (!strcmp(name, "linearlight") || !strcmp(name, "linear_light"))
         return &pl_tone_map_linear_light;
+#endif
     return &pl_tone_map_auto;
 }
 
@@ -91,8 +93,13 @@ const struct pl_tone_map_function *placebo_inverse_tone_map_function(const char 
         return &pl_tone_map_bt2446a;
     if (!strcmp(name, "linear"))
         return &pl_tone_map_linear;
+#if PL_API_VER >= 297
     if (!strcmp(name, "linearlight") || !strcmp(name, "linear_light"))
         return &pl_tone_map_linear_light;
+#else
+    if (!strcmp(name, "linearlight") || !strcmp(name, "linear_light"))
+        return &pl_tone_map_linear;
+#endif
     return &pl_tone_map_spline;
 }
 

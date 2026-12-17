@@ -34,7 +34,16 @@
 #include <libplacebo/config.h>
 #include <libplacebo/renderer.h>
 
+#include <stdlib.h>
 #include <string.h>
+
+typedef struct
+{
+    pl_renderer peak_renderer;
+    pl_gpu peak_gpu;
+    mlt_position last_position;
+    int has_position;
+} color_transform_state;
 
 /* color_transform factories this and runs it ahead of its CPU converter.
    CPU images stay on that converter. An mlt_image_vulkan texture is the usual
@@ -164,7 +173,10 @@ static pl_fmt output_tex_format(mlt_filter filter,
 
 /* Preserve the source transfer and primaries before CPU YUV-to-RGB conversion
    rewrites colorspace to rgb. */
-static void resolve_cpu_color_properties(mlt_frame frame, mlt_image_format format, int height)
+static void resolve_cpu_color_properties(mlt_frame frame,
+                                         mlt_image_format format,
+                                         int height,
+                                         mlt_color_primaries saved_primaries)
 {
     mlt_properties properties = MLT_FRAME_PROPERTIES(frame);
     mlt_colorspace colorspace = mlt_image_colorspace_id(
@@ -177,12 +189,16 @@ static void resolve_cpu_color_properties(mlt_frame frame, mlt_image_format forma
         || trc == mlt_color_trc_invalid)
         mlt_properties_set_int(properties, "color_trc", mlt_image_default_trc(colorspace));
 
-    mlt_color_primaries primaries = mlt_image_color_pri_id(
-        mlt_properties_get(properties, "color_primaries"));
-    if (primaries == mlt_color_pri_none || primaries == mlt_color_pri_invalid)
-        mlt_properties_set_int(properties,
-                               "color_primaries",
-                               mlt_image_default_primaries(colorspace, height));
+    if (saved_primaries != mlt_color_pri_none && saved_primaries != mlt_color_pri_invalid) {
+        mlt_properties_set_int(properties, "color_primaries", saved_primaries);
+    } else {
+        mlt_color_primaries primaries = mlt_image_color_pri_id(
+            mlt_properties_get(properties, "color_primaries"));
+        if (primaries == mlt_color_pri_none || primaries == mlt_color_pri_invalid)
+            mlt_properties_set_int(properties,
+                                   "color_primaries",
+                                   mlt_image_default_primaries(colorspace, height));
+    }
 }
 
 /* A texture already in the output's transfer can be used as is when it is also
@@ -294,7 +310,34 @@ static int convert_trc(mlt_filter filter,
        default background composites that coverage onto black and leaves an
        opaque card, which hides the picture under a source-over blend. */
     placebo_render_params_preserve_alpha(&params);
-    if (!placebo_render(PLACEBO_SITE_COLOR_TRANSFORM, &src, &pl_dst, &params)) {
+    int rendered = 0;
+    if (peak_detect) {
+        color_transform_state *state = (color_transform_state *) filter->child;
+        if (!state) {
+            state = calloc(1, sizeof(*state));
+            filter->child = state;
+        }
+        if (state) {
+            if (!state->peak_renderer || state->peak_gpu != gpu) {
+                if (state->peak_renderer && state->peak_gpu == gpu)
+                    pl_renderer_destroy(&state->peak_renderer);
+                state->peak_renderer = pl_renderer_create(gpu->log, gpu);
+                state->peak_gpu = gpu;
+                state->has_position = 0;
+            }
+            if (state->peak_renderer) {
+                mlt_position pos = mlt_frame_get_position(frame);
+                if (!state->has_position || pos != state->last_position + 1)
+                    pl_renderer_flush_cache(state->peak_renderer);
+                rendered = pl_render_image(state->peak_renderer, &src, &pl_dst, &params);
+                state->last_position = pos;
+                state->has_position = 1;
+            }
+        }
+    } else {
+        rendered = placebo_render(PLACEBO_SITE_COLOR_TRANSFORM, &src, &pl_dst, &params);
+    }
+    if (!rendered) {
         mlt_log_warning(MLT_FILTER_SERVICE(filter), "pl_render_image failed\n");
         placebo_unmap_source(gpu, &src, mapped_vulkan);
         placebo_tex_recycle(gpu, &dst_tex);
@@ -357,6 +400,8 @@ static int filter_get_image(mlt_frame frame,
 
     request_vulkan_frame(frame, format);
 
+    mlt_color_primaries saved_primaries = mlt_image_color_pri_id(
+        mlt_properties_get(MLT_FRAME_PROPERTIES(frame), "color_primaries"));
     int error = pull_image(frame, image, format, width, height, writable);
     if (error || !*image)
         return error;
@@ -364,9 +409,9 @@ static int filter_get_image(mlt_frame frame,
         if (!request_is_gpu(frame, requested) || *format == mlt_image_none
             || mlt_image_format_is_gpu(*format))
             return 0;
-        resolve_cpu_color_properties(frame, *format, *height);
+        resolve_cpu_color_properties(frame, *format, *height, saved_primaries);
         placebo_frame_set_requested_tex(frame, 1);
-        error = placebo_convert_image(frame, image, format, mlt_image_private);
+        error = mlt_frame_convert_image(frame, image, format, mlt_image_private);
         placebo_frame_set_requested_tex(frame, 0);
         if (error || !placebo_frame_is_tex(frame, *format))
             return 0;
@@ -380,6 +425,20 @@ static mlt_frame filter_process(mlt_filter filter, mlt_frame frame)
     mlt_frame_push_service(frame, filter);
     mlt_frame_push_get_image(frame, filter_get_image);
     return frame;
+}
+
+static void filter_close(mlt_filter filter)
+{
+    color_transform_state *state = (color_transform_state *) filter->child;
+    if (state) {
+        if (state->peak_renderer && placebo_gpu_peek() == state->peak_gpu) {
+            placebo_render_lock();
+            pl_renderer_destroy(&state->peak_renderer);
+            placebo_render_unlock();
+        }
+        free(state);
+        filter->child = NULL;
+    }
 }
 
 mlt_filter filter_placebo_color_transform_init(mlt_profile profile,
@@ -402,6 +461,7 @@ mlt_filter filter_placebo_color_transform_init(mlt_profile profile,
         return NULL;
     }
     filter->process = filter_process;
+    filter->close = filter_close;
     mlt_properties_set_int(MLT_FILTER_PROPERTIES(filter), "peak_detect", 0);
     return filter;
 }

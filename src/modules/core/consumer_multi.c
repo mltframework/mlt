@@ -359,7 +359,8 @@ static void foreach_consumer_update(mlt_consumer consumer)
             mlt_properties_pass_list(
                 properties,
                 MLT_CONSUMER_PROPERTIES(nested),
-                "color_trc color_range progressive deinterlacer mlt_image_format mlt_color_trc");
+                "color_trc color_range progressive deinterlacer mlt_image_format mlt_color_trc "
+                "tonemapping");
         }
     } while (nested);
 }

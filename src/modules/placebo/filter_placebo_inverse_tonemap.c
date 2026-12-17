@@ -32,6 +32,7 @@
 #include <framework/mlt_log.h>
 
 #include <libplacebo/colorspace.h>
+#include <libplacebo/config.h>
 #include <libplacebo/renderer.h>
 #include <libplacebo/tone_mapping.h>
 
@@ -83,27 +84,43 @@ static int filter_get_image(mlt_frame frame,
     if (is_tex && !placebo_image_get_tex(*image))
         return 1;
 
-    mlt_service_lock(MLT_FILTER_SERVICE(filter));
     mlt_properties filter_props = MLT_FILTER_PROPERTIES(filter);
+    mlt_properties frame_props = MLT_FRAME_PROPERTIES(frame);
+    mlt_properties_pass_property(frame_props, filter_props, "tonemapping");
     const struct pl_tone_map_function *tm_func = placebo_inverse_tone_map_function(
-        mlt_properties_get(filter_props, "tonemapping"));
+        mlt_properties_get(frame_props, "tonemapping"));
+    mlt_properties_clear(frame_props, "tonemapping");
     float target_peak = clampf((float) mlt_properties_get_double(filter_props, "target_peak"),
                                PL_COLOR_SDR_WHITE,
                                10000.0f);
     float contrast = clampf((float) mlt_properties_get_double(filter_props, "contrast"), 0.0f, 1.5f);
     int gamut_expansion = mlt_properties_get_int(filter_props, "gamut_expansion");
-    mlt_service_unlock(MLT_FILTER_SERVICE(filter));
 
-    struct pl_color_space dst_color = pl_color_space_srgb;
-    pl_fmt dst_fmt = rgba_fmt;
+    struct pl_color_space src_color = pl_color_space_srgb;
     pl_fmt encoded = NULL;
-    placebo_output_format(gpu, frame, requested, &dst_color, &encoded);
-    if (encoded)
-        dst_fmt = encoded;
-    if (placebo_frame_is_linear(frame)) {
-        pl_fmt linear_fmt = placebo_linear_format(gpu);
-        if (linear_fmt)
-            dst_fmt = linear_fmt;
+    placebo_output_format(gpu, frame, requested, &src_color, &encoded);
+
+    /* Always output floating-point linear light so expanded HDR highlights
+       (> 1.0) are preserved regardless of whether an upstream color_transform
+       linearized the frame. Fall back to an HDR transfer if half-float is
+       unavailable on this GPU. */
+    struct pl_color_space dst_color = src_color;
+    pl_fmt dst_fmt = placebo_linear_format(gpu);
+    mlt_color_trc out_trc = mlt_color_trc_linear;
+    if (dst_fmt) {
+        dst_color.transfer = PL_COLOR_TRC_LINEAR;
+    } else {
+        dst_fmt = placebo_rgba16_format(gpu);
+        if (!dst_fmt)
+            dst_fmt = rgba_fmt;
+        enum pl_color_transfer output_trc = placebo_frame_output_transfer(frame);
+        if (pl_color_transfer_is_hdr(output_trc)) {
+            out_trc = mlt_image_color_trc_id(mlt_properties_get(frame_props, "consumer.color_trc"));
+            dst_color.transfer = output_trc;
+        } else {
+            out_trc = mlt_color_trc_smpte2084;
+            dst_color.transfer = PL_COLOR_TRC_PQ;
+        }
     }
 
     placebo_render_lock();
@@ -116,7 +133,6 @@ static int filter_get_image(mlt_frame frame,
 
     struct pl_frame src = {0};
     int mapped_vulkan = 0;
-    struct pl_color_space src_color = dst_color;
     if (!placebo_map_source(gpu, *image, is_vulkan, &src_color, &src, &mapped_vulkan)) {
         mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to map GPU source frame\n");
         placebo_tex_recycle(gpu, &dst_tex);
@@ -138,8 +154,14 @@ static int filter_get_image(mlt_frame frame,
     struct pl_color_map_params color_map = pl_color_map_default_params;
     color_map.inverse_tone_mapping = true;
     color_map.tone_mapping_function = tm_func;
+#if PL_API_VER >= 311
     color_map.tone_constants.spline_contrast = contrast;
+#else
+    (void) contrast;
+#endif
+#if PL_API_VER >= 300
     color_map.gamut_expansion = gamut_expansion != 0;
+#endif
     params.color_map_params = &color_map;
     params.peak_detect_params = NULL;
     placebo_render_params_preserve_alpha(&params);
@@ -155,14 +177,9 @@ static int filter_get_image(mlt_frame frame,
     placebo_render_unlock();
 
     if (gamut_expansion)
-        mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "color_primaries", mlt_color_pri_bt2020);
+        mlt_properties_set_int(frame_props, "color_primaries", mlt_color_pri_bt2020);
 
-    if (placebo_frame_publish_tex(frame,
-                                  dst_tex,
-                                  requested,
-                                  image,
-                                  format,
-                                  placebo_frame_color_trc(frame, *image, *format)))
+    if (placebo_frame_publish_tex(frame, dst_tex, requested, image, format, out_trc))
         return 1;
 
     return 0;
@@ -189,7 +206,8 @@ mlt_filter filter_placebo_inverse_tonemap_init(mlt_profile profile,
     mlt_filter filter = mlt_filter_new();
     if (filter) {
         filter->process = filter_process;
-        placebo_gpu_get();
+        if (placebo_gpu_get())
+            placebo_vulkan_publish();
         mlt_properties props = MLT_FILTER_PROPERTIES(filter);
         mlt_properties_set(props, "tonemapping", "spline");
         mlt_properties_set_double(props, "target_peak", 1000.0);
