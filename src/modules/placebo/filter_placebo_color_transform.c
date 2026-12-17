@@ -42,6 +42,7 @@ typedef struct
     pl_renderer peak_renderer;
     pl_gpu peak_gpu;
     mlt_position last_position;
+    mlt_position last_orig_position;
     int has_position;
 } color_transform_state;
 
@@ -319,18 +320,19 @@ static int convert_trc(mlt_filter filter,
         }
         if (state) {
             if (!state->peak_renderer || state->peak_gpu != gpu) {
-                if (state->peak_renderer && state->peak_gpu == gpu)
-                    pl_renderer_destroy(&state->peak_renderer);
                 state->peak_renderer = pl_renderer_create(gpu->log, gpu);
                 state->peak_gpu = gpu;
                 state->has_position = 0;
             }
             if (state->peak_renderer) {
                 mlt_position pos = mlt_frame_get_position(frame);
-                if (!state->has_position || pos != state->last_position + 1)
+                mlt_position orig_pos = mlt_frame_original_position(frame);
+                if (!state->has_position || pos != state->last_position + 1
+                    || orig_pos != state->last_orig_position + 1)
                     pl_renderer_flush_cache(state->peak_renderer);
                 rendered = pl_render_image(state->peak_renderer, &src, &pl_dst, &params);
                 state->last_position = pos;
+                state->last_orig_position = orig_pos;
                 state->has_position = 1;
             }
         }
@@ -431,9 +433,10 @@ static void filter_close(mlt_filter filter)
 {
     color_transform_state *state = (color_transform_state *) filter->child;
     if (state) {
-        if (state->peak_renderer && placebo_gpu_peek() == state->peak_gpu) {
+        if (state->peak_renderer) {
             placebo_render_lock();
-            pl_renderer_destroy(&state->peak_renderer);
+            if (placebo_gpu_peek() == state->peak_gpu)
+                pl_renderer_destroy(&state->peak_renderer);
             placebo_render_unlock();
         }
         free(state);

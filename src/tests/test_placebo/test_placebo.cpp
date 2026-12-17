@@ -903,6 +903,103 @@ private Q_SLOTS:
         }
     }
 
+    // Without an upstream color_transform, placebo.inverse_tonemap must still
+    // produce float16 linear output, and a direct rgba64 CPU download must
+    // encode consumer.color_trc without clipping highlights above 1.0.
+    void InverseTonemapDirectRgba64FromSdr()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        QVector<uint16_t> levels;
+        for (int i = 0; i < 64; i++)
+            levels << (4000 + i * 900);
+
+        std::unique_ptr<Frame> baseFrame = greyFrame("bt709", levels, 709, "bt709");
+        QVERIFY(baseFrame);
+        const QVector<uint16_t> baseline = grade(*baseFrame, {"linear", "smpte2084"});
+        QVERIFY(!baseline.isEmpty());
+
+        std::unique_ptr<Frame> frame = greyFrame("bt709", levels, 709, "bt709", false);
+        QVERIFY(frame);
+        frame->set("consumer.color_trc", "smpte2084");
+
+        Filter inv(profile, "placebo.inverse_tonemap");
+        QVERIFY(inv.is_valid());
+        inv.set("tonemapping", "spline");
+        inv.set("target_peak", 1000.0);
+        inv.process(*frame);
+
+        mlt_image_format format = mlt_image_rgba64;
+        int width = 8;
+        int height = 8;
+        uint8_t *out = frame->get_image(format, width, height);
+        QVERIFY(out != nullptr);
+        QCOMPARE(format, mlt_image_rgba64);
+        QCOMPARE(mlt_image_color_trc_id(frame->get("color_trc")), mlt_color_trc_smpte2084);
+
+        uint16_t peakRed = 0;
+        memcpy(&peakRed, out + 8 * 63, 2);
+        QVERIFY2(peakRed > baseline[63] + 3000,
+                 qPrintable(QString("direct rgba64 peak %1 did not expand above baseline %2")
+                                .arg(peakRed)
+                                .arg(baseline[63])));
+    }
+
+    // With peak_detect=1, independent filter instances must not share temporal
+    // peak history, and seeking (non-sequential positions) must flush it.
+    void ColorTransformPeakDetectIsolatedAndFlushed()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        auto evalAt = [&](Filter &ct, const QVector<uint16_t> &levels, int pos) -> uint16_t {
+            std::unique_ptr<Frame> frame = greyFrame("smpte2084", levels, 2020, "bt2020", false);
+            if (!frame)
+                return 0;
+            mlt_frame_set_position(frame->get_frame(), pos);
+            mlt_properties_set_position(frame->get_properties(), "_position", pos);
+            frame->set("consumer.mlt_color_trc", "linear");
+            frame->set("consumer.color_trc", "bt709");
+            ct.process(*frame);
+            mlt_image_format format = mlt_image_vulkan;
+            int width = 8;
+            int height = 8;
+            if (!frame->get_image(format, width, height) || format != mlt_image_vulkan)
+                return 0;
+            format = mlt_image_rgba64;
+            uint8_t *out = frame->get_image(format, width, height);
+            if (!out || format != mlt_image_rgba64)
+                return 0;
+            uint16_t red = 0;
+            memcpy(&red, out + 8 * 32, 2);
+            return red;
+        };
+
+        QVector<uint16_t> bright(64, 62000);
+        QVector<uint16_t> probe(64, 42000);
+
+        Filter ctA(profile, "color_transform");
+        Filter ctB(profile, "color_transform");
+        Filter ctFresh(profile, "color_transform");
+        QVERIFY(ctA.is_valid() && ctB.is_valid() && ctFresh.is_valid());
+        ctA.set("peak_detect", 1);
+        ctB.set("peak_detect", 1);
+        ctFresh.set("peak_detect", 1);
+
+        const uint16_t freshVal = evalAt(ctFresh, probe, 0);
+        QVERIFY(freshVal > 0);
+
+        // Prime ctA with a bright frame; ctB must stay isolated from ctA.
+        evalAt(ctA, bright, 0);
+        const uint16_t isolatedVal = evalAt(ctB, probe, 0);
+        QCOMPARE(isolatedVal, freshVal);
+
+        // Jumping to a non-sequential position on ctA must flush peak history.
+        const uint16_t afterSeekVal = evalAt(ctA, probe, 100);
+        QCOMPARE(afterSeekVal, freshVal);
+    }
+
 private:
     // The HDR transfers the linear tests run for.
     static void addHdrTransfers()

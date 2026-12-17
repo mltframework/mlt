@@ -162,10 +162,10 @@ static int upload_tex(mlt_frame frame,
     return 0;
 }
 
-/* Copy into dst_fmt without changing the transfer, into a texture that can be
-   downloaded. An rgba64 download is rgba16 unorm. An 8-bit RGB download is
-   rgba8. The same format is a plain copy, which a pooled texture needs because
-   it is not host readable. */
+/* Copy into dst_fmt into a texture that can be downloaded, encoding linear
+   textures to consumer.color_trc when set. An rgba64 download is rgba16 unorm.
+   An 8-bit RGB download is rgba8. The same format is a plain copy, which a
+   pooled texture needs because it is not host readable. */
 static int render_to_format(mlt_frame frame,
                             pl_gpu gpu,
                             pl_tex src,
@@ -259,11 +259,15 @@ static int download_rgba(mlt_frame frame,
        rgba64 as an intermediate so the CPU converter keeps its precision.
        A pooled texture is not host readable, so even one that is already in
        the right format is copied into one that is. */
+    enum pl_color_transfer output_transfer = placebo_frame_output_transfer(frame);
+    const int encode_linear = placebo_frame_is_linear(frame)
+                              && output_transfer != PL_COLOR_TRC_UNKNOWN
+                              && output_transfer != PL_COLOR_TRC_LINEAR;
     if (output_format == mlt_image_rgba64 || placebo_is_high_depth_yuv(output_format)) {
         pl_fmt rgba16 = placebo_rgba16_format(gpu);
         produced = mlt_image_rgba64;
         if (!rgba16
-            || ((!placebo_tex_is(tex, rgba16) || !tex->params.host_readable)
+            || ((encode_linear || !placebo_tex_is(tex, rgba16) || !tex->params.host_readable)
                 && render_to_format(
                     frame, gpu, tex, rgba16, width, height, &converted, &encoded_trc))) {
             mlt_log_error(NULL,
@@ -277,7 +281,7 @@ static int download_rgba(mlt_frame frame,
     } else {
         pl_fmt rgba8 = placebo_rgba8_format(gpu);
         const int convert = !placebo_tex_is(tex, rgba8);
-        if (convert || !tex->params.host_readable) {
+        if (encode_linear || convert || !tex->params.host_readable) {
             if ((convert && !output_is_rgb8(output_format)) || !rgba8
                 || render_to_format(frame, gpu, tex, rgba8, width, height, &converted, &encoded_trc)) {
                 mlt_log_error(NULL,
