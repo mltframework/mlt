@@ -26,6 +26,28 @@
 #include <optional>
 #include <vector>
 
+struct Rgba64Px
+{
+    uint16_t r;
+    uint16_t g;
+    uint16_t b;
+    uint16_t a;
+};
+
+static Rgba64Px rgba64Center(const uint8_t *image, int width, int height)
+{
+    Rgba64Px px;
+    const int offset = 8 * ((height / 2) * width + (width / 2));
+    memcpy(&px, image + offset, sizeof(px));
+    return px;
+}
+
+static int channelDelta(int actual, int expected)
+{
+    int delta = actual - expected;
+    return delta < 0 ? -delta : delta;
+}
+
 using namespace Mlt;
 
 class TestPlacebo : public QObject
@@ -1241,15 +1263,37 @@ private Q_SLOTS:
         QCOMPARE(centerChannel(*frame1, 32, 32), 0);
     }
 
-    // timeremap blend mode with speed > 1x must pull CPU pixels to average and
-    // re-upload cleanly when the caller requests a Vulkan image in LinearVulkan.
+    // timeremap blend mode with speed > 1x must average distinguishable colors.
+    // Returning either source frame alone fails, including the rgba64 buffer.
     void TimeremapBlendVulkan()
     {
         if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
             QSKIP("The published placebo backend is not Vulkan");
 
-        Chain chain(profile, "color:0x00ff00ff");
+        const std::optional<Rgba64Px> red = linearColor("0xff0000ff");
+        const std::optional<Rgba64Px> green = linearColor("0x00ff00ff");
+        QVERIFY(red.has_value());
+        QVERIFY(green.has_value());
+        QVERIFY(red->r > green->r + 10000);
+        QVERIFY(green->g > red->g + 10000);
+
+        // mlt_playlist_new() leaves mlt_service unset, and chain set_source
+        // strdup's that property.
+        Playlist bin(profile);
+        mlt_properties_set(MLT_PLAYLIST_PROPERTIES(bin.get_playlist()), "mlt_service", "playlist");
+        Producer redClip(profile, "color", "0xff0000ff");
+        Producer greenClip(profile, "color", "0x00ff00ff");
+        QVERIFY(redClip.is_valid());
+        QVERIFY(greenClip.is_valid());
+        // Two pairs, so the second output frame blends a fresh red and green.
+        QCOMPARE(bin.append(redClip, 0, 0), 0);
+        QCOMPARE(bin.append(greenClip, 0, 0), 0);
+        QCOMPARE(bin.append(redClip, 0, 0), 0);
+        QCOMPARE(bin.append(greenClip, 0, 0), 0);
+
+        Chain chain(profile);
         QVERIFY(chain.is_valid());
+        chain.set_source(bin);
         chain.attach_normalizers();
 
         Link remap("timeremap");
@@ -1263,14 +1307,39 @@ private Q_SLOTS:
         frame->set("consumer.mlt_color_trc", "linear");
         frame->set("consumer.color_trc", "bt709");
 
+        mlt_image_format fmt64 = mlt_image_rgba64;
+        int w64 = 32;
+        int h64 = 32;
+        uint8_t *img64 = frame->get_image(fmt64, w64, h64);
+        QVERIFY(img64 != nullptr);
+        QCOMPARE(fmt64, mlt_image_rgba64);
+        QCOMPARE(w64, 32);
+        QCOMPARE(h64, 32);
+        int stored = 0;
+        QCOMPARE(mlt_properties_get_data(MLT_FRAME_PROPERTIES(frame->get_frame()), "image", &stored),
+                 (void *) img64);
+        QCOMPARE(stored, w64 * h64 * 8);
+        QCOMPARE(mlt_image_color_trc_id(frame->get("color_trc")), mlt_color_trc_linear);
+
+        const Rgba64Px mixed = rgba64Center(img64, w64, h64);
+        QCOMPARE(mixed.r, uint16_t((int(red->r) + int(green->r)) / 2));
+        QCOMPARE(mixed.g, uint16_t((int(red->g) + int(green->g)) / 2));
+        QCOMPARE(mixed.b, uint16_t((int(red->b) + int(green->b)) / 2));
+        QCOMPARE(mixed.a, uint16_t((int(red->a) + int(green->a)) / 2));
+
+        // The same mix requested as Vulkan must still be a real image.
+        std::unique_ptr<Frame> gpu(chain.get_frame());
+        QVERIFY(gpu && gpu->is_valid());
+        gpu->set("consumer.mlt_color_trc", "linear");
+        gpu->set("consumer.color_trc", "bt709");
         mlt_image_format fmt = mlt_image_vulkan;
-        int w = 32, h = 32;
-        uint8_t *img = frame->get_image(fmt, w, h);
+        int w = 32;
+        int h = 32;
+        uint8_t *img = gpu->get_image(fmt, w, h);
         QVERIFY(img != nullptr);
         QCOMPARE(fmt, mlt_image_vulkan);
         QCOMPARE(w, 32);
         QCOMPARE(h, 32);
-
         auto *vk = reinterpret_cast<mlt_vulkan_image *>(img);
         QCOMPARE(vk->width, 32);
         QCOMPARE(vk->height, 32);
@@ -1280,24 +1349,81 @@ private Q_SLOTS:
         QCOMPARE(vk->crop_bottom, 0);
         QVERIFY(vk->nb_planes >= 1 && vk->nb_planes <= MLT_VULKAN_MAX_PLANES);
         QVERIFY(vk->planes[0].image != 0);
+    }
 
-        QCOMPARE(centerChannel(*frame, 32, 32), 1);
+    // 0.5x nearest caches a linear Vulkan frame. The following 2x blend starts
+    // on that frame. Its pixels must stay linear instead of being encoded to
+    // bt709 and averaged with freshly linearized frames.
+    void TimeremapBlendReuseTransfer()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
 
-        // The averaged buffer is rgba64 bytes. A later clone uses this size.
-        std::unique_ptr<Frame> deep(chain.get_frame());
-        QVERIFY(deep && deep->is_valid());
-        deep->set("consumer.mlt_color_trc", "linear");
-        deep->set("consumer.color_trc", "bt709");
-        mlt_image_format fmt64 = mlt_image_rgba64;
-        int w64 = 32;
-        int h64 = 32;
-        uint8_t *img64 = deep->get_image(fmt64, w64, h64);
-        QVERIFY(img64 != nullptr);
-        QCOMPARE(fmt64, mlt_image_rgba64);
+        const std::optional<Rgba64Px> gray = linearColor("0x808080ff");
+        QVERIFY(gray.has_value());
+        // Linear mid-gray is well below the bt709 code. An encoded reference
+        // would hide the mismatch this test exists to catch.
+        QVERIFY(gray->r > 8000 && gray->r < 22000);
+        QVERIFY(channelDelta(gray->r, gray->g) < 64);
+        QVERIFY(channelDelta(gray->g, gray->b) < 64);
+
+        Chain chain(profile, "color:0x808080ff");
+        QVERIFY(chain.is_valid());
+        chain.attach_normalizers();
+
+        Link remap("timeremap");
+        QVERIFY(remap.is_valid());
+        remap.set("image_mode", "blend");
+        remap.set("speed_map", "0=0.5;1=2");
+        QCOMPARE(chain.attach(remap), 0);
+
+        std::unique_ptr<Frame> slow(chain.get_frame());
+        QVERIFY(slow && slow->is_valid());
+        QVERIFY(remap.get_double("speed") < 0.75);
+        slow->set("consumer.mlt_color_trc", "linear");
+        slow->set("consumer.color_trc", "bt709");
+        mlt_image_format slowFmt = mlt_image_vulkan;
+        int slowWidth = 32;
+        int slowHeight = 32;
+        uint8_t *slowImage = slow->get_image(slowFmt, slowWidth, slowHeight);
+        QVERIFY(slowImage != nullptr);
+        QCOMPARE(slowFmt, mlt_image_vulkan);
+        auto *vk = reinterpret_cast<mlt_vulkan_image *>(slowImage);
+        QCOMPARE(vk->width, 32);
+        QCOMPARE(vk->height, 32);
+        QVERIFY(vk->nb_planes >= 1 && vk->nb_planes <= MLT_VULKAN_MAX_PLANES);
+        QVERIFY(vk->planes[0].image != 0);
+
+        std::unique_ptr<Frame> fast(chain.get_frame());
+        QVERIFY(fast && fast->is_valid());
+        QVERIFY(remap.get_double("speed") > 1.5);
+        fast->set("consumer.mlt_color_trc", "linear");
+        fast->set("consumer.color_trc", "bt709");
+        mlt_image_format format = mlt_image_rgba64;
+        int width = 32;
+        int height = 32;
+        uint8_t *image = fast->get_image(format, width, height);
+        QVERIFY(image != nullptr);
+        QCOMPARE(format, mlt_image_rgba64);
         int stored = 0;
-        QCOMPARE(mlt_properties_get_data(MLT_FRAME_PROPERTIES(deep->get_frame()), "image", &stored),
-                 (void *) img64);
-        QCOMPARE(stored, w64 * h64 * 8);
+        QCOMPARE(mlt_properties_get_data(MLT_FRAME_PROPERTIES(fast->get_frame()), "image", &stored),
+                 (void *) image);
+        QCOMPARE(stored, width * height * 8);
+        QCOMPARE(mlt_image_color_trc_id(fast->get("color_trc")), mlt_color_trc_linear);
+
+        const Rgba64Px got = rgba64Center(image, width, height);
+        // GPU and CPU linearization of this gray stay inside this tolerance.
+        // Mixing one bt709 download with linear frames moves it by about
+        // six thousand code values.
+        const int tolerance = 128;
+        QVERIFY2(channelDelta(got.r, gray->r) <= tolerance,
+                 qPrintable(QString("red %1 expected %2").arg(got.r).arg(gray->r)));
+        QVERIFY2(channelDelta(got.g, gray->g) <= tolerance,
+                 qPrintable(QString("green %1 expected %2").arg(got.g).arg(gray->g)));
+        QVERIFY2(channelDelta(got.b, gray->b) <= tolerance,
+                 qPrintable(QString("blue %1 expected %2").arg(got.b).arg(gray->b)));
+        QVERIFY2(channelDelta(got.a, gray->a) <= tolerance,
+                 qPrintable(QString("alpha %1 expected %2").arg(got.a).arg(gray->a)));
     }
 
     // A downstream placebo filter attached after timeremap must receive a valid
@@ -1437,6 +1563,33 @@ private:
         if (!frame->get_image(format, width, height))
             return nullptr;
         return frame;
+    }
+
+    // Center pixel of one color after the same linear normalizers blend uses.
+    std::optional<Rgba64Px> linearColor(const char *color)
+    {
+        Producer producer(profile, "color", color);
+        if (!producer.is_valid())
+            return std::nullopt;
+        Chain chain(profile);
+        if (!chain.is_valid())
+            return std::nullopt;
+        chain.set_source(producer);
+        chain.attach_normalizers();
+        std::unique_ptr<Frame> frame(chain.get_frame());
+        if (!frame || !frame->is_valid())
+            return std::nullopt;
+        frame->set("consumer.mlt_color_trc", "linear");
+        frame->set("consumer.color_trc", "bt709");
+        mlt_image_format format = mlt_image_rgba64;
+        int width = 32;
+        int height = 32;
+        const uint8_t *image = frame->get_image(format, width, height);
+        if (!image || format != mlt_image_rgba64 || width != 32 || height != 32)
+            return std::nullopt;
+        if (mlt_image_color_trc_id(frame->get("color_trc")) != mlt_color_trc_linear)
+            return std::nullopt;
+        return rgba64Center(image, width, height);
     }
 
     // The channel (0 red, 1 green, 2 blue) that is the only one lit at the center

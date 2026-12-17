@@ -136,6 +136,23 @@ static int image_needs_clone(mlt_image_format format)
     return format == mlt_image_vulkan || format == mlt_image_private;
 }
 
+static int internal_trc_is_linear(mlt_frame frame)
+{
+    const char *name = mlt_properties_get(MLT_FRAME_PROPERTIES(frame), "consumer.mlt_color_trc");
+
+    return name && mlt_image_color_trc_id(name) == mlt_color_trc_linear;
+}
+
+static int source_has_gpu_image(mlt_frame src)
+{
+    mlt_properties properties = MLT_FRAME_PROPERTIES(src);
+    mlt_image_format format = mlt_properties_get_int(properties, "format");
+
+    if (format != mlt_image_vulkan && format != mlt_image_private)
+        return 0;
+    return mlt_properties_get_data(properties, "image", NULL) != NULL;
+}
+
 static void change_gpu_blend_format(mlt_frame frame, mlt_frame src_frame, mlt_image_format *format)
 {
     mlt_properties frame_props = MLT_FRAME_PROPERTIES(frame);
@@ -155,6 +172,37 @@ static void change_gpu_blend_format(mlt_frame frame, mlt_frame src_frame, mlt_im
         *format = mlt_image_rgba64;
     else
         *format = mlt_image_rgba;
+}
+
+/* A reused GPU image has already dropped its normalizer. The Vulkan CPU read
+   encodes that texture to consumer.color_trc, while a fresh frame is still
+   linearized to consumer.mlt_color_trc. A private texture already stays
+   linear; forcing the same transfer here keeps both paths on one curve.
+   The previous consumer transfer is kept in saved for restore_consumer_trc(). */
+static void force_linear_consumer_trc(mlt_frame src, char *saved, size_t saved_size, int *saved_set)
+{
+    mlt_properties properties = MLT_FRAME_PROPERTIES(src);
+    const char *current = mlt_properties_get(properties, "consumer.color_trc");
+
+    *saved_set = 0;
+    if (current && saved && saved_size > 1) {
+        strncpy(saved, current, saved_size - 1);
+        saved[saved_size - 1] = '\0';
+        *saved_set = 1;
+    }
+    mlt_properties_set(properties,
+                       "consumer.color_trc",
+                       mlt_image_color_trc_name(mlt_color_trc_linear));
+}
+
+static void restore_consumer_trc(mlt_frame src, const char *saved, int saved_set)
+{
+    mlt_properties properties = MLT_FRAME_PROPERTIES(src);
+
+    if (saved_set)
+        mlt_properties_set(properties, "consumer.color_trc", saved);
+    else
+        mlt_properties_clear(properties, "consumer.color_trc");
 }
 
 static int link_get_audio(mlt_frame frame,
@@ -423,12 +471,22 @@ static int link_get_image_blend(mlt_frame frame,
 
         change_gpu_blend_format(frame, src_frame, format);
 
+        // Only a frame that already holds a GPU image. A fresh frame still
+        // runs its normalizer and is already in the internal transfer.
+        int hold_linear = internal_trc_is_linear(frame) && source_has_gpu_image(src_frame);
+        char saved_trc[32];
+        int saved_trc_set = 0;
+        if (hold_linear)
+            force_linear_consumer_trc(src_frame, saved_trc, sizeof(saved_trc), &saved_trc_set);
+
         int error = mlt_frame_get_image(src_frame,
                                         &images[image_count],
                                         format,
                                         &requested_width,
                                         &requested_height,
                                         0);
+        if (hold_linear)
+            restore_consumer_trc(src_frame, saved_trc, saved_trc_set);
         if (error || !images[image_count]) {
             mlt_log_error(MLT_LINK_SERVICE(self), "Failed to get image %s\n", key);
             break;
