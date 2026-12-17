@@ -49,6 +49,16 @@ private Q_SLOTS:
         mlt_profile_close(profile);
     }
 
+    void LoadStringNullIsEmptyProfile()
+    {
+        mlt_profile profile = mlt_profile_load_string(nullptr);
+        QVERIFY(profile != nullptr);
+        QVERIFY(profile->description == nullptr);
+        QCOMPARE(profile->width, 0);
+        QCOMPARE(profile->height, 0);
+        mlt_profile_close(profile);
+    }
+
     void CloneWithoutDescription()
     {
         mlt_profile profile = mlt_profile_load_string("width=646\n"
