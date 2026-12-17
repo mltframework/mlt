@@ -522,7 +522,6 @@ int placebo_frame_publish_tex(mlt_frame frame,
 
     if (!tex || !image || !format)
         return 1;
-    mlt_properties_clear(MLT_FRAME_PROPERTIES(frame), "_placebo_uploaded");
     if (requested == mlt_image_vulkan && gpu && pl_vulkan_get(gpu))
         return publish_vulkan(frame, tex, image, format, color_trc);
 

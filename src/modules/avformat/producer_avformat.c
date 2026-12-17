@@ -2930,7 +2930,14 @@ static void convert_image(producer_avformat self,
     }
     mlt_log_timings_end(NULL, __FUNCTION__);
 
-    mlt_color_primaries primaries = mlt_image_default_primaries(colorspace, height);
+    /* sws_scale only changes pixel format, YUV matrix, and range, not RGB
+       primaries. Preserve the decoded/filtered frame primaries rather than
+       replacing them with defaults for the output YUV matrix. */
+    mlt_color_primaries primaries = av_to_mlt_color_primaries(frame->color_primaries);
+    if (primaries == mlt_color_pri_none)
+        primaries = self->color_primaries;
+    if (primaries == mlt_color_pri_none)
+        primaries = mlt_image_default_primaries(self->yuv_colorspace, height);
     if (primaries == mlt_color_pri_none)
         primaries = mlt_color_pri_bt709;
     mlt_properties_set_int(frame_properties, "color_primaries", primaries);
@@ -4121,6 +4128,9 @@ static int video_codec_init(producer_avformat self, int index, mlt_properties pr
 
         // Get the RGB color primaries.
         self->color_primaries = av_to_mlt_color_primaries(self->video_codec->color_primaries);
+        if (self->color_primaries == mlt_color_pri_none)
+            self->color_primaries = mlt_image_default_primaries(self->yuv_colorspace,
+                                                                self->video_codec->height);
         if (self->color_primaries == mlt_color_pri_none)
             self->color_primaries = mlt_color_pri_bt709;
 

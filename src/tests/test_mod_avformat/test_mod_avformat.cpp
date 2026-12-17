@@ -1086,6 +1086,67 @@ private Q_SLOTS:
         QCOMPARE(hashFrame(boundaryScrub, 32, true), truth[30]);
         QCOMPARE(hashFrame(boundaryScrub, 40, true), truth[30]);
     }
+
+    // Converting a BT.2020 clip's YUV matrix to a BT.709 profile in
+    // producer_avformat must preserve its BT.2020 color_primaries because
+    // sws_scale does not convert RGB primaries.
+    void ProducerPreservesColorPrimariesAcrossMatrixConversion()
+    {
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        if (ffmpeg.isEmpty())
+            QSKIP("ffmpeg executable not found");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString clipPath = dir.filePath("bt2020_hdr.mkv");
+
+        QProcess enc;
+        enc.start(ffmpeg,
+                  {"-y",
+                   "-v",
+                   "error",
+                   "-f",
+                   "lavfi",
+                   "-i",
+                   "color=c=gray:s=64x64:r=25:d=0.2",
+                   "-vf",
+                   "setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084",
+                   "-c:v",
+                   "ffv1",
+                   "-pix_fmt",
+                   "yuv420p10le",
+                   "-colorspace",
+                   "bt2020nc",
+                   "-color_primaries",
+                   "bt2020",
+                   "-color_trc",
+                   "smpte2084",
+                   clipPath});
+        QVERIFY(enc.waitForFinished(15000));
+        const QByteArray encError = enc.readAllStandardError();
+        if (encError.contains("Unknown encoder"))
+            QSKIP(encError.constData());
+        QCOMPARE(enc.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(enc.exitCode() == 0, encError.constData());
+
+        Profile bt709Profile("atsc_720p_25");
+        bt709Profile.set_width(64);
+        bt709Profile.set_height(64);
+        bt709Profile.set_colorspace(709);
+
+        Producer producer(bt709Profile, "avformat", clipPath.toUtf8().constData());
+        QVERIFY(producer.is_valid());
+        QScopedPointer<Frame> frame(producer.get_frame());
+        QVERIFY(frame && frame->is_valid());
+
+        mlt_image_format fmt = mlt_image_yuv422;
+        int w = 64, h = 64;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        QVERIFY(img != nullptr);
+        QCOMPARE(fmt, mlt_image_yuv422);
+        QCOMPARE(mlt_image_colorspace_id(frame->get("colorspace")), mlt_colorspace_bt709);
+        QCOMPARE(mlt_image_color_pri_id(frame->get("color_primaries")), mlt_color_pri_bt2020);
+    }
 };
 
 QTEST_GUILESS_MAIN(TestModAvformat)
