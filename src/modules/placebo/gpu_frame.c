@@ -278,6 +278,7 @@ int placebo_clone_image(mlt_frame dst, mlt_frame src)
     /* Clear transient pull state inherited from src. */
     mlt_properties_set_int(dst_props, "_placebo_requested", 0);
     mlt_properties_clear(dst_props, "_placebo_upload_source");
+    mlt_properties_clear(dst_props, "_placebo_uploaded");
 
     if (!data)
         return 1;

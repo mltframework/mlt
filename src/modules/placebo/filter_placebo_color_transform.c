@@ -415,8 +415,20 @@ static int filter_get_image(mlt_frame frame,
         placebo_frame_set_requested_tex(frame, 1);
         error = mlt_frame_convert_image(frame, image, format, mlt_image_private);
         placebo_frame_set_requested_tex(frame, 0);
+        mlt_properties_clear(MLT_FRAME_PROPERTIES(frame), "_placebo_uploaded");
         if (error || !placebo_frame_is_tex(frame, *format))
             return 0;
+    } else if (mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "_placebo_uploaded")) {
+        /* An automatic CPU upload ran during pull_image() after producer_avformat
+           clobbered color_primaries with defaults for its YUV matrix. Restore
+           the source primaries without touching intentional GPU transforms. */
+        mlt_properties props = MLT_FRAME_PROPERTIES(frame);
+        mlt_properties_clear(props, "_placebo_uploaded");
+        if (saved_primaries != mlt_color_pri_none && saved_primaries != mlt_color_pri_invalid) {
+            mlt_properties_set_int(props, "color_primaries", saved_primaries);
+            if (placebo_frame_is_vulkan(frame, *format) && *image)
+                ((mlt_vulkan_image *) *image)->color_primaries = (int) saved_primaries;
+        }
     }
 
     return convert_trc(filter, frame, image, format, width, height, out_trc, requested);
@@ -440,8 +452,11 @@ static void filter_close(mlt_filter filter)
             placebo_render_unlock();
         }
         free(state);
-        filter->child = NULL;
     }
+    filter->child = NULL;
+    filter->close = NULL;
+    filter->parent.close = NULL;
+    mlt_service_close(&filter->parent);
 }
 
 mlt_filter filter_placebo_color_transform_init(mlt_profile profile,

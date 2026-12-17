@@ -143,13 +143,17 @@ static int upload_tex(mlt_frame frame,
     log_conversion(src_format, "cpu", published, rgba_fmt->name);
     /* published is mlt_image_vulkan for a caller that imports the VkImage: it
        cannot use a placebo texture. Keep the texture for the placebo filters. */
-    if (published == mlt_image_vulkan)
-        return placebo_frame_publish_tex(frame,
-                                         tex,
-                                         published,
-                                         image,
-                                         format,
-                                         placebo_frame_color_trc(frame, *image, src_format));
+    if (published == mlt_image_vulkan) {
+        if (placebo_frame_publish_tex(frame,
+                                      tex,
+                                      published,
+                                      image,
+                                      format,
+                                      placebo_frame_color_trc(frame, *image, src_format)))
+            return 1;
+        mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "_placebo_uploaded", 1);
+        return 0;
+    }
     *format = mlt_image_private;
     *image = (uint8_t *) tex;
     if (placebo_frame_set_tex(frame, tex)) {
@@ -159,6 +163,7 @@ static int upload_tex(mlt_frame frame,
         *image = NULL;
         return 1;
     }
+    mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "_placebo_uploaded", 1);
     return 0;
 }
 
@@ -282,7 +287,7 @@ static int download_rgba(mlt_frame frame,
         pl_fmt rgba8 = placebo_rgba8_format(gpu);
         const int convert = !placebo_tex_is(tex, rgba8);
         if (encode_linear || convert || !tex->params.host_readable) {
-            if ((convert && !output_is_rgb8(output_format)) || !rgba8
+            if ((!encode_linear && convert && !output_is_rgb8(output_format)) || !rgba8
                 || render_to_format(frame, gpu, tex, rgba8, width, height, &converted, &encoded_trc)) {
                 mlt_log_error(NULL,
                               "[placebo] Refusing to download %s as rgba8 for %s\n",

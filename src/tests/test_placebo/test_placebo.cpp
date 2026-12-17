@@ -23,6 +23,7 @@
 
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <vector>
 
 using namespace Mlt;
@@ -811,10 +812,10 @@ private Q_SLOTS:
         QVERIFY(ct.is_valid());
         QCOMPARE(ct.get_int("peak_detect"), 0);
 
-        auto evalMidPq = [&](const QVector<uint16_t> &levels) -> uint16_t {
+        auto evalMidPq = [&](const QVector<uint16_t> &levels) -> std::optional<uint16_t> {
             std::unique_ptr<Frame> frame = greyFrame("smpte2084", levels, 2020, "bt2020", false);
             if (!frame)
-                return 0;
+                return std::nullopt;
             frame->set("consumer.mlt_color_trc", "linear");
             frame->set("consumer.color_trc", "bt709");
             ct.process(*frame);
@@ -822,11 +823,11 @@ private Q_SLOTS:
             int width = 8;
             int height = 8;
             if (!frame->get_image(format, width, height) || format != mlt_image_vulkan)
-                return 0;
+                return std::nullopt;
             format = mlt_image_rgba64;
             uint8_t *out = frame->get_image(format, width, height);
             if (!out || format != mlt_image_rgba64)
-                return 0;
+                return std::nullopt;
             uint16_t red = 0;
             memcpy(&red, out + 8 * 32, 2);
             return red;
@@ -836,11 +837,15 @@ private Q_SLOTS:
         QVector<uint16_t> bright(64, 62000);
         QVector<uint16_t> probe(64, 42000);
 
-        evalMidPq(dark);
-        const uint16_t afterDark = evalMidPq(probe);
-        evalMidPq(bright);
-        const uint16_t afterBright = evalMidPq(probe);
-        QCOMPARE(afterDark, afterBright);
+        const auto darkVal = evalMidPq(dark);
+        QVERIFY(darkVal.has_value());
+        const auto afterDark = evalMidPq(probe);
+        QVERIFY(afterDark.has_value() && *afterDark > 0);
+        const auto brightVal = evalMidPq(bright);
+        QVERIFY(brightVal.has_value());
+        const auto afterBright = evalMidPq(probe);
+        QVERIFY(afterBright.has_value() && *afterBright > 0);
+        QCOMPARE(*afterDark, *afterBright);
     }
 
     void InverseTonemapExpandsSdrToHdr()
@@ -953,10 +958,11 @@ private Q_SLOTS:
         if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
             QSKIP("The published placebo backend is not Vulkan");
 
-        auto evalAt = [&](Filter &ct, const QVector<uint16_t> &levels, int pos) -> uint16_t {
+        auto evalAt =
+            [&](Filter &ct, const QVector<uint16_t> &levels, int pos) -> std::optional<uint16_t> {
             std::unique_ptr<Frame> frame = greyFrame("smpte2084", levels, 2020, "bt2020", false);
             if (!frame)
-                return 0;
+                return std::nullopt;
             mlt_frame_set_position(frame->get_frame(), pos);
             mlt_properties_set_position(frame->get_properties(), "_position", pos);
             frame->set("consumer.mlt_color_trc", "linear");
@@ -966,11 +972,11 @@ private Q_SLOTS:
             int width = 8;
             int height = 8;
             if (!frame->get_image(format, width, height) || format != mlt_image_vulkan)
-                return 0;
+                return std::nullopt;
             format = mlt_image_rgba64;
             uint8_t *out = frame->get_image(format, width, height);
             if (!out || format != mlt_image_rgba64)
-                return 0;
+                return std::nullopt;
             uint16_t red = 0;
             memcpy(&red, out + 8 * 32, 2);
             return red;
@@ -987,17 +993,51 @@ private Q_SLOTS:
         ctB.set("peak_detect", 1);
         ctFresh.set("peak_detect", 1);
 
-        const uint16_t freshVal = evalAt(ctFresh, probe, 0);
-        QVERIFY(freshVal > 0);
+        const auto freshVal = evalAt(ctFresh, probe, 0);
+        QVERIFY(freshVal.has_value() && *freshVal > 0);
 
         // Prime ctA with a bright frame; ctB must stay isolated from ctA.
-        evalAt(ctA, bright, 0);
-        const uint16_t isolatedVal = evalAt(ctB, probe, 0);
-        QCOMPARE(isolatedVal, freshVal);
+        const auto primeVal = evalAt(ctA, bright, 0);
+        QVERIFY(primeVal.has_value() && *primeVal > 0);
+        const auto isolatedVal = evalAt(ctB, probe, 0);
+        QVERIFY(isolatedVal.has_value());
+        QCOMPARE(*isolatedVal, *freshVal);
 
         // Jumping to a non-sequential position on ctA must flush peak history.
-        const uint16_t afterSeekVal = evalAt(ctA, probe, 100);
-        QCOMPARE(afterSeekVal, freshVal);
+        const auto afterSeekVal = evalAt(ctA, probe, 100);
+        QVERIFY(afterSeekVal.has_value());
+        QCOMPARE(*afterSeekVal, *freshVal);
+    }
+
+    // Direct 8-bit YUV requests from placebo.inverse_tonemap must succeed both
+    // with consumer.color_trc set (via encoded RGBA intermediate) and without.
+    void InverseTonemapDirectYuv422()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        for (const char *consumerTrc : {"smpte2084", (const char *) nullptr}) {
+            Producer producer(profile, "color:0xffffff");
+            QVERIFY(producer.is_valid());
+            Filter inv(profile, "placebo.inverse_tonemap");
+            QVERIFY(inv.is_valid());
+            inv.set("tonemapping", "spline");
+            inv.set("target_peak", 1000.0);
+            producer.attach(inv);
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            if (consumerTrc)
+                frame->set("consumer.color_trc", consumerTrc);
+
+            mlt_image_format format = mlt_image_yuv422;
+            int width = 64;
+            int height = 64;
+            uint8_t *out = frame->get_image(format, width, height);
+            QVERIFY(out != nullptr);
+            QCOMPARE(format, mlt_image_yuv422);
+            QCOMPARE(mlt_image_color_trc_id(frame->get("color_trc")), mlt_color_trc_smpte2084);
+        }
     }
 
 private:

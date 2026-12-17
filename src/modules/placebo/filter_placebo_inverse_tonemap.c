@@ -100,20 +100,28 @@ static int filter_get_image(mlt_frame frame,
     pl_fmt encoded = NULL;
     placebo_output_format(gpu, frame, requested, &src_color, &encoded);
 
-    /* Always output floating-point linear light so expanded HDR highlights
-       (> 1.0) are preserved regardless of whether an upstream color_transform
-       linearized the frame. Fall back to an HDR transfer if half-float is
-       unavailable on this GPU. */
+    /* Output floating-point linear light so expanded HDR highlights (> 1.0)
+       are preserved regardless of whether an upstream color_transform
+       linearized the frame. When a CPU download is requested with no
+       consumer.color_trc (or when half-float is unavailable), encode directly
+       into an HDR transfer in an integer texture so download_rgba() does not
+       clip highlights or reject 8-bit YUV intermediates. */
     struct pl_color_space dst_color = src_color;
-    pl_fmt dst_fmt = placebo_linear_format(gpu);
+    enum pl_color_transfer output_trc = placebo_frame_output_transfer(frame);
+    int direct_without_trc = placebo_request_downloads(requested)
+                             && (output_trc == PL_COLOR_TRC_UNKNOWN
+                                 || output_trc == PL_COLOR_TRC_LINEAR);
+    pl_fmt dst_fmt = direct_without_trc ? NULL : placebo_linear_format(gpu);
     mlt_color_trc out_trc = mlt_color_trc_linear;
     if (dst_fmt) {
         dst_color.transfer = PL_COLOR_TRC_LINEAR;
     } else {
-        dst_fmt = placebo_rgba16_format(gpu);
+        int want_16bit = !placebo_request_downloads(requested) || requested == mlt_image_rgba64
+                         || requested == mlt_image_yuv422p16 || requested == mlt_image_yuv420p10
+                         || requested == mlt_image_yuv444p10;
+        dst_fmt = want_16bit ? placebo_rgba16_format(gpu) : rgba_fmt;
         if (!dst_fmt)
             dst_fmt = rgba_fmt;
-        enum pl_color_transfer output_trc = placebo_frame_output_transfer(frame);
         if (pl_color_transfer_is_hdr(output_trc)) {
             out_trc = mlt_image_color_trc_id(mlt_properties_get(frame_props, "consumer.color_trc"));
             dst_color.transfer = output_trc;
@@ -157,7 +165,8 @@ static int filter_get_image(mlt_frame frame,
 #if PL_API_VER >= 311
     color_map.tone_constants.spline_contrast = contrast;
 #else
-    (void) contrast;
+    if (tm_func == &pl_tone_map_spline)
+        color_map.tone_mapping_param = contrast;
 #endif
 #if PL_API_VER >= 300
     color_map.gamut_expansion = gamut_expansion != 0;
