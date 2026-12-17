@@ -204,6 +204,8 @@ static int get_image(mlt_frame frame,
     auto producer = static_cast<mlt_producer>(mlt_frame_pop_service(frame));
     auto glax = static_cast<Glaxnimate *>(producer->child);
 
+    mlt_service_lock(MLT_PRODUCER_SERVICE(producer));
+
     if (mlt_properties_get_int(glax->properties(), "refresh")) {
         mlt_properties_clear(glax->properties(), "refresh");
         glax->open(mlt_properties_get(glax->properties(), "resource"));
@@ -212,7 +214,9 @@ static int get_image(mlt_frame frame,
         }
     }
 
-    return glax->getImage(frame, buffer, format, width, height, writable);
+    int error = glax->getImage(frame, buffer, format, width, height, writable);
+    mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+    return error;
 }
 
 static int get_frame(mlt_producer producer, mlt_frame_ptr frame, int index)
