@@ -210,7 +210,8 @@ int placebo_map_vulkan_image(pl_gpu gpu, const uint8_t *bytes, struct pl_frame *
     int i;
     static int logged;
 
-    if (!gpu || !image || !out || image->nb_planes < 1 || !pl_vulkan_get(gpu))
+    if (!gpu || !image || !out || image->nb_planes < 1 || image->nb_planes > MLT_VULKAN_MAX_PLANES
+        || !pl_vulkan_get(gpu))
         return 0;
     state = calloc(1, sizeof(*state));
     if (!state)

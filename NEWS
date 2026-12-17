@@ -68,6 +68,8 @@ Modules
   - Fixed `ladspa` control parameters so `melt -query` names match the
     properties the filter reads. Plugins whose audio ports come before the
     controls no longer apply the wrong control or ignore a default of 0.
+  - Fixed `timeremap` with Vulkan and private GPU images. Nearest mode copies
+    the image, and blend mode averages pixels.
 
 
 Version 7.42.0

@@ -121,6 +121,42 @@ static void change_movit_format(mlt_frame frame, mlt_frame src_frame, mlt_image_
     }
 }
 
+static void pass_image_metadata(mlt_frame frame, mlt_frame src)
+{
+    mlt_properties_pass_list(MLT_FRAME_PROPERTIES(frame),
+                             MLT_FRAME_PROPERTIES(src),
+                             "colorspace color_primaries color_trc full_range");
+    mlt_frame_merge_convert_image(frame, src);
+}
+
+static int image_needs_clone(mlt_image_format format)
+{
+    // The image pointer is an owned Vulkan or private resource, not pixels.
+    // movit and opengl_texture keep the historical format-sized copy.
+    return format == mlt_image_vulkan || format == mlt_image_private;
+}
+
+static void change_gpu_blend_format(mlt_frame frame, mlt_frame src_frame, mlt_image_format *format)
+{
+    mlt_properties frame_props = MLT_FRAME_PROPERTIES(frame);
+    mlt_color_trc internal_trc;
+    mlt_color_trc consumer_trc;
+
+    // Movit renders to pixels here. Any other GPU image is averaged as rgba64
+    // in linear or HDR, and as rgba otherwise.
+    change_movit_format(frame, src_frame, format);
+    if (!mlt_image_format_is_gpu(*format))
+        return;
+
+    internal_trc = mlt_image_color_trc_id(mlt_properties_get(frame_props, "consumer.mlt_color_trc"));
+    consumer_trc = mlt_image_color_trc_id(mlt_properties_get(frame_props, "consumer.color_trc"));
+    if (internal_trc == mlt_color_trc_linear || consumer_trc == mlt_color_trc_linear
+        || consumer_trc == mlt_color_trc_arib_std_b67 || consumer_trc == mlt_color_trc_smpte2084)
+        *format = mlt_image_rgba64;
+    else
+        *format = mlt_image_rgba;
+}
+
 static int link_get_audio(mlt_frame frame,
                           void **audio,
                           mlt_audio_format *format,
@@ -371,10 +407,12 @@ static int link_get_image_blend(mlt_frame frame,
     char key[19];
     sprintf(key, "%d", in_frame_pos);
     mlt_frame src_frame = mlt_properties_get_data(unique_properties, key, NULL);
+    mlt_frame last_src_frame = NULL;
 
+    // Hold the lock through the average. The next output frame can reuse the
+    // last source frame and replace its image once this lock is dropped.
+    mlt_service_lock(MLT_LINK_SERVICE(self));
     while (src_frame && image_count < MAX_BLEND_IMAGES) {
-        mlt_service_lock(MLT_LINK_SERVICE(self));
-
         mlt_properties_pass_list(MLT_FRAME_PROPERTIES(src_frame),
                                  MLT_FRAME_PROPERTIES(frame),
                                  "crop.left crop.right crop.top crop.bottom crop.original_width "
@@ -383,7 +421,7 @@ static int link_get_image_blend(mlt_frame frame,
                             MLT_FRAME_PROPERTIES(frame),
                             "consumer.");
 
-        change_movit_format(frame, src_frame, format);
+        change_gpu_blend_format(frame, src_frame, format);
 
         int error = mlt_frame_get_image(src_frame,
                                         &images[image_count],
@@ -391,9 +429,15 @@ static int link_get_image_blend(mlt_frame frame,
                                         &requested_width,
                                         &requested_height,
                                         0);
-        mlt_service_unlock(MLT_LINK_SERVICE(self));
-        if (error) {
+        if (error || !images[image_count]) {
             mlt_log_error(MLT_LINK_SERVICE(self), "Failed to get image %s\n", key);
+            break;
+        }
+        if (mlt_image_format_is_gpu(*format)) {
+            mlt_log_error(MLT_LINK_SERVICE(self),
+                          "Cannot blend GPU image format %s\n",
+                          mlt_image_format_name(*format));
+            image_count = 0;
             break;
         }
         if (*width != requested_width || *height != requested_height) {
@@ -406,6 +450,7 @@ static int link_get_image_blend(mlt_frame frame,
                           *height);
             break;
         }
+        last_src_frame = src_frame;
         image_count++;
         in_frame_pos++;
         sprintf(key, "%d", in_frame_pos);
@@ -418,45 +463,38 @@ static int link_get_image_blend(mlt_frame frame,
     }
 
     if (image_count <= 0) {
+        mlt_service_unlock(MLT_LINK_SERVICE(self));
         mlt_log_error(MLT_LINK_SERVICE(self), "No images to blend\n");
         return 1;
     }
 
-    // Sum all the images into one image with 16 bit components
     int size = mlt_image_format_size(*format, *width, *height, NULL);
     *image = mlt_pool_alloc(size);
-    int s = 0;
     if (*format == mlt_image_rgba64) {
+        int count = size / (int) sizeof(uint16_t);
         uint16_t *p = (uint16_t *) *image;
-        size /= 2;
-        for (s = 0; s < size; s++) {
+        for (int s = 0; s < count; s++) {
             int32_t sum = 0;
-            for (int i = 0; i < image_count; i++) {
-                uint16_t *image16 = (uint16_t *) images[i];
-                sum += image16[s];
-            }
+            for (int i = 0; i < image_count; i++)
+                sum += ((const uint16_t *) images[i])[s];
             p[s] = sum / image_count;
         }
     } else {
         uint8_t *p = *image;
-        for (s = 0; s < size; s++) {
+        for (int s = 0; s < size; s++) {
             int16_t sum = 0;
-            int i = 0;
-            for (i = 0; i < image_count; i++) {
-                sum += *(images[i]);
-                images[i]++;
-            }
-            *p = sum / image_count;
-            p++;
+            for (int i = 0; i < image_count; i++)
+                sum += images[i][s];
+            p[s] = sum / image_count;
         }
     }
     mlt_frame_set_image(frame, *image, size, mlt_pool_release);
     mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "format", *format);
     mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "width", *width);
     mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "height", *height);
-    mlt_properties_pass_list(MLT_FRAME_PROPERTIES(frame),
-                             MLT_FRAME_PROPERTIES(src_frame),
-                             "colorspace color_primaries color_trc full_range");
+    if (last_src_frame)
+        pass_image_metadata(frame, last_src_frame);
+    mlt_service_unlock(MLT_LINK_SERVICE(self));
 
     return 0;
 }
@@ -481,45 +519,100 @@ static int link_get_image_nearest(mlt_frame frame,
     sprintf(key, "%d", in_frame_pos);
 
     mlt_frame src_frame = (mlt_frame) mlt_properties_get_data(unique_properties, key, NULL);
-    if (src_frame) {
-        uint8_t *in_image;
-        mlt_service_lock(MLT_LINK_SERVICE(self));
+    if (!src_frame)
+        return 1;
 
-        mlt_properties_pass_list(MLT_FRAME_PROPERTIES(src_frame),
-                                 MLT_FRAME_PROPERTIES(frame),
-                                 "crop.left crop.right crop.top crop.bottom crop.original_width "
-                                 "crop.original_height meta.media.width meta.media.height");
-        mlt_properties_copy(MLT_FRAME_PROPERTIES(src_frame),
-                            MLT_FRAME_PROPERTIES(frame),
-                            "consumer.");
+    uint8_t *in_image = NULL;
+    mlt_properties frame_props = MLT_FRAME_PROPERTIES(frame);
+    mlt_properties src_props = MLT_FRAME_PROPERTIES(src_frame);
+    int error;
 
-        change_movit_format(frame, src_frame, format);
+    mlt_service_lock(MLT_LINK_SERVICE(self));
 
-        int error = mlt_frame_get_image(src_frame, &in_image, format, width, height, 0);
-        mlt_service_unlock(MLT_LINK_SERVICE(self));
-        if (!error) {
-            int size = mlt_image_format_size(*format, *width, *height, NULL);
-            *image = mlt_pool_alloc(size);
-            memcpy(*image, in_image, size);
-            mlt_frame_set_image(frame, *image, size, mlt_pool_release);
-            mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "format", *format);
-            mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "width", *width);
-            mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "height", *height);
-            mlt_properties_pass_list(MLT_FRAME_PROPERTIES(frame),
-                                     MLT_FRAME_PROPERTIES(src_frame),
-                                     "colorspace color_primaries color_trc full_range");
-            uint8_t *in_alpha = mlt_frame_get_alpha(src_frame);
-            if (in_alpha) {
-                size = *width * *height;
-                uint8_t *out_alpha = mlt_pool_alloc(size);
-                memcpy(out_alpha, in_alpha, size);
-                mlt_frame_set_alpha(frame, out_alpha, size, mlt_pool_release);
-            };
-            return 0;
-        }
+    mlt_properties_pass_list(src_props,
+                             frame_props,
+                             "crop.left crop.right crop.top crop.bottom crop.original_width "
+                             "crop.original_height meta.media.width meta.media.height");
+    mlt_properties_copy(src_props, frame_props, "consumer.");
+
+    change_movit_format(frame, src_frame, format);
+
+    // A private-image request is a count on the output frame. The reused
+    // source frame must see it for this pull and get its own value back.
+    int prev_placebo_requested = mlt_properties_get_int(src_props, "_placebo_requested");
+    int forward_placebo_requested = (*format == mlt_image_private)
+                                    && mlt_properties_get_int(frame_props, "_placebo_requested")
+                                           > 0;
+    if (forward_placebo_requested) {
+        mlt_properties_set_int(src_props,
+                               "_placebo_requested",
+                               mlt_properties_get_int(frame_props, "_placebo_requested"));
     }
 
-    return 1;
+    error = mlt_frame_get_image(src_frame, &in_image, format, width, height, 0);
+    if (forward_placebo_requested)
+        mlt_properties_set_int(src_props, "_placebo_requested", prev_placebo_requested);
+
+    if (!error && image_needs_clone(*format)) {
+        mlt_frame clone = mlt_frame_clone_image(src_frame, 1);
+        mlt_properties clone_props = clone ? MLT_FRAME_PROPERTIES(clone) : NULL;
+        uint8_t *cloned_image = clone_props ? mlt_properties_get_data(clone_props, "image", NULL)
+                                            : NULL;
+        mlt_image_format cloned_format = clone_props ? mlt_properties_get_int(clone_props, "format")
+                                                     : mlt_image_invalid;
+        if (!cloned_image || !image_needs_clone(cloned_format)) {
+            mlt_log_error(MLT_LINK_SERVICE(self),
+                          "Failed to clone GPU image format %s\n",
+                          mlt_image_format_name(*format));
+            mlt_frame_close(clone);
+            error = 1;
+        } else {
+            *image = cloned_image;
+            *format = cloned_format;
+            *width = mlt_properties_get_int(clone_props, "width");
+            *height = mlt_properties_get_int(clone_props, "height");
+            // The clone owns the image. Keep it alive with this output frame.
+            mlt_properties_set_data(unique_properties,
+                                    "_timeremap_image",
+                                    clone,
+                                    0,
+                                    (mlt_destructor) mlt_frame_close,
+                                    NULL);
+            mlt_frame_set_image(frame, *image, 0, NULL);
+            mlt_properties_set_int(frame_props, "format", *format);
+            mlt_properties_set_int(frame_props, "width", *width);
+            mlt_properties_set_int(frame_props, "height", *height);
+            if (*format == mlt_image_private)
+                mlt_properties_set(frame_props,
+                                   "mlt_image_private",
+                                   mlt_properties_get(clone_props, "mlt_image_private"));
+            else
+                mlt_properties_clear(frame_props, "mlt_image_private");
+            mlt_properties_clear(frame_props, "alpha");
+            pass_image_metadata(frame, clone);
+        }
+    } else if (!error && in_image) {
+        int size = mlt_image_format_size(*format, *width, *height, NULL);
+        *image = mlt_pool_alloc(size);
+        memcpy(*image, in_image, size);
+        mlt_frame_set_image(frame, *image, size, mlt_pool_release);
+        mlt_properties_set_int(frame_props, "format", *format);
+        mlt_properties_set_int(frame_props, "width", *width);
+        mlt_properties_set_int(frame_props, "height", *height);
+        uint8_t *in_alpha = mlt_frame_get_alpha(src_frame);
+        if (in_alpha) {
+            int alpha_size = *width * *height;
+            uint8_t *out_alpha = mlt_pool_alloc(alpha_size);
+            memcpy(out_alpha, in_alpha, alpha_size);
+            mlt_frame_set_alpha(frame, out_alpha, alpha_size, mlt_pool_release);
+        }
+        pass_image_metadata(frame, src_frame);
+    } else if (!error) {
+        error = 1;
+    }
+
+    mlt_service_unlock(MLT_LINK_SERVICE(self));
+    return error;
 }
 
 static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)

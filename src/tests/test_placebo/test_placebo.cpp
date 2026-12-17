@@ -1178,6 +1178,170 @@ private Q_SLOTS:
         }
     }
 
+    // timeremap nearest mode must deep-clone GPU frames rather than memcpy'ing
+    // sizeof(void*) bytes of the mlt_vulkan_image struct. Slow motion (0.5x)
+    // also exercises reusing the same source frame across multiple output frames.
+    void TimeremapNearestVulkan()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        Chain chain(profile, "color:0xff0000ff");
+        QVERIFY(chain.is_valid());
+        chain.attach_normalizers();
+
+        Link remap("timeremap");
+        QVERIFY(remap.is_valid());
+        remap.set("speed_map", "0=0.5");
+        remap.set("image_mode", "nearest");
+        QCOMPARE(chain.attach(remap), 0);
+
+        std::unique_ptr<Frame> frame0(chain.get_frame());
+        std::unique_ptr<Frame> frame1(chain.get_frame());
+        QVERIFY(frame0 && frame0->is_valid());
+        QVERIFY(frame1 && frame1->is_valid());
+
+        for (Frame *f : {frame0.get(), frame1.get()}) {
+            f->set("consumer.mlt_color_trc", "linear");
+            f->set("consumer.color_trc", "bt709");
+        }
+
+        mlt_image_format fmt0 = mlt_image_vulkan;
+        int w0 = 32, h0 = 32;
+        uint8_t *img0 = frame0->get_image(fmt0, w0, h0);
+        QVERIFY(img0 != nullptr);
+        QCOMPARE(fmt0, mlt_image_vulkan);
+        QCOMPARE(w0, 32);
+        QCOMPARE(h0, 32);
+
+        mlt_image_format fmt1 = mlt_image_vulkan;
+        int w1 = 32, h1 = 32;
+        uint8_t *img1 = frame1->get_image(fmt1, w1, h1);
+        QVERIFY(img1 != nullptr);
+        QCOMPARE(fmt1, mlt_image_vulkan);
+        QCOMPARE(w1, 32);
+        QCOMPARE(h1, 32);
+        QVERIFY(img0 != img1);
+
+        auto *vk0 = reinterpret_cast<mlt_vulkan_image *>(img0);
+        auto *vk1 = reinterpret_cast<mlt_vulkan_image *>(img1);
+        for (const mlt_vulkan_image *vk : {vk0, vk1}) {
+            QCOMPARE(vk->width, 32);
+            QCOMPARE(vk->height, 32);
+            QCOMPARE(vk->crop_left, 0);
+            QCOMPARE(vk->crop_top, 0);
+            QCOMPARE(vk->crop_right, 0);
+            QCOMPARE(vk->crop_bottom, 0);
+            QVERIFY(vk->nb_planes >= 1 && vk->nb_planes <= MLT_VULKAN_MAX_PLANES);
+            QVERIFY(vk->planes[0].image != 0);
+        }
+
+        // Downloading frame0 to CPU must not invalidate frame1's Vulkan image.
+        QCOMPARE(centerChannel(*frame0, 32, 32), 0);
+        QCOMPARE(centerChannel(*frame1, 32, 32), 0);
+    }
+
+    // timeremap blend mode with speed > 1x must pull CPU pixels to average and
+    // re-upload cleanly when the caller requests a Vulkan image in LinearVulkan.
+    void TimeremapBlendVulkan()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        Chain chain(profile, "color:0x00ff00ff");
+        QVERIFY(chain.is_valid());
+        chain.attach_normalizers();
+
+        Link remap("timeremap");
+        QVERIFY(remap.is_valid());
+        remap.set("speed_map", "0=2.0");
+        remap.set("image_mode", "blend");
+        QCOMPARE(chain.attach(remap), 0);
+
+        std::unique_ptr<Frame> frame(chain.get_frame());
+        QVERIFY(frame && frame->is_valid());
+        frame->set("consumer.mlt_color_trc", "linear");
+        frame->set("consumer.color_trc", "bt709");
+
+        mlt_image_format fmt = mlt_image_vulkan;
+        int w = 32, h = 32;
+        uint8_t *img = frame->get_image(fmt, w, h);
+        QVERIFY(img != nullptr);
+        QCOMPARE(fmt, mlt_image_vulkan);
+        QCOMPARE(w, 32);
+        QCOMPARE(h, 32);
+
+        auto *vk = reinterpret_cast<mlt_vulkan_image *>(img);
+        QCOMPARE(vk->width, 32);
+        QCOMPARE(vk->height, 32);
+        QCOMPARE(vk->crop_left, 0);
+        QCOMPARE(vk->crop_top, 0);
+        QCOMPARE(vk->crop_right, 0);
+        QCOMPARE(vk->crop_bottom, 0);
+        QVERIFY(vk->nb_planes >= 1 && vk->nb_planes <= MLT_VULKAN_MAX_PLANES);
+        QVERIFY(vk->planes[0].image != 0);
+
+        QCOMPARE(centerChannel(*frame, 32, 32), 1);
+
+        // The averaged buffer is rgba64 bytes. A later clone uses this size.
+        std::unique_ptr<Frame> deep(chain.get_frame());
+        QVERIFY(deep && deep->is_valid());
+        deep->set("consumer.mlt_color_trc", "linear");
+        deep->set("consumer.color_trc", "bt709");
+        mlt_image_format fmt64 = mlt_image_rgba64;
+        int w64 = 32;
+        int h64 = 32;
+        uint8_t *img64 = deep->get_image(fmt64, w64, h64);
+        QVERIFY(img64 != nullptr);
+        QCOMPARE(fmt64, mlt_image_rgba64);
+        int stored = 0;
+        QCOMPARE(mlt_properties_get_data(MLT_FRAME_PROPERTIES(deep->get_frame()), "image", &stored),
+                 (void *) img64);
+        QCOMPARE(stored, w64 * h64 * 8);
+    }
+
+    // A downstream placebo filter attached after timeremap must receive a valid
+    // GPU image both for Vulkan preview and CPU export requests.
+    void TimeremapDownstreamPlaceboFilter()
+    {
+        if (!mlt_properties_get_data(mlt_global_properties(), "placebo.vulkan", nullptr))
+            QSKIP("The published placebo backend is not Vulkan");
+
+        Chain chain(profile, "color:0x0000ffff");
+        QVERIFY(chain.is_valid());
+        chain.attach_normalizers();
+
+        Link remap("timeremap");
+        QVERIFY(remap.is_valid());
+        remap.set("speed_map", "0=1.0");
+        QCOMPARE(chain.attach(remap), 0);
+
+        for (mlt_image_format reqFmt : {mlt_image_vulkan, mlt_image_rgba}) {
+            std::unique_ptr<Frame> frame(chain.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            frame->set("consumer.mlt_color_trc", "linear");
+            frame->set("consumer.color_trc", "bt709");
+            renderer->process(*frame);
+
+            mlt_image_format fmt = reqFmt;
+            int w = 32, h = 32;
+            uint8_t *img = frame->get_image(fmt, w, h);
+            QVERIFY(img != nullptr);
+            QCOMPARE(fmt, reqFmt);
+            if (reqFmt == mlt_image_vulkan) {
+                auto *vk = reinterpret_cast<mlt_vulkan_image *>(img);
+                QCOMPARE(vk->width, 32);
+                QCOMPARE(vk->height, 32);
+                QVERIFY(vk->nb_planes >= 1 && vk->nb_planes <= MLT_VULKAN_MAX_PLANES);
+                QCOMPARE(centerChannel(*frame, 32, 32), 2);
+            } else {
+                const uint8_t *center = img + 4 * (16 * 32 + 16);
+                QVERIFY(center[2] > 200);
+                QVERIFY(center[0] < 40 && center[1] < 40);
+            }
+        }
+    }
+
 private:
     // The HDR transfers the linear tests run for.
     static void addHdrTransfers()
