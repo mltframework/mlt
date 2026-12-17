@@ -1,0 +1,46 @@
+/*
+ * Copyright (C) 2026 Meltytech, LLC
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with consumer library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+ */
+
+#include <QtTest>
+
+#include <framework/mlt.h>
+
+class TestProfile : public QObject
+{
+    Q_OBJECT
+
+private Q_SLOTS:
+    void CloneWithoutDescription()
+    {
+        mlt_profile profile = mlt_profile_load_string("width=646\n"
+                                                      "height=363\n"
+                                                      "frame_rate_num=30\n"
+                                                      "frame_rate_den=1\n");
+        QVERIFY(profile->description == nullptr);
+        mlt_profile clone = mlt_profile_clone(profile);
+        QVERIFY(clone->description == nullptr);
+        QCOMPARE(clone->width, 646);
+        QCOMPARE(clone->height, 363);
+        mlt_profile_close(clone);
+        mlt_profile_close(profile);
+    }
+};
+
+QTEST_APPLESS_MAIN(TestProfile)
+
+#include "test_profile.moc"

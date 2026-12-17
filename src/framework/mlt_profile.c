@@ -315,7 +315,7 @@ mlt_profile mlt_profile_clone(mlt_profile profile)
         clone = calloc(1, sizeof(*profile));
         if (clone) {
             memcpy(clone, profile, sizeof(*profile));
-            clone->description = strdup(profile->description);
+            clone->description = profile->description ? strdup(profile->description) : NULL;
         }
     }
     return clone;
