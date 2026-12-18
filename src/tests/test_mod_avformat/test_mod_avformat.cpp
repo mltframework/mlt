@@ -1147,6 +1147,52 @@ private Q_SLOTS:
         QCOMPARE(mlt_image_colorspace_id(frame->get("colorspace")), mlt_colorspace_bt709);
         QCOMPARE(mlt_image_color_pri_id(frame->get("color_primaries")), mlt_color_pri_bt2020);
     }
+
+    // Closing the last frame of a closed producer must not access the producer. This is
+    // only certain to fail under a memory checker.
+    void FrameOutlivesProducer()
+    {
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        if (ffmpeg.isEmpty())
+            QSKIP("ffmpeg is required to generate the test clip");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString clipPath = dir.filePath("clip.mkv");
+        QProcess enc;
+        enc.start(ffmpeg,
+                  {"-y",
+                   "-v",
+                   "error",
+                   "-f",
+                   "lavfi",
+                   "-i",
+                   "testsrc2=size=64x64:rate=25:duration=1",
+                   "-c:v",
+                   "ffv1",
+                   clipPath});
+        QVERIFY(enc.waitForFinished(15000));
+        const QByteArray encError = enc.readAllStandardError();
+        if (encError.contains("Unknown encoder"))
+            QSKIP(encError.constData());
+        QVERIFY2(enc.exitCode() == 0, encError.constData());
+
+        Profile profile("atsc_720p_25");
+        QScopedPointer<Frame> oldFrame;
+        for (int i = 0; i < 10; ++i) {
+            QScopedPointer<Producer> producer(
+                new Producer(profile, "avformat", clipPath.toUtf8().constData()));
+            QVERIFY(producer->is_valid());
+            QScopedPointer<Frame> frame(producer->get_frame());
+            QVERIFY(frame && frame->is_valid());
+            producer.reset();
+            // Close the frame of the previous producer while this one is in use.
+            oldFrame.reset();
+            mlt_image_format format = mlt_image_rgb;
+            int w = 64, h = 64;
+            QVERIFY(frame->get_image(format, w, h));
+            oldFrame.swap(frame);
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(TestModAvformat)

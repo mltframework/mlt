@@ -3,7 +3,7 @@
  * \brief least recently used cache
  * \see mlt_profile_s
  *
- * Copyright (C) 2007-2023 Meltytech, LLC
+ * Copyright (C) 2007-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -86,13 +86,12 @@ struct mlt_cache_s
     void **current; /**< pointer to the current array of pointers */
     void *A[MAX_CACHE_SIZE];
     void *B[MAX_CACHE_SIZE];
-    pthread_mutex_t mutex;  /**< a mutex to prevent multi-threaded race conditions */
-    mlt_properties active;  /**< a list of cache items some of which may no longer
-	                            be in \p current but to which there are
-	                            outstanding references */
-    mlt_properties garbage; /**< a list cache items pending release. A cache item
-	                            is copied to this list when it is updated but there
-	                            are outstanding references to the old data object. */
+    pthread_mutex_t mutex; /**< a mutex to prevent multi-threaded race conditions */
+    mlt_properties active; /**< a list of cache items by the address of their object, some
+	                            of which may no longer be in \p current but to which there
+	                            are outstanding references. An item whose object was purged
+	                            or got new data is not in this list: it belongs to the
+	                            holders of its references, and the last one frees it. */
 };
 
 /** Get the data pointer from the cache item.
@@ -110,67 +109,83 @@ void *mlt_cache_item_data(mlt_cache_item item, int *size)
     return item ? item->data : NULL;
 }
 
-/** Close a cache item given its parent object pointer.
+/** Get the cache item of an object, also when it is no longer in the current array.
  *
  * \private \memberof mlt_cache_s
  * \param cache a cache
  * \param object the object to which the data object belongs
- * \param data the data object, which might be in the garbage list (optional)
+ * \return the cache item or NULL
  */
 
-static void cache_object_close(mlt_cache cache, void *object, void *data)
+static mlt_cache_item find_item(mlt_cache cache, void *object)
 {
     char key[19];
+    sprintf(key, "%p", object);
+    return mlt_properties_get_data(cache->active, key, NULL);
+}
 
+/** Remove a cache item from the active list without releasing it.
+ *
+ * \private \memberof mlt_cache_s
+ * \param item a cache item that is in the active list
+ */
+
+static void detach_item(mlt_cache_item item)
+{
+    char key[19];
+    sprintf(key, "%p", item->object);
+    // The list does not own its items: this only forgets the pointer.
+    mlt_properties_set_data(item->cache->active, key, NULL, 0, NULL, NULL);
+}
+
+/** Release a reference on a cache item.
+ *
+ * The data object and the item are destroyed with the last reference. References
+ * are counted on the item itself and not looked up by the address of its object
+ * because, while someone still holds one, the object may have been closed and
+ * another one, with its own data, may have been created at the same address.
+ *
+ * \private \memberof mlt_cache_s
+ * \param item a cache item
+ */
+
+static void release_item(mlt_cache_item item)
+{
+    mlt_log(NULL,
+            MLT_LOG_DEBUG,
+            "%s: item %p object %p data %p refcount %d\n",
+            __FUNCTION__,
+            item,
+            item->object,
+            item->data,
+            item->refcount);
+    if (--item->refcount <= 0) {
+        if (find_item(item->cache, item->object) == item)
+            detach_item(item);
+        if (item->destructor)
+            item->destructor(item->data);
+        free(item);
+    }
+}
+
+/** Release the reference the cache holds on an object's data.
+ *
+ * \private \memberof mlt_cache_s
+ * \param cache a cache
+ * \param object the object to which the data object belongs
+ */
+
+static void cache_object_close(mlt_cache cache, void *object)
+{
     if (cache->is_frames) {
         // Frame caches are easy - just close the object as mlt_frame.
         mlt_frame_close(object);
         return;
     }
 
-    // Fetch the cache item from the active list by its owner's address
-    sprintf(key, "%p", object);
-    mlt_cache_item item = mlt_properties_get_data(cache->active, key, NULL);
-    if (item) {
-        mlt_log(NULL,
-                MLT_LOG_DEBUG,
-                "%s: item %p object %p data %p refcount %d\n",
-                __FUNCTION__,
-                item,
-                item->object,
-                item->data,
-                item->refcount);
-        if (item->destructor && --item->refcount <= 0) {
-            // Destroy the data object
-            item->destructor(item->data);
-            item->data = NULL;
-            item->destructor = NULL;
-            // Do not dispose of the cache item because it could likely be used
-            // again.
-        }
-    }
-
-    // Fetch the cache item from the garbage collection by its data address
-    if (data) {
-        sprintf(key, "%p", data);
-        item = mlt_properties_get_data(cache->garbage, key, NULL);
-        if (item) {
-            mlt_log(NULL,
-                    MLT_LOG_DEBUG,
-                    "collecting garbage item %p object %p data %p refcount %d\n",
-                    item,
-                    item->object,
-                    item->data,
-                    item->refcount);
-            if (item->destructor && --item->refcount <= 0) {
-                item->destructor(item->data);
-                item->data = NULL;
-                item->destructor = NULL;
-                // We do not need the garbage-collected cache item
-                mlt_properties_set_data(cache->garbage, key, NULL, 0, NULL, NULL);
-            }
-        }
-    }
+    mlt_cache_item item = find_item(cache, object);
+    if (item)
+        release_item(item);
 }
 
 /** Close a cache item.
@@ -185,9 +200,11 @@ static void cache_object_close(mlt_cache cache, void *object, void *data)
 void mlt_cache_item_close(mlt_cache_item item)
 {
     if (item) {
-        pthread_mutex_lock(&item->cache->mutex);
-        cache_object_close(item->cache, item->object, item->data);
-        pthread_mutex_unlock(&item->cache->mutex);
+        // The item may be freed here
+        mlt_cache cache = item->cache;
+        pthread_mutex_lock(&cache->mutex);
+        release_item(item);
+        pthread_mutex_unlock(&cache->mutex);
     }
 }
 
@@ -206,7 +223,6 @@ mlt_cache mlt_cache_init()
         result->current = result->A;
         pthread_mutex_init(&result->mutex, NULL);
         result->active = mlt_properties_new();
-        result->garbage = mlt_properties_new();
     }
     return result;
 }
@@ -250,10 +266,9 @@ void mlt_cache_close(mlt_cache cache)
         while (cache->count--) {
             void *object = cache->current[cache->count];
             mlt_log(NULL, MLT_LOG_DEBUG, "%s: %d = %p\n", __FUNCTION__, cache->count, object);
-            cache_object_close(cache, object, NULL);
+            cache_object_close(cache, object);
         }
         mlt_properties_close(cache->active);
-        mlt_properties_close(cache->garbage);
         pthread_mutex_destroy(&cache->mutex);
         free(cache);
     }
@@ -279,13 +294,19 @@ void mlt_cache_purge(mlt_cache cache, void *object)
             void *o = cache->current[i];
 
             if (o == object) {
-                cache_object_close(cache, o, NULL);
+                cache_object_close(cache, o);
             } else {
                 alt[j++] = o;
             }
         }
         cache->count = j;
         cache->current = alt;
+
+        // The object is going away: its address must not lead to this data anymore,
+        // even if someone still holds a reference.
+        mlt_cache_item item = find_item(cache, object);
+        if (item)
+            detach_item(item);
     }
     pthread_mutex_unlock(&cache->mutex);
 }
@@ -359,7 +380,7 @@ void mlt_cache_put(mlt_cache cache, void *object, void *data, int size, mlt_dest
     // add the object to the cache
     if (hit) {
         // release the old data
-        cache_object_close(cache, *hit, NULL);
+        cache_object_close(cache, *hit);
         // the MRU end gets the updated data
         hit = &alt[cache->count - 1];
     } else if (cache->count < cache->size) {
@@ -367,7 +388,7 @@ void mlt_cache_put(mlt_cache cache, void *object, void *data, int size, mlt_dest
         hit = &alt[cache->count++];
     } else {
         // release the entry at the LRU end
-        cache_object_close(cache, cache->current[0], NULL);
+        cache_object_close(cache, cache->current[0]);
 
         // The MRU end gets the new item
         hit = &alt[cache->count - 1];
@@ -381,40 +402,24 @@ void mlt_cache_put(mlt_cache cache, void *object, void *data, int size, mlt_dest
             object,
             data);
 
-    // Fetch the cache item
-    char key[19];
-    sprintf(key, "%p", object);
-    mlt_cache_item item = mlt_properties_get_data(cache->active, key, NULL);
-    if (!item) {
-        item = calloc(1, sizeof(mlt_cache_item_s));
-        if (item)
-            mlt_properties_set_data(cache->active, key, item, 0, free, NULL);
-    }
-    if (item) {
-        // If updating the cache item but not all references are released
-        // copy the item to the garbage collection.
-        if (item->refcount > 0 && item->data) {
-            mlt_cache_item orphan = calloc(1, sizeof(mlt_cache_item_s));
-            if (orphan) {
-                mlt_log(NULL,
-                        MLT_LOG_DEBUG,
-                        "adding to garbage collection object %p data %p\n",
-                        item->object,
-                        item->data);
-                *orphan = *item;
-                sprintf(key, "%p", orphan->data);
-                // We store in the garbage collection by data address, not the owner's!
-                mlt_properties_set_data(cache->garbage, key, orphan, 0, free, NULL);
-            }
-        }
+    // Whoever still holds a reference on the old data keeps its item.
+    mlt_cache_item item = find_item(cache, object);
+    if (item)
+        detach_item(item);
 
-        // Set/update the cache item
+    // The new data always gets an item of its own.
+    item = calloc(1, sizeof(mlt_cache_item_s));
+    if (item) {
         item->cache = cache;
         item->object = object;
         item->data = data;
         item->size = size;
         item->destructor = destructor;
         item->refcount = 1;
+
+        char key[19];
+        sprintf(key, "%p", object);
+        mlt_properties_set_data(cache->active, key, item, 0, NULL, NULL);
     }
 
     // swap the current array
@@ -440,24 +445,22 @@ mlt_cache_item mlt_cache_get(mlt_cache cache, void *object)
     if (hit) {
         // copy the hit to the MRU end
         alt[cache->count - 1] = *hit;
-        hit = &alt[cache->count - 1];
-
-        char key[19];
-        sprintf(key, "%p", *hit);
-        result = mlt_properties_get_data(cache->active, key, NULL);
-        if (result && result->data) {
-            result->refcount++;
-            mlt_log(NULL,
-                    MLT_LOG_DEBUG,
-                    "%s: get %d = %p, %p\n",
-                    __FUNCTION__,
-                    cache->count - 1,
-                    *hit,
-                    result->data);
-        }
 
         // swap the current array
         cache->current = alt;
+    }
+
+    // Without a hit the data may have been flushed and still be in use
+    result = find_item(cache, object);
+    if (result) {
+        result->refcount++;
+        mlt_log(NULL,
+                MLT_LOG_DEBUG,
+                "%s: get %d = %p, %p\n",
+                __FUNCTION__,
+                cache->count - 1,
+                object,
+                result->data);
     }
     pthread_mutex_unlock(&cache->mutex);
 
