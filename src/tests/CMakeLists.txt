@@ -92,6 +92,11 @@ if(MOD_QT6)
       "${CMAKE_SOURCE_DIR}/src/modules/qt/gps_parser.h"
       "${CMAKE_SOURCE_DIR}/src/modules/qt/gps_parser.cpp"
   )
+  add_qt_test(TEST_NAME qtcrop)
+  set_property(
+    TEST "QtTest:qtcrop"
+    APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+  )
 endif()
 
 

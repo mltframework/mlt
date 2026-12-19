@@ -1,0 +1,191 @@
+/*
+ * Copyright (C) 2026 Meltytech, LLC
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, see
+ * <http://www.gnu.org/licenses/>.
+ */
+
+#include <framework/mlt.h>
+#include <mlt++/Mlt.h>
+#include <QtTest>
+
+#include <cstring>
+
+using namespace Mlt;
+
+namespace {
+
+struct AlphaCapture
+{
+    int did = 0;
+    int exists = 0;
+    int value = 0;
+};
+
+struct RgbaSource
+{
+    int width;
+    int height;
+    AlphaCapture *capture;
+};
+
+int rgbaSquare(mlt_frame frame,
+               uint8_t **image,
+               mlt_image_format *format,
+               int *width,
+               int *height,
+               int writable)
+{
+    Q_UNUSED(writable)
+    auto *spec = (RgbaSource *) mlt_properties_get_data(MLT_FRAME_PROPERTIES(frame),
+                                                        "rgba_source",
+                                                        NULL);
+    if (!spec || spec->width < 1 || spec->height < 1)
+        return 1;
+    if (spec->capture) {
+        mlt_properties properties = MLT_FRAME_PROPERTIES(frame);
+        spec->capture->did = 1;
+        spec->capture->exists = mlt_properties_exists(properties, "resize_alpha");
+        spec->capture->value = mlt_properties_get_int(properties, "resize_alpha");
+    }
+    const int size = spec->width * spec->height * 4;
+    uint8_t *buffer = (uint8_t *) mlt_pool_alloc(size);
+    if (!buffer)
+        return 1;
+    memset(buffer, 0, size);
+    mlt_frame_set_image(frame, buffer, size, mlt_pool_release);
+    *image = buffer;
+    *format = mlt_image_rgba;
+    *width = spec->width;
+    *height = spec->height;
+    return 0;
+}
+
+} // namespace
+
+class TestQtCrop : public QObject
+{
+    Q_OBJECT
+
+public:
+    TestQtCrop() { Factory::init(); }
+
+private:
+    // Square transparent picture inside a wider frame, then the real qtcrop filter.
+    // Returns false when qtcrop is not built or the frame cannot be rendered.
+    bool renderInside(int inside, AlphaCapture *capture, uint8_t **image, int *width, int *height)
+    {
+        Profile profile;
+        profile.set_width(32);
+        profile.set_height(16);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(2, 1);
+        profile.set_progressive(1);
+        profile.set_explicit(1);
+
+        mlt_frame frame = mlt_frame_init(NULL);
+        if (!frame)
+            return false;
+        mlt_properties properties = MLT_FRAME_PROPERTIES(frame);
+        mlt_properties_set_int(properties, "meta.media.width", 16);
+        mlt_properties_set_int(properties, "meta.media.height", 16);
+        mlt_properties_set_double(properties, "aspect_ratio", 1.0);
+
+        RgbaSource spec = {16, 16, capture};
+        mlt_properties_set_data(properties, "rgba_source", &spec, 0, NULL, NULL);
+        mlt_frame_push_get_image(frame, rgbaSquare);
+
+        Filter resize(profile, "resize", NULL);
+        if (!resize.is_valid()) {
+            mlt_frame_close(frame);
+            return false;
+        }
+        Filter crop(profile, "qtcrop", NULL);
+        if (!crop.is_valid()) {
+            mlt_frame_close(frame);
+            return false;
+        }
+        crop.set("rect", "25%/25%:50%x50%");
+        crop.set("color", "#ff0000ff");
+        crop.set("inside", inside);
+        mlt_filter_process(resize.get_filter(), frame);
+        mlt_filter_process(crop.get_filter(), frame);
+
+        if (m_heldFrame)
+            mlt_frame_close(m_heldFrame);
+        m_heldFrame = frame;
+
+        mlt_image_format format = mlt_image_rgba;
+        *width = 32;
+        *height = 16;
+        const int error = mlt_frame_get_image(frame, image, &format, width, height, 0);
+        if (error != 0 || format != mlt_image_rgba)
+            return false;
+        return !QTest::currentTestFailed();
+    }
+
+    mlt_frame m_heldFrame = NULL;
+
+private Q_SLOTS:
+    void cleanup()
+    {
+        if (m_heldFrame) {
+            mlt_frame_close(m_heldFrame);
+            m_heldFrame = NULL;
+        }
+    }
+
+    void resizeAlphaIsTransparentOnlyWhenInside()
+    {
+        Profile profile;
+        Filter probe(profile, "qtcrop", NULL);
+        if (!probe.is_valid())
+            QSKIP("qtcrop is unavailable");
+        for (int inside : {0, 1}) {
+            AlphaCapture capture;
+            uint8_t *image = NULL;
+            int width = 0, height = 0;
+            QVERIFY(renderInside(inside, &capture, &image, &width, &height));
+            QVERIFY2(capture.did, "producer get_image did not run");
+            QCOMPARE(capture.exists, 1);
+            QCOMPARE(capture.value, inside ? 0 : 255);
+        }
+    }
+
+    void insideCropDropsOpaqueSideBars()
+    {
+        Profile profile;
+        Filter probe(profile, "qtcrop", NULL);
+        if (!probe.is_valid())
+            QSKIP("qtcrop is unavailable");
+        AlphaCapture capture;
+        uint8_t *image = NULL;
+        int width = 0, height = 0;
+        QVERIFY(renderInside(1, &capture, &image, &width, &height));
+        QVERIFY(image);
+        QCOMPARE(width, 32);
+        QCOMPARE(height, 16);
+        const uint8_t *side = image;
+        const uint8_t *center = image + 4 * (8 * width + 16);
+        QCOMPARE(int(side[3]), 0);
+        QCOMPARE(int(center[0]), 0);
+        QCOMPARE(int(center[1]), 0);
+        QCOMPARE(int(center[2]), 255);
+        QCOMPARE(int(center[3]), 255);
+    }
+};
+
+QTEST_APPLESS_MAIN(TestQtCrop)
+
+#include "test_qtcrop.moc"

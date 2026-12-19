@@ -41,16 +41,18 @@ static int get_image(mlt_frame frame,
     mlt_position length = mlt_filter_get_length2(filter, frame);
     mlt_rect rect = mlt_properties_anim_get_rect(properties, "rect", position, length);
 
-    // Get the current image
+    // Get the current image. Inside keeps pixels outside the shape, so a
+    // source that does not fill the profile must pad with transparent alpha.
+    // The default path still pads with opaque alpha.
+    const bool inside = mlt_properties_get_int(properties, "inside");
     *format = choose_image_format(*format);
-    mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "resize_alpha", 255);
+    mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "resize_alpha", inside ? 0 : 255);
     error = mlt_frame_get_image(frame, image, format, width, height, writable);
 
     if (!error && (*format == mlt_image_rgba || *format == mlt_image_rgba64)) {
         QImage bgImage;
         convert_mlt_to_qimage(*image, &bgImage, *width, *height, *format);
 
-        const bool inside = mlt_properties_get_int(properties, "inside");
         // Only the outside path replaces the frame with the padding color.
         // Inside paints that color into the shape and must keep source pixels,
         // including a fully transparent color producer, everywhere else.

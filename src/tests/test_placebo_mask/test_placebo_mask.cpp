@@ -723,6 +723,94 @@ private Q_SLOTS:
         }
     }
 
+    void PlaceboMatteFillInvertCoverage()
+    {
+        if (!gpuAvailable)
+            QSKIP("No libplacebo GPU available");
+
+        // Fully transparent source: padding fills the rectangle, source alpha stays outside.
+        {
+            Producer producer(profile, "color:#00000000");
+            QVERIFY(producer.is_valid());
+            Filter matte(profile, "placebo.matte");
+            QVERIFY(matte.is_valid());
+            matte.set("shape", "rectangle");
+            matte.set("rect", "25%/25%:50%x50%");
+            matte.set("operation", "fill");
+            matte.set("invert", 1);
+            matte.set("color", "#ff0000ff");
+            matte.set("softness", 0.0);
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            matte.process(*frame);
+            mlt_image_format format = mlt_image_rgba;
+            int width = 32, height = 32;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            QCOMPARE(format, mlt_image_rgba);
+            expectColor(pixelAt(image, width, 16, 16), {0, 0, 255, 255}, 8, "invert fill center");
+            expectColor(pixelAt(image, width, 1, 1), {0, 0, 0, 0}, 8, "invert fill outside");
+        }
+
+        // Partially transparent red: outside keeps that alpha instead of the padding.
+        {
+            Producer producer(profile, "color:#80ff0000");
+            QVERIFY(producer.is_valid());
+            Filter matte(profile, "placebo.matte");
+            QVERIFY(matte.is_valid());
+            matte.set("shape", "rectangle");
+            matte.set("rect", "25%/25%:50%x50%");
+            matte.set("operation", "fill");
+            matte.set("invert", 1);
+            matte.set("color", "#ff0000ff");
+            matte.set("softness", 0.0);
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            matte.process(*frame);
+            mlt_image_format format = mlt_image_rgba;
+            int width = 32, height = 32;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            expectColor(pixelAt(image, width, 16, 16), {0, 0, 255, 255}, 8, "partial center");
+            Pixel outside = pixelAt(image, width, 1, 1);
+            QVERIFY2(qAbs(outside.a - 128) <= 12,
+                     qPrintable(QString("partial outside alpha %1").arg(outside.a)));
+            QVERIFY(outside.r > outside.b);
+        }
+
+        // Feathered circle on a transparent source is not a hard overwrite at the edge.
+        {
+            Producer producer(profile, "color:#00000000");
+            QVERIFY(producer.is_valid());
+            Filter matte(profile, "placebo.matte", "circle");
+            QVERIFY(matte.is_valid());
+            matte.set("radius", 0.35);
+            matte.set("operation", "fill");
+            matte.set("invert", 1);
+            matte.set("color", "#ff0000ff");
+            matte.set("softness", 1.0);
+
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            matte.process(*frame);
+            mlt_image_format format = mlt_image_rgba;
+            int width = 32, height = 32;
+            uint8_t *image = frame->get_image(format, width, height);
+            QVERIFY(image);
+            QVERIFY(pixelAt(image, width, 16, 16).a > 240);
+            QVERIFY(pixelAt(image, width, 0, 0).a < 16);
+            bool feathered = false;
+            for (int x = 0; x < width; ++x) {
+                const int alpha = pixelAt(image, width, x, 16).a;
+                if (alpha > 20 && alpha < 235)
+                    feathered = true;
+            }
+            QVERIFY2(feathered, "feathered circle has no intermediate alpha");
+        }
+    }
+
     void PlaceboMatteShapesAndGradientsInMask()
     {
         if (!gpuAvailable)
