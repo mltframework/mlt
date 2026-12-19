@@ -68,6 +68,9 @@ Modules
   - Fixed `ladspa` control parameters so `melt -query` names match the
     properties the filter reads. Plugins whose audio ports come before the
     controls no longer apply the wrong control or ignore a default of 0.
+  - Added an `inside` property to `qtcrop`. It paints the padding color
+    inside the shape and keeps the source image outside it. A fully
+    transparent source stays transparent outside the shape.
 
 
 Version 7.42.0

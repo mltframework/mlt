@@ -2,7 +2,7 @@ schema_version: 7.2
 type: filter
 identifier: qtcrop
 title: Crop by padding
-version: 3
+version: 4
 copyright: Meltytech, LLC
 creator: Dan Dennedy
 license: LGPLv2.1
@@ -49,3 +49,13 @@ parameters:
     default: "#00000000"
     mutable: yes
     animation: yes
+
+  - identifier: inside
+    title: Inside
+    description: >
+      Paint the padding color inside the shape and keep the source image
+      outside it. A fully transparent source stays transparent outside the
+      shape, so the padding color is limited to the shape.
+    type: boolean
+    default: 0
+    mutable: yes

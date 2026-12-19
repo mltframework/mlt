@@ -1,6 +1,6 @@
 /*
  * filter_qtcrop.cpp -- cropping filter
- * Copyright (c) 2020-2025 Meltytech, LLC
+ * Copyright (c) 2020-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -50,20 +50,28 @@ static int get_image(mlt_frame frame,
         QImage bgImage;
         convert_mlt_to_qimage(*image, &bgImage, *width, *height, *format);
 
-        QImage fgImage = bgImage.copy();
+        const bool inside = mlt_properties_get_int(properties, "inside");
+        // Only the outside path replaces the frame with the padding color.
+        // Inside paints that color into the shape and must keep source pixels,
+        // including a fully transparent color producer, everywhere else.
+        QImage fgImage;
+        if (!inside)
+            fgImage = bgImage.copy();
         QPainter painter(&bgImage);
         QPainterPath path;
         mlt_color color = mlt_properties_anim_get_color(properties, "color", position, length);
         color = mlt_color_convert_trc(color,
                                       mlt_properties_get(MLT_FRAME_PROPERTIES(frame), "color_trc"));
         double radius = mlt_properties_anim_get_double(properties, "radius", position, length);
+        const QColor pad(color.r, color.g, color.b, color.a);
 
         painter.setRenderHints(QPainter::Antialiasing
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
                                | QPainter::HighQualityAntialiasing
 #endif
         );
-        bgImage.fill(QColor(color.r, color.g, color.b, color.a));
+        if (!inside)
+            bgImage.fill(pad);
         if (mlt_properties_get_int(properties, "circle")) {
             QPointF center(double(*width) / 2.0, double(*height) / 2.0);
             double hypotenuse = sqrt(pow(*width, 2) + pow(*height, 2));
@@ -88,7 +96,14 @@ static int get_image(mlt_frame frame,
             path.addRoundedRect(rect.x, rect.y, rect.w, rect.h, radius, radius);
         }
         painter.setClipPath(path);
-        painter.drawImage(QPointF(0, 0), fgImage);
+        if (inside) {
+            // Replace pixels inside the shape with the padding color, including
+            // its alpha. SourceOver would blend that color over the source.
+            painter.setCompositionMode(QPainter::CompositionMode_Source);
+            painter.fillRect(QRectF(0, 0, *width, *height), pad);
+        } else {
+            painter.drawImage(QPointF(0, 0), fgImage);
+        }
         painter.end();
 
         convert_qimage_to_mlt(&bgImage, *image, *width, *height);
@@ -124,6 +139,7 @@ mlt_filter filter_qtcrop_init(mlt_profile profile, mlt_service_type type, const 
     mlt_properties_set_int(properties, "circle", 0);
     mlt_properties_set_string(properties, "color", "#00000000");
     mlt_properties_set_double(properties, "radius", 0.0);
+    mlt_properties_set_int(properties, "inside", 0);
 
     return filter;
 }
