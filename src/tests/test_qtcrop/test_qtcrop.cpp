@@ -20,8 +20,6 @@
 #include <mlt++/Mlt.h>
 #include <QtTest>
 
-#include <cstring>
-
 using namespace Mlt;
 
 namespace {
@@ -38,6 +36,10 @@ struct RgbaSource
     int width;
     int height;
     AlphaCapture *capture;
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t a;
 };
 
 int rgbaSquare(mlt_frame frame,
@@ -63,7 +65,13 @@ int rgbaSquare(mlt_frame frame,
     uint8_t *buffer = (uint8_t *) mlt_pool_alloc(size);
     if (!buffer)
         return 1;
-    memset(buffer, 0, size);
+    for (int i = 0; i < spec->width * spec->height; ++i) {
+        uint8_t *pixel = buffer + 4 * i;
+        pixel[0] = spec->r;
+        pixel[1] = spec->g;
+        pixel[2] = spec->b;
+        pixel[3] = spec->a;
+    }
     mlt_frame_set_image(frame, buffer, size, mlt_pool_release);
     *image = buffer;
     *format = mlt_image_rgba;
@@ -185,8 +193,18 @@ private Q_SLOTS:
         QCOMPARE(int(center[3]), 255);
     }
 
-    // Full-size transparent frame, then qtcrop. No resize, so the shape pixels are the filter's.
-    bool renderShape(const char *rect, double radius, uint8_t **image, int *width, int *height)
+    // Full-size frame, then qtcrop. No resize, so the shape pixels are the filter's.
+    // Source color defaults to transparent. Padding defaults to opaque blue.
+    bool renderShape(const char *rect,
+                     double radius,
+                     uint8_t **image,
+                     int *width,
+                     int *height,
+                     const char *color = "#ff0000ff",
+                     uint8_t sr = 0,
+                     uint8_t sg = 0,
+                     uint8_t sb = 0,
+                     uint8_t sa = 0)
     {
         Profile profile;
         profile.set_width(64);
@@ -204,7 +222,7 @@ private Q_SLOTS:
         mlt_properties_set_int(properties, "meta.media.height", 64);
         mlt_properties_set_double(properties, "aspect_ratio", 1.0);
 
-        RgbaSource spec = {64, 64, NULL};
+        RgbaSource spec = {64, 64, NULL, sr, sg, sb, sa};
         mlt_properties_set_data(properties, "rgba_source", &spec, 0, NULL, NULL);
         mlt_frame_push_get_image(frame, rgbaSquare);
 
@@ -216,7 +234,7 @@ private Q_SLOTS:
         crop.set("circle", 1);
         crop.set("rect", rect);
         crop.set("radius", radius);
-        crop.set("color", "#ff0000ff");
+        crop.set("color", color);
         crop.set("inside", 1);
         mlt_filter_process(crop.get_filter(), frame);
 
@@ -284,6 +302,32 @@ private Q_SLOTS:
         QCOMPARE(int(inside[3]), 255);
         QCOMPARE(int(outsideBox[3]), 0);
         QCOMPARE(int(boxCorner[3]), 0);
+    }
+
+    void insideKeepsOpaqueSourceOutsideShape()
+    {
+        Profile profile;
+        Filter probe(profile, "qtcrop", NULL);
+        if (!probe.is_valid())
+            QSKIP("qtcrop is unavailable");
+
+        uint8_t *image = NULL;
+        int width = 0, height = 0;
+        // Opaque green source and half-transparent blue padding (#AARRGGBB).
+        // Source mode writes that padding inside the circle. SourceOver would
+        // blend it to opaque cyan and hide the alpha.
+        QVERIFY(
+            renderShape("0%/0%:100%x100%", 0.2, &image, &width, &height, "#800000ff", 0, 255, 0, 255));
+        const uint8_t *insidePx = pixel(image, width, 32, 32);
+        const uint8_t *outsidePx = pixel(image, width, 0, 0);
+        QCOMPARE(int(insidePx[0]), 0);
+        QCOMPARE(int(insidePx[1]), 0);
+        QCOMPARE(int(insidePx[2]), 255);
+        QCOMPARE(int(insidePx[3]), 128);
+        QCOMPARE(int(outsidePx[0]), 0);
+        QCOMPARE(int(outsidePx[1]), 255);
+        QCOMPARE(int(outsidePx[2]), 0);
+        QCOMPARE(int(outsidePx[3]), 255);
     }
 };
 

@@ -780,9 +780,11 @@ private Q_SLOTS:
             QVERIFY(outside.r > outside.b);
         }
 
-        // Feathered circle on a transparent source is not a hard overwrite at the edge.
+        // Feathered circle on a partially transparent source. Padding replaces
+        // the interior, the source color and alpha stay outside, and the edge
+        // blends instead of overwriting.
         {
-            Producer producer(profile, "color:#00000000");
+            Producer producer(profile, "color:#80ff0000");
             QVERIFY(producer.is_valid());
             Filter matte(profile, "placebo.matte", "circle");
             QVERIFY(matte.is_valid());
@@ -790,7 +792,7 @@ private Q_SLOTS:
             matte.set("operation", "fill");
             matte.set("invert", 1);
             matte.set("color", "#ff0000ff");
-            matte.set("softness", 1.0);
+            matte.set("softness", 0.2);
 
             std::unique_ptr<Frame> frame(producer.get_frame());
             QVERIFY(frame && frame->is_valid());
@@ -799,15 +801,18 @@ private Q_SLOTS:
             int width = 32, height = 32;
             uint8_t *image = frame->get_image(format, width, height);
             QVERIFY(image);
-            QVERIFY(pixelAt(image, width, 16, 16).a > 240);
-            QVERIFY(pixelAt(image, width, 0, 0).a < 16);
+            expectColor(pixelAt(image, width, 16, 16), {0, 0, 255, 255}, 8, "feather center");
+            Pixel outside = pixelAt(image, width, 0, 0);
+            QVERIFY2(qAbs(outside.a - 128) <= 12,
+                     qPrintable(QString("feather outside alpha %1").arg(outside.a)));
+            QVERIFY(outside.r > 200 && outside.b < 40);
             bool feathered = false;
             for (int x = 0; x < width; ++x) {
-                const int alpha = pixelAt(image, width, x, 16).a;
-                if (alpha > 20 && alpha < 235)
+                Pixel edge = pixelAt(image, width, x, 16);
+                if (edge.a > outside.a + 20 && edge.a < 235 && edge.r > 40 && edge.b > 40)
                     feathered = true;
             }
-            QVERIFY2(feathered, "feathered circle has no intermediate alpha");
+            QVERIFY2(feathered, "feathered circle has no blended boundary");
         }
     }
 
