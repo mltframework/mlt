@@ -21,8 +21,11 @@
  */
 
 #include "mlt_consumer.h"
+#include "mlt_animation.h"
+#include "mlt_chain.h"
 #include "mlt_factory.h"
 #include "mlt_frame.h"
+#include "mlt_link.h"
 #include "mlt_log.h"
 #include "mlt_producer.h"
 #include "mlt_profile.h"
@@ -75,6 +78,18 @@ static int ante_post_commands_allowed()
  */
 MLT_EXPORT pthread_mutex_t mlt_frame_processing_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+enum {
+    playback_dirty = 1 << 0,
+    playback_seek = 1 << 1,
+    playback_length = 1 << 2,
+};
+
+enum {
+    playback_wakeup_started = 1 << 0,
+    playback_wakeup_pending = 1 << 1,
+    playback_wakeup_stop = 1 << 2,
+};
+
 /** \brief private members of mlt_consumer */
 
 typedef struct
@@ -118,6 +133,16 @@ typedef struct
     pthread_mutex_t prefill_ready_mutex;
     mlt_position paused_prefill_start;
     mlt_position paused_prefill_next;
+    mlt_chain playback_chain;
+    mlt_link playback_link;
+    mlt_producer playback_source;
+    double playback_source_duration;
+    double playback_speed;
+    atomic_int playback_pending;
+    pthread_mutex_t playback_wakeup_mutex;
+    pthread_cond_t playback_wakeup_cond;
+    pthread_t playback_wakeup_thread;
+    int playback_wakeup_state;
 } consumer_private;
 
 extern void mlt_producer_set_prefill_position(mlt_producer self, mlt_position position);
@@ -129,9 +154,14 @@ static void apply_profile_properties(mlt_consumer self,
                                      mlt_properties properties);
 static void on_consumer_frame_show(mlt_properties owner, mlt_consumer self, mlt_event_data);
 static void on_consumer_paused_prefill(mlt_properties owner, mlt_consumer self, mlt_event_data);
+static void on_playback_property_changed(mlt_properties owner,
+                                         mlt_consumer self,
+                                         mlt_event_data event_data);
 static void mlt_thread_create(mlt_consumer self, mlt_thread_function_t function);
 static void mlt_thread_join(mlt_consumer self);
 static void consumer_read_ahead_start(mlt_consumer self);
+static int set_playback_speed(mlt_consumer self, int seek, mlt_position seek_position, int force);
+static int apply_playback_settings(mlt_consumer self);
 
 /** Initialize a consumer service.
  *
@@ -216,6 +246,10 @@ int mlt_consumer_init(mlt_consumer self, void *child, mlt_profile profile)
                                                  self,
                                                  "property-changed",
                                                  (mlt_listener) mlt_consumer_property_changed);
+        mlt_events_listen(properties,
+                          self,
+                          "property-changed",
+                          (mlt_listener) on_playback_property_changed);
 
         // Create the push mutex and condition
         pthread_mutex_init(&priv->put_mutex, NULL);
@@ -223,6 +257,8 @@ int mlt_consumer_init(mlt_consumer self, void *child, mlt_profile profile)
 
         pthread_mutex_init(&priv->position_mutex, NULL);
         pthread_mutex_init(&priv->prefill_ready_mutex, NULL);
+        pthread_mutex_init(&priv->playback_wakeup_mutex, NULL);
+        pthread_cond_init(&priv->playback_wakeup_cond, NULL);
     }
     return error;
 }
@@ -382,7 +418,95 @@ static void on_consumer_frame_show(mlt_properties owner,
         pthread_mutex_lock(&priv->position_mutex);
         priv->position = mlt_frame_get_position(frame);
         pthread_mutex_unlock(&priv->position_mutex);
+        if (priv->playback_link) {
+            mlt_properties frame_properties
+                = mlt_frame_get_unique_properties(frame, MLT_LINK_SERVICE(priv->playback_link));
+            if (frame_properties && mlt_properties_exists(frame_properties, "source_time")) {
+                double fps = mlt_profile_fps(mlt_service_profile(MLT_CONSUMER_SERVICE(consumer)));
+                mlt_position position = floor(
+                    mlt_properties_get_double(frame_properties, "source_time") * fps + 1e-7);
+                mlt_properties_set_position(MLT_FRAME_PROPERTIES(frame),
+                                            "playback_position",
+                                            MAX(0, position));
+                mlt_properties_set_position(MLT_CONSUMER_PROPERTIES(consumer),
+                                            "playback_current_position",
+                                            MAX(0, position));
+            }
+        }
     }
+}
+
+static void on_playback_property_changed(mlt_properties owner,
+                                         mlt_consumer self,
+                                         mlt_event_data event_data)
+{
+    const char *name = mlt_event_data_to_string(event_data);
+    if (name
+        && (!strcmp(name, "playback_speed") || !strcmp(name, "playback_pitch")
+            || !strcmp(name, "playback_seek_position"))) {
+        consumer_private *priv = self->local;
+        int flags = playback_dirty;
+        if (!strcmp(name, "playback_seek_position"))
+            flags |= playback_seek;
+        atomic_fetch_or(&priv->playback_pending, flags);
+        pthread_mutex_lock(&priv->playback_wakeup_mutex);
+        if (priv->playback_wakeup_state & playback_wakeup_started) {
+            priv->playback_wakeup_state |= playback_wakeup_pending;
+            pthread_cond_signal(&priv->playback_wakeup_cond);
+        }
+        pthread_mutex_unlock(&priv->playback_wakeup_mutex);
+    }
+}
+
+static void on_playback_source_property_changed(mlt_properties owner,
+                                                mlt_consumer self,
+                                                mlt_event_data event_data)
+{
+    const char *name = mlt_event_data_to_string(event_data);
+    if (name && !strcmp(name, "length")) {
+        consumer_private *priv = self->local;
+        atomic_fetch_or(&priv->playback_pending, playback_dirty | playback_length);
+        pthread_mutex_lock(&priv->playback_wakeup_mutex);
+        if (priv->playback_wakeup_state & playback_wakeup_started) {
+            priv->playback_wakeup_state |= playback_wakeup_pending;
+            pthread_cond_signal(&priv->playback_wakeup_cond);
+        }
+        pthread_mutex_unlock(&priv->playback_wakeup_mutex);
+    }
+}
+
+static void *playback_wakeup_thread(void *arg)
+{
+    mlt_consumer self = arg;
+    consumer_private *priv = self->local;
+    // Frame-show listeners can request seeks while a consumer holds its refresh lock.
+    pthread_mutex_lock(&priv->playback_wakeup_mutex);
+    while (!(priv->playback_wakeup_state & playback_wakeup_stop)) {
+        while (!(priv->playback_wakeup_state & (playback_wakeup_stop | playback_wakeup_pending)))
+            pthread_cond_wait(&priv->playback_wakeup_cond, &priv->playback_wakeup_mutex);
+        if (priv->playback_wakeup_state & playback_wakeup_stop)
+            break;
+        priv->playback_wakeup_state &= ~playback_wakeup_pending;
+        pthread_mutex_unlock(&priv->playback_wakeup_mutex);
+        mlt_consumer_purge(self);
+        mlt_properties_set_int(MLT_CONSUMER_PROPERTIES(self), "refresh", 1);
+        pthread_mutex_lock(&priv->playback_wakeup_mutex);
+    }
+    pthread_mutex_unlock(&priv->playback_wakeup_mutex);
+    return NULL;
+}
+
+static void stop_playback_wakeup(mlt_consumer self)
+{
+    consumer_private *priv = self->local;
+    pthread_mutex_lock(&priv->playback_wakeup_mutex);
+    int started = priv->playback_wakeup_state & playback_wakeup_started;
+    priv->playback_wakeup_state &= ~playback_wakeup_started;
+    priv->playback_wakeup_state |= playback_wakeup_stop;
+    pthread_cond_signal(&priv->playback_wakeup_cond);
+    pthread_mutex_unlock(&priv->playback_wakeup_mutex);
+    if (started)
+        pthread_join(priv->playback_wakeup_thread, NULL);
 }
 
 /** Create a new consumer.
@@ -444,9 +568,112 @@ mlt_properties mlt_consumer_properties(mlt_consumer self)
  *         3 = the producer is already registered with this consumer
  */
 
+static void close_playback(mlt_consumer self)
+{
+    consumer_private *priv = self->local;
+    if (!priv->playback_chain)
+        return;
+
+    stop_playback_wakeup(self);
+    mlt_properties properties = MLT_PRODUCER_PROPERTIES(priv->playback_source);
+    mlt_events_disconnect(properties, priv->playback_chain);
+    mlt_events_disconnect(properties, self);
+    mlt_service_disconnect_producer(MLT_CONSUMER_SERVICE(self), 0);
+    mlt_producer_close(priv->playback_source);
+    priv->playback_source = NULL;
+    priv->playback_chain = NULL;
+    priv->playback_link = NULL;
+    atomic_fetch_and(&priv->playback_pending, ~(playback_seek | playback_length));
+}
+
 int mlt_consumer_connect(mlt_consumer self, mlt_service producer)
 {
-    return mlt_service_connect_producer(&self->parent, producer, 0);
+    if (!self)
+        return -1;
+    consumer_private *priv = self->local;
+    mlt_properties properties = MLT_CONSUMER_PROPERTIES(self);
+    if (priv->playback_chain) {
+        if (producer == MLT_CHAIN_SERVICE(priv->playback_chain)
+            || producer == MLT_PRODUCER_SERVICE(priv->playback_source))
+            return 3;
+        if (producer) {
+            mlt_log_error(MLT_CONSUMER_SERVICE(self),
+                          "Disconnect playback before connecting another producer.\n");
+            return -1;
+        }
+        close_playback(self);
+        return 0;
+    }
+    if (!producer || !mlt_properties_get_int(properties, "playback_control"))
+        return mlt_service_connect_producer(&self->parent, producer, 0);
+
+    mlt_service_type type = mlt_service_identify(producer);
+    if (type != mlt_service_producer_type && type != mlt_service_chain_type
+        && type != mlt_service_tractor_type && type != mlt_service_playlist_type
+        && type != mlt_service_multitrack_type) {
+        mlt_log_error(MLT_CONSUMER_SERVICE(self), "Playback speed requires a producer.\n");
+        return -1;
+    }
+    mlt_producer source = MLT_PRODUCER(producer);
+    int ignore_points = mlt_properties_get_int(MLT_PRODUCER_PROPERTIES(source), "ignore_points");
+    double source_fps = mlt_producer_get_fps(source);
+    double project_fps = mlt_profile_fps(mlt_service_profile(MLT_CONSUMER_SERVICE(self)));
+    if (!isfinite(source_fps) || source_fps <= 0.0 || !isfinite(project_fps) || project_fps <= 0.0) {
+        mlt_log_error(MLT_CONSUMER_SERVICE(self), "Playback requires valid frame rates.\n");
+        return -1;
+    }
+    mlt_chain chain = mlt_chain_init(mlt_service_profile(MLT_CONSUMER_SERVICE(self)));
+    if (!chain) {
+        mlt_log_error(MLT_CONSUMER_SERVICE(self), "Cannot create playback chain.\n");
+        return -1;
+    }
+    mlt_properties_set_int(MLT_PRODUCER_PROPERTIES(source), "static_profile", 1);
+    mlt_properties_set_int(MLT_PRODUCER_PROPERTIES(source), "preserve_points", 1);
+    if (!mlt_properties_exists(properties, "playback_speed"))
+        mlt_properties_set_double(properties, "playback_speed", 1.0);
+    mlt_properties_inc_ref(MLT_PRODUCER_PROPERTIES(source));
+    mlt_chain_set_source(chain, source);
+    priv->playback_source = source;
+    priv->playback_chain = chain;
+    priv->playback_source_duration = (double) (ignore_points ? mlt_producer_get_length(source)
+                                                             : mlt_producer_get_playtime(source))
+                                     * project_fps / source_fps;
+    int result = set_playback_speed(self, 0, 0, 0);
+    if (!result) {
+        pthread_mutex_lock(&priv->position_mutex);
+        priv->position = 0;
+        pthread_mutex_unlock(&priv->position_mutex);
+        mlt_properties_set_position(properties, "playback_current_position", 0);
+    }
+    if (!result)
+        result = mlt_service_connect_producer(&self->parent, MLT_CHAIN_SERVICE(chain), 0);
+    if (!result && ignore_points)
+        mlt_events_listen(MLT_PRODUCER_PROPERTIES(source),
+                          self,
+                          "property-changed",
+                          (mlt_listener) on_playback_source_property_changed);
+    if (!result) {
+        pthread_mutex_lock(&priv->playback_wakeup_mutex);
+        priv->playback_wakeup_state = 0;
+        result = pthread_create(&priv->playback_wakeup_thread, NULL, playback_wakeup_thread, self);
+        if (!result)
+            priv->playback_wakeup_state |= playback_wakeup_started;
+        pthread_mutex_unlock(&priv->playback_wakeup_mutex);
+        if (result) {
+            mlt_log_error(MLT_CONSUMER_SERVICE(self), "Cannot create playback wakeup thread.\n");
+            mlt_service_disconnect_producer(&self->parent, 0);
+        }
+    }
+    if (result) {
+        mlt_events_disconnect(MLT_PRODUCER_PROPERTIES(source), chain);
+        mlt_events_disconnect(MLT_PRODUCER_PROPERTIES(source), self);
+        mlt_producer_close(source);
+        priv->playback_source = NULL;
+        priv->playback_chain = NULL;
+        priv->playback_link = NULL;
+    }
+    mlt_chain_close(chain);
+    return result;
 }
 
 /** Set the audio format to use in the render thread.
@@ -558,6 +785,10 @@ int mlt_consumer_start(mlt_consumer self)
 
     // The profile could have changed between a stop and a restart.
     apply_profile_properties(self, profile, properties);
+    if (apply_playback_settings(self)) {
+        mlt_event_unblock(priv->event_listener);
+        return 1;
+    }
 
     // Set the frame duration in microseconds for the frame-dropping heuristic
     int frame_rate_num = mlt_properties_get_int(properties, "frame_rate_num");
@@ -663,6 +894,211 @@ int mlt_consumer_put_frame(mlt_consumer self, mlt_frame frame)
     return error;
 }
 
+static int set_playback_speed(mlt_consumer self, int seek, mlt_position seek_position, int force)
+{
+    consumer_private *priv = self->local;
+    if (!priv->playback_chain)
+        return 0;
+    mlt_properties properties = MLT_CONSUMER_PROPERTIES(self);
+    if (!mlt_properties_exists(properties, "playback_speed"))
+        return 0;
+    mlt_producer producer = MLT_CHAIN_PRODUCER(priv->playback_chain);
+    mlt_service_lock(MLT_PRODUCER_SERVICE(producer));
+    // Validate the requested speed and pitch method before changing the chain.
+    double speed = mlt_properties_get_double(properties, "playback_speed");
+    mlt_properties settings = mlt_properties_new();
+    if (!settings) {
+        mlt_log_error(MLT_CONSUMER_SERVICE(self), "Cannot read playback settings.\n");
+        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+        return -1;
+    }
+    // Thread safe copy properties to avoid race conditions.
+    mlt_properties_pass_property(settings, properties, "playback_pitch");
+    const char *pitch = mlt_properties_get(settings, "playback_pitch");
+    if (!isfinite(speed)
+        || (pitch && strcmp(pitch, "off") && strcmp(pitch, "auto") && strcmp(pitch, "rubberband")
+            && strcmp(pitch, "wsola"))) {
+        mlt_log_error(MLT_CONSUMER_SERVICE(self), "Invalid playback speed or pitch method.\n");
+        mlt_properties_close(settings);
+        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+        return -1;
+    }
+
+    // Initialize the time map and calculate the output duration.
+    if (!priv->playback_link) {
+        mlt_position position = 0;
+        double source_frame = 0;
+        double effective_speed = speed == 0.0 ? 1.0 : speed;
+        double remaining = effective_speed > 0.0 ? priv->playback_source_duration / effective_speed
+                                                 : source_frame / -effective_speed;
+        if (priv->playback_source_duration <= 0 || !isfinite(remaining) || remaining < 0
+            || position < 0 || remaining >= INT32_MAX - position) {
+            mlt_log_error(MLT_CONSUMER_SERVICE(self),
+                          "Playback speed produces an invalid duration.\n");
+            mlt_properties_close(settings);
+            mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+            return -1;
+        }
+        int64_t frames = (int64_t) remaining;
+        // Avoid an extra frame from rounding at an integer boundary.
+        if (effective_speed < 0.0 || frames < nextafter(remaining, -INFINITY))
+            frames++;
+        mlt_position end = position + frames;
+        mlt_link link = mlt_factory_link("timeremap", NULL);
+        double fps = mlt_producer_get_fps(producer);
+        if (!link || fps <= 0.0
+            || mlt_properties_anim_set_double(MLT_LINK_PROPERTIES(link),
+                                              "time_map",
+                                              source_frame / fps,
+                                              position,
+                                              0,
+                                              mlt_keyframe_linear)
+            || mlt_properties_anim_set_double(MLT_LINK_PROPERTIES(link),
+                                              "time_map",
+                                              (source_frame + frames * effective_speed) / fps,
+                                              end,
+                                              0,
+                                              mlt_keyframe_linear)
+            || mlt_chain_attach(priv->playback_chain, link)) {
+            mlt_log_error(MLT_CONSUMER_SERVICE(self), "Cannot create playback timeremap.\n");
+            mlt_link_close(link);
+            mlt_properties_close(settings);
+            mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+            return -1;
+        }
+        priv->playback_link = link;
+        mlt_link_close(link);
+        mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(producer), "length", end);
+        mlt_producer_set_in_and_out(producer, 0, end - 1);
+        mlt_producer_seek(producer, position);
+        mlt_producer_set_speed(producer, speed == 0.0 ? 0.0 : 1.0);
+        priv->playback_speed = speed;
+    }
+    mlt_properties link_properties = MLT_LINK_PROPERTIES(priv->playback_link);
+    mlt_properties_set_int(link_properties, "pitch", pitch && strcmp(pitch, "off"));
+    mlt_properties_set(link_properties,
+                       "pitch_method",
+                       pitch && strcmp(pitch, "off") && strcmp(pitch, "auto") ? pitch : NULL);
+    mlt_properties_close(settings);
+    if (speed == priv->playback_speed && !seek && !force) {
+        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+        return 0;
+    }
+    if (speed == 0.0 && !seek && !force) {
+        mlt_producer_seek(producer, mlt_consumer_position(self) - mlt_producer_get_in(producer));
+        mlt_producer_set_speed(producer, 0.0);
+        priv->playback_speed = speed;
+        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+        return 0;
+    }
+
+    // Anchor the map at the last displayed frame and its current or requested source position.
+    mlt_position in = mlt_producer_get_in(producer);
+    mlt_position position = mlt_consumer_position(self);
+    if (position < in)
+        position = in;
+    if (position > mlt_producer_get_out(producer))
+        position = mlt_producer_get_out(producer);
+    double fps = mlt_producer_get_fps(producer);
+    double source_frame
+        = seek ? (double) seek_position
+               : mlt_properties_anim_get_double(link_properties, "time_map", position, 0) * fps;
+    if (source_frame < 0)
+        source_frame = 0;
+    double last_source_frame = ceil(nextafter(priv->playback_source_duration, -INFINITY)) - 1;
+    if (source_frame > last_source_frame)
+        source_frame = last_source_frame;
+    double effective_speed = speed == 0.0 ? 1.0 : speed;
+    double remaining = effective_speed > 0.0
+                           ? (priv->playback_source_duration - source_frame) / effective_speed
+                           : source_frame / -effective_speed;
+    if (!isfinite(remaining) || remaining >= INT32_MAX - position) {
+        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+        mlt_log_error(MLT_CONSUMER_SERVICE(self), "Playback speed produces an invalid duration.\n");
+        mlt_properties_set_double(properties, "playback_speed", priv->playback_speed);
+        return -1;
+    }
+    int64_t frames = (int64_t) remaining;
+    if (effective_speed < 0.0 || frames < nextafter(remaining, -INFINITY))
+        frames++;
+    mlt_position end = position + frames;
+    // Replace future keyframes with the new speed and remaining duration.
+    mlt_animation animation = mlt_properties_get_animation(link_properties, "time_map");
+    struct mlt_animation_item_s item = {0};
+    while (animation && !mlt_animation_next_key(animation, &item, position + 1))
+        mlt_animation_remove(animation, item.frame);
+    int error = mlt_properties_anim_set_double(link_properties,
+                                               "time_map",
+                                               source_frame / fps,
+                                               position,
+                                               0,
+                                               mlt_keyframe_linear);
+    if (!error)
+        error = mlt_properties_anim_set_double(link_properties,
+                                               "time_map",
+                                               (source_frame + frames * effective_speed) / fps,
+                                               end,
+                                               0,
+                                               mlt_keyframe_linear);
+    if (error) {
+        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+        mlt_log_error(MLT_CONSUMER_SERVICE(self), "Cannot update playback time map.\n");
+        mlt_properties_set_double(properties, "playback_speed", priv->playback_speed);
+        return -1;
+    }
+    mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(producer), "length", end);
+    mlt_position out = end - 1;
+    mlt_producer_set_in_and_out(producer, in, out);
+    mlt_producer_seek(producer, position - in);
+    // The chain runs at normal speed; the time map controls the source rate.
+    mlt_producer_set_speed(producer, speed == 0.0 ? 0.0 : 1.0);
+    priv->playback_speed = speed;
+    mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
+    return 0;
+}
+
+static int apply_playback_settings(mlt_consumer self)
+{
+    consumer_private *priv = self->local;
+    if (!(atomic_load(&priv->playback_pending) & playback_dirty))
+        return 0;
+
+    mlt_service service = MLT_CONSUMER_SERVICE(self);
+    mlt_service_lock(service);
+    int result = 0;
+    if (priv->playback_chain) {
+        int flags = atomic_exchange(&priv->playback_pending, 0);
+        if (flags & playback_dirty) {
+            int force = flags & playback_length;
+            if (force) {
+                double source_fps = mlt_producer_get_fps(priv->playback_source);
+                double project_fps = mlt_profile_fps(mlt_service_profile(service));
+                mlt_position length = mlt_producer_get_length(priv->playback_source);
+                if (!isfinite(source_fps) || source_fps <= 0 || !isfinite(project_fps)
+                    || project_fps <= 0 || length <= 0) {
+                    mlt_log_error(
+                        service,
+                        "Full-source playback requires a positive length and frame rates.\n");
+                    result = -1;
+                } else {
+                    priv->playback_source_duration = (double) length * project_fps / source_fps;
+                }
+            }
+            int seek = flags & playback_seek;
+            mlt_position position = seek
+                                        ? mlt_properties_get_position(MLT_CONSUMER_PROPERTIES(self),
+                                                                      "playback_seek_position")
+                                        : 0;
+            if (!result)
+                result = set_playback_speed(self, seek, position, force);
+        }
+    } else {
+        atomic_fetch_and(&priv->playback_pending, ~playback_dirty);
+    }
+    mlt_service_unlock(service);
+    return result;
+}
+
 /** Protected method for consumer to get frames from connected service
  *
  * \public \memberof mlt_consumer_s
@@ -680,6 +1116,9 @@ mlt_frame mlt_consumer_get_frame(mlt_consumer self)
 
     // Get the consumer properties
     mlt_properties properties = MLT_CONSUMER_PROPERTIES(self);
+
+    if (apply_playback_settings(self))
+        return NULL;
 
     // Get the frame
     if (mlt_service_producer(service) == NULL && mlt_properties_get_int(properties, "put_mode")) {
@@ -2495,6 +2934,7 @@ void mlt_consumer_close(mlt_consumer self)
 
             // Make sure it only gets called once
             self->parent.close = NULL;
+            close_playback(self);
 
             // Destroy the push mutex and condition
             pthread_mutex_destroy(&priv->put_mutex);
@@ -2502,6 +2942,8 @@ void mlt_consumer_close(mlt_consumer self)
 
             pthread_mutex_destroy(&priv->position_mutex);
             pthread_mutex_destroy(&priv->prefill_ready_mutex);
+            pthread_mutex_destroy(&priv->playback_wakeup_mutex);
+            pthread_cond_destroy(&priv->playback_wakeup_cond);
 
             mlt_service_close(&self->parent);
             free(priv);

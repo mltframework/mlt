@@ -43,6 +43,9 @@
  * \properties \em _frame the current position of the play head, relative to the beginning of the resource
  * \properties \em _speed the current speed factor, where 1.0 is normal
  * \properties \em aspect_ratio sample aspect ratio
+ * \properties \em static_profile non-zero indicates that the producer's profile
+ * should not be changed. A chain honors this property and performs frame-rate
+ * conversion if needed. Other code can still change the profile.
  * \properties \em length the duration of the cut in frames
  * \properties \em eof the end-of-file behavior, one of: pause, continue, loop
  * \properties \em resource the file name, stream address, or the class name in angle brackets
@@ -50,6 +53,7 @@
  * \properties \em mlt_mix stores the data for a "mix" producer
  * \properties \em _cut_parent holds a reference to the cut's parent producer
  * \properties \em ignore_points Set this to temporarily disable the in and out points.
+ * \properties \em preserve_points Set this to prevent a chain from clearing the producer's in, out, and length points.
  * \properties \em use_clone holds a reference to a clone's producer, as created by mlt_producer_optimise
  * \properties \em _clone is the index of the clone in the list of clones stored on the clone's producer
  * \properties \em _clones is the number of clones of the producer, as created by mlt_producer_optimise

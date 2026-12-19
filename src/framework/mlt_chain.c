@@ -147,7 +147,8 @@ void mlt_chain_set_source(mlt_chain self, mlt_producer source)
         // they can be passed between the source producer and this chain.
         base->source_parameters = mlt_properties_new();
         mlt_repository repository = mlt_factory_repository();
-        char *source_metadata_name = strdup(mlt_properties_get(source_properties, "mlt_service"));
+        const char *service_name = mlt_properties_get(source_properties, "mlt_service");
+        char *source_metadata_name = strdup(service_name ? service_name : "");
         // If the service name ends in "-novalidate", then drop the ending and search for the metadata of the main service.
         // E.g. "avformat-novalidate" -> "avformat"
         char *novalidate_ptr = strstr(source_metadata_name, "-novalidate");
@@ -207,9 +208,11 @@ void mlt_chain_set_source(mlt_chain self, mlt_producer source)
 
         // This chain will control the speed and in/out
         mlt_producer_set_speed(base->source, 0.0);
-        // Approximate infinite length
-        mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(base->source), "length", 0x7fffffff);
-        mlt_producer_set_in_and_out(base->source, 0, mlt_producer_get_length(base->source) - 1);
+        if (!mlt_properties_get_int(source_properties, "preserve_points")) {
+            // Approximate infinite length
+            mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(base->source), "length", 0x7fffffff);
+            mlt_producer_set_in_and_out(base->source, 0, mlt_producer_get_length(base->source) - 1);
+        }
 
         // Reconfigure the chain
         base->relink_required = 1;

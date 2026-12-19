@@ -117,6 +117,34 @@ static void set_transport_speed(mlt_producer producer,
     }
 }
 
+static void set_playback_speed(mlt_consumer consumer, mlt_properties jack, double speed)
+{
+    mlt_properties_set_double(MLT_CONSUMER_PROPERTIES(consumer), "playback_speed", speed);
+    mlt_consumer_purge(consumer);
+    mlt_events_fire(jack, speed == 0.0 ? "jack-stop" : "jack-start", mlt_event_data_none());
+}
+
+static mlt_position playback_clip(mlt_multitrack multitrack, mlt_position position, int direction)
+{
+    mlt_position previous = 0;
+    mlt_position current = 0;
+    for (int i = 0;; i++) {
+        mlt_position next = mlt_multitrack_clip(multitrack, mlt_whence_relative_start, i);
+        if (i && (next > position || next == current))
+            return direction > 0 ? next : direction < 0 ? previous : current;
+        previous = current;
+        current = next;
+    }
+}
+
+static void playback_seek(mlt_consumer consumer, mlt_properties jack, mlt_position position)
+{
+    mlt_properties_set_position(MLT_CONSUMER_PROPERTIES(consumer),
+                                "playback_seek_position",
+                                position);
+    fire_jack_seek_event(jack, position);
+}
+
 static void transport_action(mlt_producer producer, char *value)
 {
     mlt_properties properties = MLT_PRODUCER_PROPERTIES(producer);
@@ -126,6 +154,13 @@ static void transport_action(mlt_producer producer, char *value)
                                                   "jack_filter",
                                                   NULL);
     mlt_position position = producer ? mlt_producer_position(producer) : 0;
+    mlt_properties consumer_properties = MLT_CONSUMER_PROPERTIES(consumer);
+    int playback_control = mlt_properties_get_int(consumer_properties, "playback_control");
+    if (playback_control) {
+        mlt_producer source = mlt_chain_get_source(MLT_CHAIN(producer));
+        multitrack = mlt_properties_get_data(MLT_PRODUCER_PROPERTIES(source), "multitrack", NULL);
+        position = mlt_properties_get_position(consumer_properties, "playback_current_position");
+    }
 
     mlt_properties_set_int(properties, "stats_off", 1);
 
@@ -137,51 +172,57 @@ static void transport_action(mlt_producer producer, char *value)
             mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
             break;
         case '0':
-            position = 0;
-            mlt_producer_set_speed(producer, 1);
-            mlt_producer_seek(producer, position);
-            mlt_consumer_purge(consumer);
-            fire_jack_seek_event(jack, position);
+            if (playback_control) {
+                set_playback_speed(consumer, jack, 1.0);
+                playback_seek(consumer, jack, 0);
+            } else {
+                position = 0;
+                mlt_producer_set_speed(producer, 1);
+                mlt_producer_seek(producer, position);
+                mlt_consumer_purge(consumer);
+                fire_jack_seek_event(jack, position);
+            }
             break;
         case '1':
-            set_transport_speed(producer, consumer, jack, -10);
-            break;
         case '2':
-            set_transport_speed(producer, consumer, jack, -5);
-            break;
         case '3':
-            set_transport_speed(producer, consumer, jack, -2);
-            break;
         case '4':
-            set_transport_speed(producer, consumer, jack, -1);
-            break;
         case '5':
-            set_transport_speed(producer, consumer, jack, 0);
+        case '7':
+        case '8':
+        case '9': {
+            static const double speeds[] = {-10, -5, -2, -1, 0, 1, 2, 5, 10};
+            double speed = speeds[value[0] - '1'];
+            if (playback_control)
+                set_playback_speed(consumer, jack, speed);
+            else
+                set_transport_speed(producer, consumer, jack, speed);
             break;
+        }
         case '6':
         case ' ':
-            if (!jack || mlt_producer_get_speed(producer) != 0)
-                mlt_producer_set_speed(producer, 1);
-            mlt_consumer_purge(consumer);
-            mlt_events_fire(jack, "jack-start", mlt_event_data_none());
-            break;
-        case '7':
-            set_transport_speed(producer, consumer, jack, 2);
-            break;
-        case '8':
-            set_transport_speed(producer, consumer, jack, 5);
-            break;
-        case '9':
-            set_transport_speed(producer, consumer, jack, 10);
+            if (playback_control) {
+                set_playback_speed(consumer, jack, 1.0);
+                break;
+            } else {
+                if (!jack || mlt_producer_get_speed(producer) != 0)
+                    mlt_producer_set_speed(producer, 1);
+                mlt_consumer_purge(consumer);
+                mlt_events_fire(jack, "jack-start", mlt_event_data_none());
+            }
             break;
         case '[':
-        case ']':
-            set_transport_speed(producer,
-                                consumer,
-                                jack,
-                                step_speed(mlt_producer_get_speed(producer),
-                                           value[0] == ']' ? 1 : -1));
+        case ']': {
+            double current = playback_control
+                                 ? mlt_properties_get_double(consumer_properties, "playback_speed")
+                                 : mlt_producer_get_speed(producer);
+            double speed = step_speed(current, value[0] == ']' ? 1 : -1);
+            if (playback_control)
+                set_playback_speed(consumer, jack, speed);
+            else
+                set_transport_speed(producer, consumer, jack, speed);
             break;
+        }
         case 'd':
             if (multitrack != NULL) {
                 int i = 0;
@@ -199,65 +240,96 @@ static void transport_action(mlt_producer producer, char *value)
 
         case 'g':
             if (multitrack != NULL) {
-                position = mlt_multitrack_clip(multitrack, mlt_whence_relative_current, 0);
-                mlt_producer_seek(producer, position);
-                mlt_consumer_purge(consumer);
-                fire_jack_seek_event(jack, position);
+                if (playback_control) {
+                    mlt_position source_in = mlt_properties_get_position(consumer_properties,
+                                                                         "_playback_source_in");
+                    position = playback_clip(multitrack, position + source_in, 0) - source_in;
+                    playback_seek(consumer, jack, position);
+                } else {
+                    position = mlt_multitrack_clip(multitrack, mlt_whence_relative_current, 0);
+                    mlt_producer_seek(producer, position);
+                    mlt_consumer_purge(consumer);
+                    fire_jack_seek_event(jack, position);
+                }
             }
             break;
         case 'H':
             if (producer != NULL) {
                 position -= mlt_producer_get_fps(producer) * 60;
-                mlt_consumer_purge(consumer);
-                mlt_producer_seek(producer, position);
-                fire_jack_seek_event(jack, position);
+                if (playback_control) {
+                    playback_seek(consumer, jack, position);
+                } else {
+                    mlt_consumer_purge(consumer);
+                    mlt_producer_seek(producer, position);
+                    fire_jack_seek_event(jack, position);
+                }
             }
             break;
         case 'h':
             if (producer != NULL) {
                 position--;
-                mlt_producer_set_speed(producer, 0);
-                mlt_consumer_purge(consumer);
-                mlt_producer_seek(producer, position);
-                mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
-                fire_jack_seek_event(jack, position);
+                if (playback_control) {
+                    set_playback_speed(consumer, jack, 0.0);
+                    playback_seek(consumer, jack, position);
+                } else {
+                    mlt_producer_set_speed(producer, 0);
+                    mlt_consumer_purge(consumer);
+                    mlt_producer_seek(producer, position);
+                    mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
+                    fire_jack_seek_event(jack, position);
+                }
             }
             break;
         case 'j':
-            if (multitrack != NULL) {
-                position = mlt_multitrack_clip(multitrack, mlt_whence_relative_current, 1);
-                mlt_consumer_purge(consumer);
-                mlt_producer_seek(producer, position);
-                fire_jack_seek_event(jack, position);
-            }
-            break;
         case 'k':
             if (multitrack != NULL) {
-                position = mlt_multitrack_clip(multitrack, mlt_whence_relative_current, -1);
-                mlt_consumer_purge(consumer);
-                mlt_producer_seek(producer, position);
-                fire_jack_seek_event(jack, position);
+                int direction = value[0] == 'j' ? 1 : -1;
+                if (playback_control) {
+                    mlt_position source_in = mlt_properties_get_position(consumer_properties,
+                                                                         "_playback_source_in");
+                    position = playback_clip(multitrack, position + source_in, direction)
+                               - source_in;
+                    playback_seek(consumer, jack, position);
+                } else {
+                    position = mlt_multitrack_clip(multitrack,
+                                                   mlt_whence_relative_current,
+                                                   direction);
+                    mlt_consumer_purge(consumer);
+                    mlt_producer_seek(producer, position);
+                    fire_jack_seek_event(jack, position);
+                }
             }
             break;
         case 'l':
             if (producer != NULL) {
                 position++;
-                mlt_consumer_purge(consumer);
-                if (mlt_producer_get_speed(producer) != 0) {
-                    mlt_producer_set_speed(producer, 0);
-                    mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
+                if (playback_control) {
+                    if (mlt_properties_get_double(consumer_properties, "playback_speed") != 0.0)
+                        set_playback_speed(consumer, jack, 0.0);
+                    else
+                        playback_seek(consumer, jack, position);
                 } else {
-                    mlt_producer_seek(producer, position);
-                    fire_jack_seek_event(jack, position);
+                    mlt_consumer_purge(consumer);
+                    if (mlt_producer_get_speed(producer) != 0) {
+                        mlt_producer_set_speed(producer, 0);
+                        mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
+                    } else {
+                        mlt_producer_seek(producer, position);
+                        fire_jack_seek_event(jack, position);
+                    }
                 }
             }
             break;
         case 'L':
             if (producer != NULL) {
                 position += mlt_producer_get_fps(producer) * 60;
-                mlt_consumer_purge(consumer);
-                mlt_producer_seek(producer, position);
-                fire_jack_seek_event(jack, position);
+                if (playback_control) {
+                    playback_seek(consumer, jack, position);
+                } else {
+                    mlt_consumer_purge(consumer);
+                    mlt_producer_seek(producer, position);
+                    fire_jack_seek_event(jack, position);
+                }
             }
             break;
         }
@@ -270,6 +342,19 @@ static void transport_action(mlt_producer producer, char *value)
 
 static void on_jack_started(mlt_properties owner, mlt_consumer consumer, mlt_event_data event_data)
 {
+    mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer);
+    if (mlt_properties_get_int(properties, "playback_control")) {
+        if (mlt_properties_get_double(properties, "playback_speed") != 0.0) {
+            mlt_properties jack = mlt_properties_get_data(properties, "jack_filter", NULL);
+            mlt_events_fire(jack, "jack-stop", mlt_event_data_none());
+        } else {
+            mlt_properties_set_double(properties, "playback_speed", 1.0);
+            mlt_properties_set_position(properties,
+                                        "playback_seek_position",
+                                        mlt_event_data_to_int(event_data));
+        }
+        return;
+    }
     mlt_producer producer = mlt_properties_get_data(MLT_CONSUMER_PROPERTIES(consumer),
                                                     "transport_producer",
                                                     NULL);
@@ -291,6 +376,14 @@ static void on_jack_started(mlt_properties owner, mlt_consumer consumer, mlt_eve
 
 static void on_jack_stopped(mlt_properties owner, mlt_consumer consumer, mlt_event_data event_data)
 {
+    mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer);
+    if (mlt_properties_get_int(properties, "playback_control")) {
+        mlt_properties_set_double(properties, "playback_speed", 0.0);
+        mlt_properties_set_position(properties,
+                                    "playback_seek_position",
+                                    mlt_event_data_to_int(event_data));
+        return;
+    }
     mlt_producer producer = mlt_properties_get_data(MLT_CONSUMER_PROPERTIES(consumer),
                                                     "transport_producer",
                                                     NULL);
@@ -343,6 +436,17 @@ static int consumer_is_xml(mlt_consumer consumer)
     mlt_properties properties = consumer ? MLT_CONSUMER_PROPERTIES(consumer) : NULL;
     const char *service = properties ? mlt_properties_get(properties, "mlt_service") : NULL;
     return service && !strcmp(service, "xml");
+}
+
+static int consumer_is_playback(mlt_consumer consumer)
+{
+    mlt_properties properties = consumer ? MLT_CONSUMER_PROPERTIES(consumer) : NULL;
+    const char *service = properties ? mlt_properties_get(properties, "mlt_service") : NULL;
+    return service
+           && (!strcmp(service, "sdl") || !strcmp(service, "sdl_audio")
+               || !strcmp(service, "sdl_preview") || !strcmp(service, "sdl_still")
+               || !strcmp(service, "sdl2") || !strcmp(service, "sdl2_audio")
+               || !strcmp(service, "rtaudio"));
 }
 
 /* True when an argument is a placebo service id, including "placebo.name:arg". */
@@ -525,21 +629,38 @@ void report_progress(
     mlt_producer producer, int progress, int *last_position, mlt_consumer consumer, int silent)
 {
     if (!silent && mlt_properties_get_int(MLT_PRODUCER_PROPERTIES(producer), "stats_off") == 0) {
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer);
+        int playback_control = mlt_properties_get_int(properties, "playback_control");
         if (progress) {
-            int current_position = mlt_producer_position(producer);
-            if (current_position > *last_position) {
+            int current_position = playback_control
+                                       ? mlt_properties_get_position(properties,
+                                                                     "playback_current_position")
+                                       : mlt_producer_position(producer);
+            int duration = playback_control
+                               ? mlt_properties_get_position(properties, "_playback_source_duration")
+                               : mlt_producer_get_playtime(producer);
+            if (duration > 0
+                && (playback_control ? current_position != *last_position
+                                     : current_position > *last_position)) {
                 fprintf(stderr,
                         "Current Frame: %10d, percentage: %10d%c",
                         current_position,
-                        100 * current_position / mlt_producer_get_playtime(producer),
+                        (int) (100.0 * current_position / duration),
                         progress == 2 ? '\n' : '\r');
                 *last_position = current_position;
             }
         } else {
+            double speed = playback_control
+                               ? mlt_properties_get_double(MLT_CONSUMER_PROPERTIES(consumer),
+                                                           "playback_speed")
+                               : mlt_producer_get_speed(producer);
             fprintf(stderr,
                     "Current Position: %10d, Speed: %6.2fx\r",
-                    (int) mlt_consumer_position(consumer),
-                    mlt_producer_get_speed(producer));
+                    playback_control
+                        ? (int) mlt_properties_get_position(MLT_CONSUMER_PROPERTIES(consumer),
+                                                            "playback_current_position")
+                        : (int) mlt_consumer_position(consumer),
+                    speed);
         }
         fflush(stderr);
     }
@@ -893,6 +1014,7 @@ int main(int argc, char **argv)
     const char *repo_path = NULL;
     int is_consumer_explicit = 0;
     int is_setlocale = 0;
+    mlt_producer playback_source = NULL;
 
     // Handle abnormal exit situations.
     signal(SIGSEGV, abnormal_exit_handler);
@@ -1209,6 +1331,11 @@ int main(int argc, char **argv)
                 mlt_properties_inherit(properties, group);
             }
 
+            if (!mlt_properties_exists(properties, "playback_control"))
+                mlt_properties_set_int(properties,
+                                       "playback_control",
+                                       consumer_is_playback(consumer));
+            int playback_control = mlt_properties_get_int(properties, "playback_control");
             int in = mlt_properties_get_int(properties, "in");
             int out = mlt_properties_get_int(properties, "out");
             if (in > 0 || out > 0) {
@@ -1218,15 +1345,36 @@ int main(int argc, char **argv)
                 mlt_producer_set_in_and_out(melt, in, out);
                 mlt_producer_seek(melt, 0);
             }
+            if (playback_control) {
+                mlt_properties_set_position(properties,
+                                            "_playback_source_in",
+                                            mlt_producer_get_in(melt));
+                mlt_properties_set_position(properties,
+                                            "_playback_source_duration",
+                                            mlt_producer_get_playtime(melt));
+                playback_source = melt;
+            }
             // Connect consumer to melt
-            mlt_consumer_connect(consumer, MLT_PRODUCER_SERVICE(melt));
+            if (!error && mlt_consumer_connect(consumer, MLT_PRODUCER_SERVICE(melt))) {
+                fprintf(stderr, "Error: Could not connect consumer to producer.\n");
+                error = EXIT_FAILURE;
+            } else if (!error && playback_control) {
+                melt = MLT_PRODUCER(mlt_service_producer(MLT_CONSUMER_SERVICE(consumer)));
+                mlt_properties_set_data(properties, "transport_producer", melt, 0, NULL, NULL);
+                mlt_properties_set_data(MLT_PRODUCER_PROPERTIES(melt),
+                                        "transport_consumer",
+                                        consumer,
+                                        0,
+                                        NULL,
+                                        NULL);
+            }
 
             // Start the consumer
             mlt_events_listen(properties,
                               consumer,
                               "consumer-fatal-error",
                               (mlt_listener) on_fatal_error);
-            if (mlt_consumer_start(consumer) == 0) {
+            if (!error && mlt_consumer_start(consumer) == 0) {
                 // Try to exit gracefully upon these signals
                 signal(SIGINT, stop_handler);
                 signal(SIGTERM, stop_handler);
@@ -1255,6 +1403,8 @@ int main(int argc, char **argv)
     if (consumer && !error) {
         error = mlt_properties_get_int(MLT_CONSUMER_PROPERTIES(consumer), "melt_error");
         mlt_consumer_connect(consumer, NULL);
+        if (playback_source)
+            melt = playback_source;
     }
 
     // Flush all open writable streams
