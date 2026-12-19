@@ -2,7 +2,7 @@ schema_version: 7.2
 type: filter
 identifier: qtcrop
 title: Crop by padding
-version: 3
+version: 4
 copyright: Meltytech, LLC
 creator: Dan Dennedy
 license: LGPLv2.1
@@ -27,17 +27,22 @@ parameters:
 
   - identifier: circle
     title: Use Circle
-    description: Whether to use a circle instead of a rectangle
+    description: >
+      Whether to use a circle or ellipse instead of a rectangle. The circle
+      is centered on rect. A zero-size rect puts that center at x, y.
     type: boolean
     default: 0
     mutable: yes
 
   - identifier: radius
     title: Radius
-    description: Keyframable amount of circle or rectangle rounding
+    description: >
+      Keyframable circle radius, relative to half the frame diagonal, or the
+      corner radius of a rectangle. A negative value on a circle draws an
+      ellipse bounded by rect.
     type: float
     default: 0.0
-    minimum: 0.0
+    minimum: -1.0
     maximum: 1.0
     mutable: yes
     animation: yes
@@ -49,3 +54,13 @@ parameters:
     default: "#00000000"
     mutable: yes
     animation: yes
+
+  - identifier: inside
+    title: Inside
+    description: >
+      Paint the padding color inside the shape and keep the source image
+      outside it. A fully transparent source stays transparent outside the
+      shape, so the padding color is limited to the shape.
+    type: boolean
+    default: 0
+    mutable: yes
