@@ -27,17 +27,22 @@ parameters:
 
   - identifier: circle
     title: Use Circle
-    description: Whether to use a circle instead of a rectangle
+    description: >
+      Whether to use a circle or ellipse instead of a rectangle. The circle
+      is centered on rect. A zero-size rect puts that center at x, y.
     type: boolean
     default: 0
     mutable: yes
 
   - identifier: radius
     title: Radius
-    description: Keyframable amount of circle or rectangle rounding
+    description: >
+      Keyframable circle radius, relative to half the frame diagonal, or the
+      corner radius of a rectangle. A negative value on a circle draws an
+      ellipse bounded by rect.
     type: float
     default: 0.0
-    minimum: 0.0
+    minimum: -1.0
     maximum: 1.0
     mutable: yes
     animation: yes

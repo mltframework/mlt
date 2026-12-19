@@ -74,26 +74,32 @@ static int get_image(mlt_frame frame,
         );
         if (!inside)
             bgImage.fill(pad);
-        if (mlt_properties_get_int(properties, "circle")) {
-            QPointF center(double(*width) / 2.0, double(*height) / 2.0);
-            double hypotenuse = sqrt(pow(*width, 2) + pow(*height, 2));
-            radius *= 0.5 * hypotenuse;
-            path.addEllipse(center, radius, radius);
+        const char *rectString = mlt_properties_get(properties, "rect");
+        if (qstrlen(rectString) > 0 && strchr(rectString, '%')) {
+            rect.x *= *width;
+            rect.w *= *width;
+            rect.y *= *height;
+            rect.h *= *height;
         } else {
-            const char *s = mlt_properties_get(properties, "rect");
-            if (qstrlen(s) > 0 && strchr(s, '%')) {
-                rect.x *= *width;
-                rect.w *= *width;
-                rect.y *= *height;
-                rect.h *= *height;
+            double scale = mlt_profile_scale_width(profile, *width);
+            double scale_height = mlt_profile_scale_height(profile, *height);
+            rect.x *= scale;
+            rect.y *= scale_height;
+            rect.w *= scale;
+            rect.h *= scale_height;
+        }
+        if (mlt_properties_get_int(properties, "circle")) {
+            // A negative radius is an ellipse bounded by rect. Otherwise the
+            // circle is centered on rect, so a zero-size rect uses x, y.
+            if (radius < 0.0) {
+                path.addEllipse(rect.x, rect.y, rect.w, rect.h);
             } else {
-                double scale = mlt_profile_scale_width(profile, *width);
-                double scale_height = mlt_profile_scale_height(profile, *height);
-                rect.x *= scale;
-                rect.y *= scale_height;
-                rect.w *= scale;
-                rect.h *= scale_height;
+                QPointF center(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                double hypotenuse = sqrt(pow(*width, 2) + pow(*height, 2));
+                radius *= 0.5 * hypotenuse;
+                path.addEllipse(center, radius, radius);
             }
+        } else {
             radius *= 0.5 * MIN(rect.w, rect.h);
             path.addRoundedRect(rect.x, rect.y, rect.w, rect.h, radius, radius);
         }

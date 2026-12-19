@@ -184,6 +184,107 @@ private Q_SLOTS:
         QCOMPARE(int(center[2]), 255);
         QCOMPARE(int(center[3]), 255);
     }
+
+    // Full-size transparent frame, then qtcrop. No resize, so the shape pixels are the filter's.
+    bool renderShape(const char *rect, double radius, uint8_t **image, int *width, int *height)
+    {
+        Profile profile;
+        profile.set_width(64);
+        profile.set_height(64);
+        profile.set_sample_aspect(1, 1);
+        profile.set_display_aspect(1, 1);
+        profile.set_progressive(1);
+        profile.set_explicit(1);
+
+        mlt_frame frame = mlt_frame_init(NULL);
+        if (!frame)
+            return false;
+        mlt_properties properties = MLT_FRAME_PROPERTIES(frame);
+        mlt_properties_set_int(properties, "meta.media.width", 64);
+        mlt_properties_set_int(properties, "meta.media.height", 64);
+        mlt_properties_set_double(properties, "aspect_ratio", 1.0);
+
+        RgbaSource spec = {64, 64, NULL};
+        mlt_properties_set_data(properties, "rgba_source", &spec, 0, NULL, NULL);
+        mlt_frame_push_get_image(frame, rgbaSquare);
+
+        Filter crop(profile, "qtcrop", NULL);
+        if (!crop.is_valid()) {
+            mlt_frame_close(frame);
+            return false;
+        }
+        crop.set("circle", 1);
+        crop.set("rect", rect);
+        crop.set("radius", radius);
+        crop.set("color", "#ff0000ff");
+        crop.set("inside", 1);
+        mlt_filter_process(crop.get_filter(), frame);
+
+        if (m_heldFrame)
+            mlt_frame_close(m_heldFrame);
+        m_heldFrame = frame;
+
+        mlt_image_format format = mlt_image_rgba;
+        *width = 64;
+        *height = 64;
+        const int error = mlt_frame_get_image(frame, image, &format, width, height, 0);
+        if (error != 0 || format != mlt_image_rgba)
+            return false;
+        return !QTest::currentTestFailed();
+    }
+
+    static const uint8_t *pixel(const uint8_t *image, int width, int x, int y)
+    {
+        return image + 4 * (y * width + x);
+    }
+
+    void circleUsesRectCenter()
+    {
+        Profile profile;
+        Filter probe(profile, "qtcrop", NULL);
+        if (!probe.is_valid())
+            QSKIP("qtcrop is unavailable");
+
+        uint8_t *image = NULL;
+        int width = 0, height = 0;
+        // Default full-frame rect stays centered. Radius is a fraction of half the diagonal.
+        QVERIFY(renderShape("0%/0%:100%x100%", 0.2, &image, &width, &height));
+        QCOMPARE(width, 64);
+        QCOMPARE(height, 64);
+        const uint8_t *center = pixel(image, width, 32, 32);
+        const uint8_t *corner = pixel(image, width, 0, 0);
+        QCOMPARE(int(center[2]), 255);
+        QCOMPARE(int(center[3]), 255);
+        QCOMPARE(int(corner[3]), 0);
+
+        // A zero-size rect uses x, y as the center, not the frame center.
+        QVERIFY(renderShape("75%/25%:0%x0%", 0.2, &image, &width, &height));
+        const uint8_t *atPoint = pixel(image, width, 48, 16);
+        const uint8_t *frameCenter = pixel(image, width, 32, 32);
+        QCOMPARE(int(atPoint[2]), 255);
+        QCOMPARE(int(atPoint[3]), 255);
+        QCOMPARE(int(frameCenter[3]), 0);
+    }
+
+    void negativeRadiusDrawsEllipse()
+    {
+        Profile profile;
+        Filter probe(profile, "qtcrop", NULL);
+        if (!probe.is_valid())
+            QSKIP("qtcrop is unavailable");
+
+        uint8_t *image = NULL;
+        int width = 0, height = 0;
+        // 25%/25%:50%x50% is the box from (16,16) to (48,48).
+        QVERIFY(renderShape("25%/25%:50%x50%", -1.0, &image, &width, &height));
+        const uint8_t *inside = pixel(image, width, 32, 32);
+        const uint8_t *outsideBox = pixel(image, width, 4, 4);
+        const uint8_t *boxCorner = pixel(image, width, 18, 18);
+        QCOMPARE(int(inside[2]), 255);
+        QCOMPARE(int(inside[3]), 255);
+        QCOMPARE(int(outsideBox[3]), 0);
+        QCOMPARE(int(boxCorner[3]), 0);
+    }
 };
 
 QTEST_APPLESS_MAIN(TestQtCrop)
