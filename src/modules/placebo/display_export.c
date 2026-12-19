@@ -440,7 +440,8 @@ static int export_render(mlt_vulkan_image *image,
     int room;
     int result;
 
-    if (!image || !params || !desc || image->nb_planes < 1 || params->size < (int) sizeof(int)
+    if (!image || !params || !desc || image->nb_planes < 1
+        || image->nb_planes > MLT_VULKAN_MAX_PLANES || params->size < (int) sizeof(int)
         || desc->size < (int) sizeof(int))
         return 1;
     memcpy(&wanted, params, params->size < (int) sizeof(wanted) ? params->size : sizeof(wanted));
