@@ -787,13 +787,9 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
     mlt_frame src_frame = NULL;
     mlt_position last_frame_position = 0;
     mlt_position in_frame_pos = source_frame_position(source_time, source_fps);
-    double frame_time = (double) in_frame_pos / source_fps;
+    double frame_time;
     double source_end_time = source_time + fabs(source_duration);
-    if (frame_time == source_end_time) {
-        // Force one frame to be sent.
-        source_end_time += 0.0000000001;
-    }
-    while (frame_time < source_end_time) {
+    do {
         if (pdata->prev_frame && in_frame_pos == pdata->prev_frame_position) {
             // Reuse the previous frame to avoid seeking.
             src_frame = pdata->prev_frame;
@@ -820,7 +816,7 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
         in_frame_pos++;
         frame_time = (double) in_frame_pos / source_fps;
         in_frame_count++;
-    }
+    } while (frame_time < source_end_time);
 
     if (!src_frame) {
         mlt_frame_close(*frame);

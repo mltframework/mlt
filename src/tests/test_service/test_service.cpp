@@ -17,6 +17,7 @@
  */
 
 #include <atomic>
+#include <cmath>
 #include <mlt++/Mlt.h>
 #include <thread>
 #include <QtTest>
@@ -653,6 +654,63 @@ private Q_SLOTS:
             QCOMPARE(mlt_producer_get_length(producer), 200);
             QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
         }
+    }
+
+    void TimeremapFrozenFrame_data()
+    {
+        QTest::addColumn<double>("time");
+        QTest::addColumn<double>("nextTime");
+        QTest::addColumn<int>("sourcePosition");
+        const double boundary = 1.0 / 25.0;
+        const double below = std::nextafter(boundary, 0.0);
+        QTest::newRow("snapped-frozen") << below << below << 1;
+        QTest::newRow("snapped-tiny-interval") << std::nextafter(below, 0.0) << below << 1;
+        QTest::newRow("exact-boundary") << boundary << boundary << 1;
+        QTest::newRow("below-tolerance") << 0.03999999 << 0.03999999 << 0;
+        QTest::newRow("fractional-frame") << 0.06 << 0.06 << 1;
+    }
+
+    void TimeremapFrozenFrame()
+    {
+        QFETCH(double, time);
+        QFETCH(double, nextTime);
+        QFETCH(int, sourcePosition);
+        Profile profile;
+        profile.set_frame_rate(25, 1);
+        Producer source(profile, "color");
+        QVERIFY(source.is_valid());
+        Chain chain(profile);
+        Link link("timeremap");
+        QVERIFY(link.is_valid());
+        chain.set_source(source);
+        QCOMPARE(mlt_properties_anim_set_double(link.get_properties(),
+                                                "time_map",
+                                                time,
+                                                0,
+                                                0,
+                                                mlt_keyframe_linear),
+                 0);
+        QCOMPARE(mlt_properties_anim_set_double(link.get_properties(),
+                                                "time_map",
+                                                nextTime,
+                                                1,
+                                                0,
+                                                mlt_keyframe_linear),
+                 0);
+        QCOMPARE(mlt_properties_anim_get_double(link.get_properties(), "time_map", 0, 0), time);
+        QCOMPARE(chain.attach(link), 0);
+
+        mlt_frame frame = nullptr;
+        QCOMPARE(mlt_service_get_frame(chain.get_service(), &frame, 0), 0);
+        QVERIFY(frame);
+        mlt_properties mapped = mlt_frame_get_unique_properties(frame, link.get_service());
+        QVERIFY(mapped);
+        QByteArray key = QByteArray::number(sourcePosition);
+        mlt_frame sourceFrame = static_cast<mlt_frame>(
+            mlt_properties_get_data(mapped, key.constData(), nullptr));
+        QVERIFY(sourceFrame);
+        QCOMPARE(mlt_frame_get_position(sourceFrame), sourcePosition);
+        mlt_frame_close(frame);
     }
 
     void ConsumerPlaybackFrameAccuracy_data()
