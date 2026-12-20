@@ -232,6 +232,69 @@ private Q_SLOTS:
         QVERIFY(producer.get_producer() != nullptr);
     }
 
+    void CircularReferenceIsIgnored_data()
+    {
+        QTest::addColumn<QByteArray>("xml");
+        QTest::addColumn<int>("length");
+        QTest::newRow("playlist itself")
+            << QByteArray(R"(<mlt><playlist id="p"><entry producer="p"/></playlist></mlt>)") << 0;
+        QTest::newRow("tractor itself")
+            << QByteArray(R"(<mlt><tractor id="t"><track producer="t"/></tractor></mlt>)") << 0;
+        QTest::newRow("tractor ancestor") << QByteArray(
+            R"(<mlt><tractor id="t"><multitrack><track producer="t"/></multitrack></tractor></mlt>)")
+                                          << 0;
+        QTest::newRow("tractor multitrack") << QByteArray(
+            R"(<mlt><tractor><multitrack id="m"/><track producer="m"/></tractor></mlt>)")
+                                            << 0;
+        QTest::newRow("tractor in its multitrack") << QByteArray(
+            R"(<mlt><tractor id="t"/><multitrack><track producer="t"/></multitrack></mlt>)")
+                                                   << 0;
+        QTest::newRow("tractor in a later multitrack") << QByteArray(
+            R"(<mlt><tractor id="t"><multitrack/></tractor><multitrack><track producer="t"/></multitrack></mlt>)")
+                                                       << 0;
+        QTest::newRow("entry outside its playlist")
+            << QByteArray(R"(<mlt><playlist id="p"/><entry producer="p"/></mlt>)") << 0;
+        QTest::newRow("track outside its tractor")
+            << QByteArray(R"(<mlt><tractor id="t"/><track producer="t"/></mlt>)") << 0;
+        QTest::newRow("playlist itself after a clip") << QByteArray(
+            R"(<mlt><playlist id="p"><blank length="10"/><entry producer="p"/></playlist></mlt>)")
+                                                      << 10;
+        QTest::newRow("earlier playlist") << QByteArray(
+            R"(<mlt><playlist id="p"><blank length="10"/></playlist><tractor><track producer="p"/></tractor></mlt>)")
+                                          << 10;
+        QTest::newRow("earlier playlist entry") << QByteArray(
+            R"(<mlt><playlist id="p"><blank length="10"/></playlist><playlist><entry producer="p"/></playlist></mlt>)")
+                                                << 10;
+    }
+
+    void CircularReferenceIsIgnored()
+    {
+        QFETCH(QByteArray, xml);
+        QFETCH(int, length);
+        Profile profile;
+        Producer producer(profile, "xml-string", xml.constData());
+
+        QVERIFY(producer.is_valid());
+        QCOMPARE(producer.get_length(), length);
+    }
+
+    void NestedProjectIsNotCircular()
+    {
+        QTemporaryFile inner(QDir::tempPath() + "/mlt-nested-XXXXXX.mlt");
+        QVERIFY(inner.open());
+        inner.write(R"(<mlt><playlist id="p"><blank length="10"/></playlist>)"
+                    R"(<tractor><multitrack><track producer="p"/></multitrack></tractor></mlt>)");
+        inner.flush();
+        QByteArray xml = "<mlt><producer id=\"n\" mlt_service=\"xml\" resource=\""
+                         + inner.fileName().toUtf8()
+                         + "\"/><playlist><entry producer=\"n\"/><entry producer=\"n\"/>"
+                           "</playlist></mlt>";
+        Profile profile;
+        Producer producer(profile, "xml-string", xml.constData());
+        QVERIFY(producer.is_valid());
+        QCOMPARE(producer.get_length(), 20);
+    }
+
     void PlaceboShaderResourceIsQualified()
     {
         if (!mlt_properties_exists(mlt_repository_filters(mlt_factory_repository()),
