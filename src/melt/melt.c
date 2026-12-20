@@ -1357,18 +1357,21 @@ int main(int argc, char **argv)
                 playback_source = melt;
             }
             // Connect consumer to melt
-            if (!error && mlt_consumer_connect(consumer, MLT_PRODUCER_SERVICE(melt))) {
-                fprintf(stderr, "Error: Could not connect consumer to producer.\n");
-                error = EXIT_FAILURE;
-            } else if (!error && playback_control) {
-                melt = MLT_PRODUCER(mlt_service_producer(MLT_CONSUMER_SERVICE(consumer)));
-                mlt_properties_set_data(properties, "transport_producer", melt, 0, NULL, NULL);
-                mlt_properties_set_data(MLT_PRODUCER_PROPERTIES(melt),
-                                        "transport_consumer",
-                                        consumer,
-                                        0,
-                                        NULL,
-                                        NULL);
+            if (!error) {
+                int result = mlt_consumer_connect(consumer, MLT_PRODUCER_SERVICE(melt));
+                if (result && (playback_control || result != 3)) {
+                    fprintf(stderr, "Error: Could not connect consumer to producer.\n");
+                    error = EXIT_FAILURE;
+                } else if (playback_control) {
+                    melt = MLT_PRODUCER(mlt_service_producer(MLT_CONSUMER_SERVICE(consumer)));
+                    mlt_properties_set_data(properties, "transport_producer", melt, 0, NULL, NULL);
+                    mlt_properties_set_data(MLT_PRODUCER_PROPERTIES(melt),
+                                            "transport_consumer",
+                                            consumer,
+                                            0,
+                                            NULL,
+                                            NULL);
+                }
             }
 
             // Start the consumer
