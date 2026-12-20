@@ -507,6 +507,11 @@ static void on_start_multitrack(deserialise_context context,
                                     NULL);
 
         context_push_service(context, parent, type);
+        // A track referencing the multitrack is a reference to the tractor itself
+        char s[BRANCH_SIG_LEN];
+        char *branch = mlt_properties_get(MLT_SERVICE_PROPERTIES(parent), "_xml_branch");
+        if (branch && !strncmp(serialise_branch(context, s), branch, strlen(branch)))
+            mlt_properties_set_string(properties, "_xml_branch", branch);
         context_push_service(context, service, mlt_multitrack_type);
     } else {
         mlt_log_error(NULL, "[producer_xml] Invalid multitrack position\n");
