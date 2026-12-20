@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <mlt++/Mlt.h>
+#include <thread>
 #include <QtTest>
 using namespace Mlt;
 
@@ -740,7 +741,70 @@ private Q_SLOTS:
                                   5000);
         mlt_events_disconnect(properties, &seekRequested);
         QCOMPARE(mlt_consumer_stop(c), 0);
+        mlt_properties_set_position(properties, "playback_seek_position", 2100);
+        QCOMPARE(mlt_consumer_start(c), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(mlt_properties_get_position(properties,
+                                                              "playback_current_position"),
+                                  2100,
+                                  5000);
+        mlt_properties_set_position(properties, "playback_seek_position", 2200);
+        QTRY_COMPARE_WITH_TIMEOUT(mlt_properties_get_position(properties,
+                                                              "playback_current_position"),
+                                  2200,
+                                  5000);
+        QCOMPARE(mlt_consumer_stop(c), 0);
         QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
+    }
+
+    void ConsumerPlaybackStopDuringUpdates()
+    {
+        for (int realTime : {0, -1, -2}) {
+            Profile profile;
+            Producer source(profile, "color");
+            QVERIFY(source.is_valid());
+            mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(source.get_producer()),
+                                        "length",
+                                        10000);
+            mlt_producer_set_in_and_out(source.get_producer(), 0, 9999);
+            Consumer consumer(profile, "null");
+            QVERIFY(consumer.is_valid());
+            mlt_consumer c = consumer.get_consumer();
+            mlt_properties properties = MLT_CONSUMER_PROPERTIES(c);
+            mlt_properties_set_int(properties, "real_time", realTime);
+            mlt_properties_set_int(properties, "terminate_on_pause", 0);
+            mlt_properties_set_int(properties, "playback_control", 1);
+            mlt_properties_set_double(properties, "playback_speed", 0);
+            QCOMPARE(mlt_consumer_connect(c, source.get_service()), 0);
+
+            for (int i = 0; i < 10; ++i) {
+                const int position = 1000 + i * 100;
+                mlt_properties_set_position(properties, "playback_seek_position", position);
+                QCOMPARE(mlt_consumer_start(c), 0);
+                QTRY_COMPARE_WITH_TIMEOUT(mlt_properties_get_position(properties,
+                                                                      "playback_current_position"),
+                                          position,
+                                          5000);
+                mlt_properties_set_position(properties, "playback_seek_position", position + 1);
+                QTRY_COMPARE_WITH_TIMEOUT(mlt_properties_get_position(properties,
+                                                                      "playback_current_position"),
+                                          position + 1,
+                                          5000);
+                std::atomic_bool updating{true};
+                std::thread updates([&]() {
+                    int next = position + 2;
+                    while (updating.load()) {
+                        mlt_properties_set_position(properties, "playback_seek_position", next);
+                        next = next == position + 20 ? position + 2 : next + 1;
+                    }
+                });
+                QTest::qWait(10);
+                const int result = mlt_consumer_stop(c);
+                updating.store(false);
+                updates.join();
+                QCOMPARE(result, 0);
+            }
+            QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
+        }
     }
 
     void ConsumerPlaybackPausedPrefillWithSdl()

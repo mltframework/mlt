@@ -140,6 +140,7 @@ typedef struct
     double playback_speed;
     atomic_int playback_pending;
     pthread_mutex_t playback_wakeup_mutex;
+    pthread_mutex_t playback_queue_start_mutex;
     pthread_cond_t playback_wakeup_cond;
     pthread_t playback_wakeup_thread;
     int playback_wakeup_state;
@@ -258,6 +259,7 @@ int mlt_consumer_init(mlt_consumer self, void *child, mlt_profile profile)
         pthread_mutex_init(&priv->position_mutex, NULL);
         pthread_mutex_init(&priv->prefill_ready_mutex, NULL);
         pthread_mutex_init(&priv->playback_wakeup_mutex, NULL);
+        pthread_mutex_init(&priv->playback_queue_start_mutex, NULL);
         pthread_cond_init(&priv->playback_wakeup_cond, NULL);
     }
     return error;
@@ -496,6 +498,25 @@ static void *playback_wakeup_thread(void *arg)
     return NULL;
 }
 
+static int start_playback_wakeup(mlt_consumer self)
+{
+    consumer_private *priv = self->local;
+    int result = 0;
+    pthread_mutex_lock(&priv->playback_wakeup_mutex);
+    if (!(priv->playback_wakeup_state & playback_wakeup_started)) {
+        priv->playback_wakeup_state = atomic_load(&priv->playback_pending) & playback_dirty
+                                          ? playback_wakeup_pending
+                                          : 0;
+        result = pthread_create(&priv->playback_wakeup_thread, NULL, playback_wakeup_thread, self);
+        if (!result)
+            priv->playback_wakeup_state |= playback_wakeup_started;
+    }
+    pthread_mutex_unlock(&priv->playback_wakeup_mutex);
+    if (result)
+        mlt_log_error(MLT_CONSUMER_SERVICE(self), "Cannot create playback wakeup thread.\n");
+    return result;
+}
+
 static void stop_playback_wakeup(mlt_consumer self)
 {
     consumer_private *priv = self->local;
@@ -652,17 +673,10 @@ int mlt_consumer_connect(mlt_consumer self, mlt_service producer)
                           self,
                           "property-changed",
                           (mlt_listener) on_playback_source_property_changed);
-    if (!result) {
-        pthread_mutex_lock(&priv->playback_wakeup_mutex);
-        priv->playback_wakeup_state = 0;
-        result = pthread_create(&priv->playback_wakeup_thread, NULL, playback_wakeup_thread, self);
-        if (!result)
-            priv->playback_wakeup_state |= playback_wakeup_started;
-        pthread_mutex_unlock(&priv->playback_wakeup_mutex);
-        if (result) {
-            mlt_log_error(MLT_CONSUMER_SERVICE(self), "Cannot create playback wakeup thread.\n");
+    if (!result && !mlt_consumer_is_stopped(self)) {
+        result = start_playback_wakeup(self);
+        if (result)
             mlt_service_disconnect_producer(&self->parent, 0);
-        }
     }
     if (result) {
         mlt_events_disconnect(MLT_PRODUCER_PROPERTIES(source), chain);
@@ -846,6 +860,12 @@ int mlt_consumer_start(mlt_consumer self)
     // Start the service
     if (self->start != NULL)
         error = self->start(self);
+
+    if (!error && priv->playback_chain) {
+        error = start_playback_wakeup(self);
+        if (error)
+            mlt_consumer_stop(self);
+    }
 
     return error;
 }
@@ -1885,8 +1905,11 @@ static void consumer_read_ahead_start(mlt_consumer self)
 {
     consumer_private *priv = self->local;
 
-    if (priv->started)
+    pthread_mutex_lock(&priv->playback_queue_start_mutex);
+    if (priv->started) {
+        pthread_mutex_unlock(&priv->playback_queue_start_mutex);
         return;
+    }
 
     // We're running now
     priv->ahead = 1;
@@ -1900,9 +1923,12 @@ static void consumer_read_ahead_start(mlt_consumer self)
     // Create the condition
     pthread_cond_init(&priv->queue_cond, NULL);
 
+    pthread_mutex_unlock(&priv->playback_queue_start_mutex);
     // Create the read ahead
     mlt_thread_create(self, (mlt_thread_function_t) consumer_read_ahead_thread);
+    pthread_mutex_lock(&priv->playback_queue_start_mutex);
     priv->started = 1;
+    pthread_mutex_unlock(&priv->playback_queue_start_mutex);
 }
 
 /** Start the worker threads.
@@ -1917,8 +1943,11 @@ static void consumer_work_start(mlt_consumer self)
     int n = abs(priv->real_time);
     pthread_t *thread;
 
-    if (priv->started)
+    pthread_mutex_lock(&priv->playback_queue_start_mutex);
+    if (priv->started) {
+        pthread_mutex_unlock(&priv->playback_queue_start_mutex);
         return;
+    }
 
     thread = calloc(1, sizeof(pthread_t) * n);
 
@@ -1948,6 +1977,7 @@ static void consumer_work_start(mlt_consumer self)
     pthread_cond_init(&priv->queue_cond, NULL);
     pthread_cond_init(&priv->done_cond, NULL);
 
+    pthread_mutex_unlock(&priv->playback_queue_start_mutex);
     // Create the read ahead
     if (mlt_properties_get(MLT_CONSUMER_PROPERTIES(self), "priority")) {
         struct sched_param priority;
@@ -1981,7 +2011,9 @@ static void consumer_work_start(mlt_consumer self)
             thread++;
         }
     }
+    pthread_mutex_lock(&priv->playback_queue_start_mutex);
     priv->started = 1;
+    pthread_mutex_unlock(&priv->playback_queue_start_mutex);
 }
 
 /** Stop the read/render thread.
@@ -2118,13 +2150,15 @@ void mlt_consumer_purge(mlt_consumer self)
         if (self->purge)
             self->purge(self);
 
-        if (priv->started && priv->real_time)
+        pthread_mutex_lock(&priv->playback_queue_start_mutex);
+        int queue_started = priv->started && priv->real_time;
+        if (queue_started)
             pthread_mutex_lock(&priv->queue_mutex);
 
         while (priv->started && mlt_deque_count(priv->queue))
             mlt_frame_close(mlt_deque_pop_back(priv->queue));
 
-        if (priv->started && priv->real_time) {
+        if (queue_started) {
             priv->is_purge = 1;
             priv->process_head = 0;
             priv->paused_prefill_requested = 0;
@@ -2134,6 +2168,9 @@ void mlt_consumer_purge(mlt_consumer self)
             priv->preroll = 1;
             pthread_cond_broadcast(&priv->queue_cond);
             pthread_mutex_unlock(&priv->queue_mutex);
+        }
+        pthread_mutex_unlock(&priv->playback_queue_start_mutex);
+        if (queue_started) {
             sync_paused_prefill_ready(self);
             if (abs(priv->real_time) > 1) {
                 pthread_mutex_lock(&priv->done_mutex);
@@ -2845,6 +2882,8 @@ int mlt_consumer_stop(mlt_consumer self)
     mlt_properties properties = MLT_CONSUMER_PROPERTIES(self);
     consumer_private *priv = self->local;
 
+    stop_playback_wakeup(self);
+
     // Just in case...
     mlt_log(MLT_CONSUMER_SERVICE(self), MLT_LOG_DEBUG, "stopping put waiting\n");
     pthread_mutex_lock(&priv->put_mutex);
@@ -2943,6 +2982,7 @@ void mlt_consumer_close(mlt_consumer self)
             pthread_mutex_destroy(&priv->position_mutex);
             pthread_mutex_destroy(&priv->prefill_ready_mutex);
             pthread_mutex_destroy(&priv->playback_wakeup_mutex);
+            pthread_mutex_destroy(&priv->playback_queue_start_mutex);
             pthread_cond_destroy(&priv->playback_wakeup_cond);
 
             mlt_service_close(&self->parent);
