@@ -5329,21 +5329,23 @@ static void producer_avformat_close(producer_avformat self)
 
 static void producer_close(mlt_producer parent)
 {
-    // Remove this instance from the cache
-    mlt_service_cache_purge(MLT_PRODUCER_SERVICE(parent));
-
-    // Detach the producer_avformat struct
+    // Detach the producer_avformat struct, which frames can keep alive after its parent.
+    // This must precede the purge, after which the cache no longer finds the struct.
     mlt_cache_item cache_item = mlt_service_cache_get(MLT_PRODUCER_SERVICE(parent),
                                                       "producer_avformat");
     producer_avformat self = mlt_cache_item_data(cache_item, NULL);
     if (self) {
         pthread_mutex_lock(&self->close_mutex);
+        mlt_events_disconnect(MLT_PRODUCER_PROPERTIES(parent), self);
         self->parent = NULL;
         parent->close = NULL;
         pthread_mutex_unlock(&self->close_mutex);
     } else {
         parent->close = NULL;
     }
+
+    // Remove this instance from the cache
+    mlt_service_cache_purge(MLT_PRODUCER_SERVICE(parent));
     mlt_cache_item_close(cache_item);
 
     // Close the parent
