@@ -232,6 +232,39 @@ private Q_SLOTS:
         QVERIFY(producer.get_producer() != nullptr);
     }
 
+    void CircularReferenceIsIgnored_data()
+    {
+        QTest::addColumn<QByteArray>("xml");
+        QTest::addColumn<int>("length");
+        QTest::newRow("playlist itself")
+            << QByteArray(R"(<mlt><playlist id="p"><entry producer="p"/></playlist></mlt>)") << 0;
+        QTest::newRow("tractor itself")
+            << QByteArray(R"(<mlt><tractor id="t"><track producer="t"/></tractor></mlt>)") << 0;
+        QTest::newRow("tractor ancestor") << QByteArray(
+            R"(<mlt><tractor id="t"><multitrack><track producer="t"/></multitrack></tractor></mlt>)")
+                                          << 0;
+        QTest::newRow("playlist itself after a clip") << QByteArray(
+            R"(<mlt><playlist id="p"><blank length="10"/><entry producer="p"/></playlist></mlt>)")
+                                                      << 10;
+        QTest::newRow("earlier playlist") << QByteArray(
+            R"(<mlt><playlist id="p"><blank length="10"/></playlist><tractor><track producer="p"/></tractor></mlt>)")
+                                          << 10;
+        QTest::newRow("earlier playlist entry") << QByteArray(
+            R"(<mlt><playlist id="p"><blank length="10"/></playlist><playlist><entry producer="p"/></playlist></mlt>)")
+                                                << 10;
+    }
+
+    void CircularReferenceIsIgnored()
+    {
+        QFETCH(QByteArray, xml);
+        QFETCH(int, length);
+        Profile profile;
+        Producer producer(profile, "xml-string", xml.constData());
+
+        QVERIFY(producer.is_valid());
+        QCOMPARE(producer.get_length(), length);
+    }
+
     void PlaceboShaderResourceIsQualified()
     {
         if (!mlt_properties_exists(mlt_repository_filters(mlt_factory_repository()),

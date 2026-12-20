@@ -977,6 +977,24 @@ static void on_start_blank(deserialise_context context, const xmlChar *name, con
     }
 }
 
+/** Look up a producer by id for an entry or track.
+ * Refuse one that is still being parsed (the parent or an ancestor):
+ * using it inside itself makes it recurse forever.
+ */
+static mlt_producer lookup_producer(deserialise_context context, const char *id)
+{
+    mlt_producer producer = mlt_properties_get_data(context->producer_map, id, NULL);
+    if (producer) {
+        char s[BRANCH_SIG_LEN];
+        char *branch = mlt_properties_get(MLT_PRODUCER_PROPERTIES(producer), "_xml_branch");
+        if (branch && !strncmp(serialise_branch(context, s), branch, strlen(branch))) {
+            mlt_log_error(NULL, "[producer_xml] Ignoring circular reference to producer '%s'\n", id);
+            return NULL;
+        }
+    }
+    return producer;
+}
+
 static void on_start_entry(deserialise_context context, const xmlChar *name, const xmlChar **atts)
 {
     mlt_producer entry = NULL;
@@ -991,9 +1009,7 @@ static void on_start_entry(deserialise_context context, const xmlChar *name, con
 
         // Look for the producer attribute
         if (xmlStrcmp(atts[0], _x("producer")) == 0) {
-            mlt_producer producer = mlt_properties_get_data(context->producer_map,
-                                                            (const char *) atts[1],
-                                                            NULL);
+            mlt_producer producer = lookup_producer(context, (const char *) atts[1]);
             if (producer != NULL)
                 mlt_properties_set_data(temp, "producer", producer, 0, NULL, NULL);
         }
@@ -1069,9 +1085,7 @@ static void on_start_track(deserialise_context context, const xmlChar *name, con
 
         // Look for the producer attribute
         if (xmlStrcmp(atts[0], _x("producer")) == 0) {
-            mlt_producer producer = mlt_properties_get_data(context->producer_map,
-                                                            (const char *) atts[1],
-                                                            NULL);
+            mlt_producer producer = lookup_producer(context, (const char *) atts[1]);
             if (producer != NULL)
                 mlt_properties_set_data(MLT_SERVICE_PROPERTIES(service),
                                         "producer",
@@ -1105,7 +1119,7 @@ static void on_end_track(deserialise_context context, const xmlChar *name)
         else
             mlt_log_error(NULL, "[producer_xml] track contained in an invalid container\n");
 
-        if (multitrack != NULL) {
+        if (multitrack != NULL && producer != NULL) {
             // Set producer i/o if specified
             if (mlt_properties_get(track_props, "in") != NULL
                 || mlt_properties_get(track_props, "out") != NULL) {
