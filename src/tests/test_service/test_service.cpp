@@ -477,6 +477,62 @@ private Q_SLOTS:
         QCOMPARE(mlt_producer_get_fps(producer), inputFps);
     }
 
+    void ConsumerPlaybackGenericDisconnect_data()
+    {
+        QTest::addColumn<bool>("disconnectAll");
+        QTest::addColumn<bool>("explicitCleanup");
+        QTest::newRow("single-explicit") << false << true;
+        QTest::newRow("single-close") << false << false;
+        QTest::newRow("all-explicit") << true << true;
+        QTest::newRow("all-close") << true << false;
+    }
+
+    void ConsumerPlaybackGenericDisconnect()
+    {
+        QFETCH(bool, disconnectAll);
+        QFETCH(bool, explicitCleanup);
+        Profile profile;
+        Producer source(profile, "color");
+        std::atomic<int> destroyed{0};
+        {
+            Consumer consumer(profile, "null");
+            mlt_consumer c = consumer.get_consumer();
+            mlt_properties properties = MLT_CONSUMER_PROPERTIES(c);
+            mlt_properties_set_int(properties, "playback_control", 1);
+            mlt_properties_set_int(MLT_PRODUCER_PROPERTIES(source.get_producer()),
+                                   "ignore_points",
+                                   1);
+            QCOMPARE(consumer.connect(source), 0);
+            mlt_service chain = mlt_service_producer(consumer.get_service());
+            QVERIFY(chain);
+            mlt_properties_set_data(
+                MLT_SERVICE_PROPERTIES(chain),
+                "_test_chain_destroyed",
+                &destroyed,
+                0,
+                +[](void *value) { ++*static_cast<std::atomic<int> *>(value); },
+                nullptr);
+
+            if (disconnectAll)
+                QCOMPARE(consumer.disconnect_all_producers(), 1);
+            else
+                QCOMPARE(consumer.disconnect_producer(), 0);
+            QCOMPARE(destroyed.load(), 0);
+            mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(source.get_producer()),
+                                        "length",
+                                        200);
+            mlt_properties_set_double(properties, "playback_speed", 2.0);
+            mlt_frame frame = mlt_consumer_get_frame(c);
+            QVERIFY(frame);
+            mlt_frame_close(frame);
+            QCOMPARE(mlt_producer_get_playtime(MLT_PRODUCER(chain)), 100);
+            if (explicitCleanup)
+                QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
+        }
+        QCOMPARE(destroyed.load(), 1);
+        source.set("length", 250);
+    }
+
     void ConsumerPlaybackFailedConnection()
     {
         Profile profile;

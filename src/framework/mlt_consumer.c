@@ -578,17 +578,6 @@ mlt_properties mlt_consumer_properties(mlt_consumer self)
     return self != NULL ? MLT_SERVICE_PROPERTIES(&self->parent) : NULL;
 }
 
-/** Connect the consumer to the producer.
- *
- * \public \memberof mlt_consumer_s
- * \param self a consumer
- * \param producer a producer
- * \return > 0 warning, == 0 success, < 0 serious error,
- *         1 = this service does not accept input,
- *         2 = the producer is invalid,
- *         3 = the producer is already registered with this consumer
- */
-
 static void close_playback(mlt_consumer self)
 {
     consumer_private *priv = self->local;
@@ -600,12 +589,27 @@ static void close_playback(mlt_consumer self)
     mlt_events_disconnect(properties, priv->playback_chain);
     mlt_events_disconnect(properties, self);
     mlt_service_disconnect_producer(MLT_CONSUMER_SERVICE(self), 0);
+    mlt_chain_close(priv->playback_chain);
     mlt_producer_close(priv->playback_source);
     priv->playback_source = NULL;
     priv->playback_chain = NULL;
     priv->playback_link = NULL;
     atomic_fetch_and(&priv->playback_pending, ~(playback_seek | playback_length));
 }
+
+/** Connect the consumer to the producer.
+ *
+ * When playback control is enabled, stop the consumer and pass NULL to
+ * disconnect playback before connecting another producer.
+ *
+ * \public \memberof mlt_consumer_s
+ * \param self a consumer
+ * \param producer a producer, or NULL to disconnect playback
+ * \return > 0 warning, == 0 success, < 0 serious error,
+ *         1 = this service does not accept input,
+ *         2 = the producer is invalid,
+ *         3 = the producer is already registered with this consumer
+ */
 
 int mlt_consumer_connect(mlt_consumer self, mlt_service producer)
 {
@@ -685,8 +689,8 @@ int mlt_consumer_connect(mlt_consumer self, mlt_service producer)
         priv->playback_source = NULL;
         priv->playback_chain = NULL;
         priv->playback_link = NULL;
+        mlt_chain_close(chain);
     }
-    mlt_chain_close(chain);
     return result;
 }
 

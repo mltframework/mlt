@@ -98,6 +98,9 @@
  * \properties \em video_off set non-zero to disable video processing
  * \properties \em playback_control enable consumer playback controls; default 0.
  * Set before connecting the producer; changing it while connected has no effect.
+ * Stop the consumer and use mlt_consumer_connect(consumer, NULL) to disconnect
+ * playback before reconnecting. Do not use the generic service connection or
+ * disconnection functions while playback is connected.
  * \properties \em playback_speed playback rate when playback_control is enabled;
  * defaults to 1.0 and may be changed during playback (negative reverses, zero pauses).
  * Purge buffered frames after changing it. Changes are anchored to the last
