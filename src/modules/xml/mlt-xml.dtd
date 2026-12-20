@@ -31,7 +31,7 @@
     name     CDATA    #REQUIRED
     value    CDATA    #IMPLIED
 >
-<!ELEMENT properties property >
+<!ELEMENT properties (property | properties)* >
 <!ATTLIST properties
     name     CDATA    #REQUIRED
 >
