@@ -295,6 +295,40 @@ private Q_SLOTS:
         QCOMPARE(producer.get_length(), 20);
     }
 
+    void ServiceInWrongElementIsClosedOnce_data()
+    {
+        QTest::addColumn<QByteArray>("xml");
+        const QByteArray clip(
+            R"(<producer id="c"><property name="mlt_service">color</property></producer>)");
+        const QByteArray list(R"(<playlist id="q"><entry producer="c"/></playlist>)");
+        QTest::newRow("track") << "<mlt>" + clip + "<tractor><track>" + list
+                                      + "</track></tractor></mlt>";
+        QTest::newRow("filter")
+            << "<mlt>" + clip + R"(<playlist><entry producer="c"><filter mlt_service="brightness">)"
+                   + list + "</filter></entry></playlist></mlt>";
+        QTest::newRow("transition")
+            << "<mlt>" + clip
+                   + R"(<tractor><multitrack><track producer="c"/></multitrack><transition mlt_service="mix">)"
+                   + list + "</transition></tractor></mlt>";
+        QTest::newRow("track in entry")
+            << "<mlt>" + clip
+                   + R"(<playlist><entry producer="c"><track><blank/></track></entry></playlist></mlt>)";
+        QTest::newRow("link") << QByteArray(
+            R"(<mlt><chain><property name="resource">color:red</property><link mlt_service="timeremap"><playlist/></link></chain></mlt>)");
+        QTest::newRow("producer") << "<mlt>" + clip + R"(<producer id="x">)" + list
+                                         + "</producer></mlt>";
+        QTest::newRow("consumer") << "<mlt>" + clip + R"(<consumer mlt_service="null">)" + list
+                                         + "</consumer></mlt>";
+    }
+
+    void ServiceInWrongElementIsClosedOnce()
+    {
+        QFETCH(QByteArray, xml);
+        Profile profile;
+        // Must not crash; these documents are malformed, so the result may be invalid.
+        Producer producer(profile, "xml-string", xml.constData());
+    }
+
     void PlaceboShaderResourceIsQualified()
     {
         if (!mlt_properties_exists(mlt_repository_filters(mlt_factory_repository()),

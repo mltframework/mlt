@@ -52,6 +52,7 @@ enum service_type {
     mlt_producer_type,
     mlt_playlist_type,
     mlt_entry_type,
+    mlt_track_type,
     mlt_tractor_type,
     mlt_multitrack_type,
     mlt_filter_type,
@@ -769,7 +770,7 @@ static void on_end_link(deserialise_context context, const xmlChar *name)
         mlt_log_error(NULL, "[producer_xml] Invalid top of stack on link close\n");
     }
 
-    if (service) {
+    if (service && type == mlt_link_type) {
         mlt_service_close(service);
     }
 }
@@ -963,7 +964,7 @@ static void on_end_producer(deserialise_context context, const xmlChar *name)
         }
     }
 
-    if (service) {
+    if (service && type == mlt_dummy_producer_type) {
         mlt_service_close(service);
     }
 }
@@ -1110,7 +1111,7 @@ static void on_start_track(deserialise_context context, const xmlChar *name, con
     }
 
     // Push the dummy service onto the stack
-    context_push_service(context, service, mlt_entry_type);
+    context_push_service(context, service, mlt_track_type);
 }
 
 static void on_end_track(deserialise_context context, const xmlChar *name)
@@ -1119,7 +1120,7 @@ static void on_end_track(deserialise_context context, const xmlChar *name)
     enum service_type track_type;
     mlt_service track = context_pop_service(context, &track_type);
 
-    if (track != NULL && track_type == mlt_entry_type) {
+    if (track != NULL && track_type == mlt_track_type) {
         mlt_properties track_props = MLT_SERVICE_PROPERTIES(track);
         enum service_type parent_type = mlt_invalid_type;
         mlt_service parent = context_pop_service(context, &parent_type);
@@ -1172,7 +1173,7 @@ static void on_end_track(deserialise_context context, const xmlChar *name)
         mlt_log_error(NULL, "[producer_xml] Invalid state at end of track\n");
     }
 
-    if (track) {
+    if (track && track_type == mlt_track_type) {
         mlt_service_close(track);
     }
 }
@@ -1259,7 +1260,7 @@ static void on_end_filter(deserialise_context context, const xmlChar *name)
         mlt_log_error(NULL, "[producer_xml] Invalid top of stack on filter close\n");
     }
 
-    if (service) {
+    if (service && type == mlt_dummy_filter_type) {
         mlt_service_close(service);
     }
 }
@@ -1345,7 +1346,7 @@ static void on_end_transition(deserialise_context context, const xmlChar *name)
         mlt_log_error(NULL, "[producer_xml] Invalid top of stack on transition close\n");
     }
 
-    if (service) {
+    if (service && type == mlt_dummy_transition_type) {
         mlt_service_close(service);
     }
 }
@@ -1468,7 +1469,7 @@ static void on_end_consumer(deserialise_context context, const xmlChar *name)
             }
         }
         // Close the dummy
-        if (properties)
+        if (properties && type == mlt_dummy_consumer_type)
             mlt_properties_close(properties);
     }
 }
