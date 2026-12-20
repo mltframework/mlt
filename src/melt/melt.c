@@ -119,9 +119,11 @@ static void set_transport_speed(mlt_producer producer,
 
 static void set_playback_speed(mlt_consumer consumer, mlt_properties jack, double speed)
 {
-    mlt_properties_set_double(MLT_CONSUMER_PROPERTIES(consumer), "playback_speed", speed);
+    mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer);
+    if (!jack || speed != 1.0 || mlt_properties_get_double(properties, "playback_speed") != 0.0)
+        mlt_properties_set_double(properties, "playback_speed", speed);
     mlt_consumer_purge(consumer);
-    mlt_events_fire(jack, speed == 0.0 ? "jack-stop" : "jack-start", mlt_event_data_none());
+    mlt_events_fire(jack, speed == 1.0 ? "jack-start" : "jack-stop", mlt_event_data_none());
 }
 
 static mlt_position playback_clip(mlt_multitrack multitrack, mlt_position position, int direction)
