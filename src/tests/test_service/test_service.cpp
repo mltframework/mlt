@@ -599,6 +599,91 @@ private Q_SLOTS:
         }
     }
 
+    void ConsumerPlaybackFrameAccuracy_data()
+    {
+        QTest::addColumn<int>("sourceFps");
+        QTest::addColumn<int>("chainFps");
+        QTest::addColumn<double>("speed");
+        QTest::newRow("normal") << 25 << 25 << 1.0;
+        QTest::newRow("paused") << 25 << 25 << 0.0;
+        QTest::newRow("upsample") << 30 << 60 << 1.0;
+        QTest::newRow("downsample") << 60 << 30 << 1.0;
+        QTest::newRow("half-speed") << 25 << 25 << 0.5;
+    }
+
+    void ConsumerPlaybackFrameAccuracy()
+    {
+        QFETCH(int, sourceFps);
+        QFETCH(int, chainFps);
+        QFETCH(double, speed);
+        Profile sourceProfile;
+        sourceProfile.set_frame_rate(sourceFps, 1);
+        Profile profile;
+        profile.set_frame_rate(chainFps, 1);
+        Producer source(sourceProfile, "color");
+        QVERIFY(source.is_valid());
+        while (mlt_service_filter_count(source.get_service()))
+            mlt_service_detach(source.get_service(), mlt_service_filter(source.get_service(), 0));
+        mlt_producer producer = source.get_producer();
+        producer->get_frame = +[](mlt_producer producer, mlt_frame_ptr frame, int) {
+            *frame = mlt_frame_init(MLT_PRODUCER_SERVICE(producer));
+            mlt_frame_set_position(*frame, mlt_producer_position(producer));
+            auto image = static_cast<uint8_t *>(mlt_pool_alloc(4));
+            image[0] = mlt_producer_frame(producer);
+            image[1] = image[2] = 0;
+            image[3] = 255;
+            mlt_frame_set_image(*frame, image, 4, mlt_pool_release);
+            mlt_properties properties = MLT_FRAME_PROPERTIES(*frame);
+            mlt_properties_set_int(properties, "format", mlt_image_rgba);
+            mlt_properties_set_int(properties, "width", 1);
+            mlt_properties_set_int(properties, "height", 1);
+            mlt_frame_push_get_image(
+                *frame,
+                +[](mlt_frame frame,
+                    uint8_t **image,
+                    mlt_image_format *format,
+                    int *width,
+                    int *height,
+                    int) {
+                    *image = static_cast<uint8_t *>(
+                        mlt_properties_get_data(MLT_FRAME_PROPERTIES(frame), "image", nullptr));
+                    *format = mlt_image_rgba;
+                    *width = *height = 1;
+                    return 0;
+                });
+            mlt_producer_prepare_next(producer);
+            return 0;
+        };
+        int sourceLength = int(100 * (speed == 0.0 ? 1.0 : speed) * sourceFps / chainFps);
+        mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(producer), "length", sourceLength);
+        mlt_producer_set_in_and_out(producer, 0, sourceLength - 1);
+        Consumer consumer(profile, "null");
+        mlt_consumer c = consumer.get_consumer();
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(c);
+        mlt_properties_set_int(properties, "playback_control", 1);
+        mlt_properties_set_double(properties, "playback_speed", speed);
+        QCOMPARE(mlt_consumer_connect(c, source.get_service()), 0);
+
+        for (int position = 0; position < 100; ++position) {
+            if (speed == 0.0)
+                mlt_properties_set_position(properties, "playback_seek_position", position);
+            mlt_frame frame = mlt_consumer_get_frame(c);
+            QVERIFY(frame);
+            uint8_t *image = nullptr;
+            mlt_image_format format = mlt_image_rgba;
+            int width = 1;
+            int height = 1;
+            int result = mlt_frame_get_image(frame, &image, &format, &width, &height, 0);
+            int actual = image ? image[0] : -1;
+            mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+            mlt_frame_close(frame);
+            QCOMPARE(result, 0);
+            int expected = int(position * (speed == 0.0 ? 1.0 : speed) * sourceFps / chainFps);
+            QCOMPARE(actual, expected);
+        }
+        QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
+    }
+
     void ConsumerPlaybackFullSource()
     {
         Profile profile;

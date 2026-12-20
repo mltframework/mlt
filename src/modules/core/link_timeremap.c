@@ -30,6 +30,16 @@
 
 enum pitch_method { pitch_auto, pitch_rubberband, pitch_wsola, pitch_invalid };
 
+static mlt_position source_frame_position(double source_time, double source_fps)
+{
+    double position = source_time * source_fps;
+    double nearest = round(position);
+    // Seconds-to-frames conversion can put an integer just below its boundary.
+    if (fabs(position - nearest) < 1e-7)
+        position = nearest;
+    return floor(position);
+}
+
 static mlt_filter pitch_filter_get(mlt_service service,
                                    mlt_filter *filter,
                                    int *cached_method,
@@ -290,7 +300,7 @@ static int link_get_audio(mlt_frame frame,
                                                               *frequency,
                                                               mlt_frame_get_position(frame));
     int sample_count = lrint((double) link_sample_count * source_speed);
-    mlt_position in_frame_pos = floor(source_time * source_fps);
+    mlt_position in_frame_pos = source_frame_position(source_time, source_fps);
     int64_t first_out_sample = llrint(source_time * (double) *frequency);
 
     // Attempt to maintain sample continuity with the previous frame
@@ -490,7 +500,7 @@ static int link_get_image_blend(mlt_frame frame,
     // Get pointers to all the images for this frame
     uint8_t *images[MAX_BLEND_IMAGES];
     int image_count = 0;
-    mlt_position in_frame_pos = floor(source_time * source_fps);
+    mlt_position in_frame_pos = source_frame_position(source_time, source_fps);
     char key[19];
     sprintf(key, "%d", in_frame_pos);
     mlt_frame src_frame = mlt_properties_get_data(unique_properties, key, NULL);
@@ -611,7 +621,7 @@ static int link_get_image_nearest(mlt_frame frame,
     }
     double source_time = mlt_properties_get_double(unique_properties, "source_time");
     double source_fps = mlt_properties_get_double(unique_properties, "source_fps");
-    mlt_position in_frame_pos = floor(source_time * source_fps);
+    mlt_position in_frame_pos = source_frame_position(source_time, source_fps);
     char key[19];
     sprintf(key, "%d", in_frame_pos);
 
@@ -776,7 +786,7 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
     int in_frame_count = 0;
     mlt_frame src_frame = NULL;
     mlt_position last_frame_position = 0;
-    mlt_position in_frame_pos = floor(source_time * source_fps);
+    mlt_position in_frame_pos = source_frame_position(source_time, source_fps);
     double frame_time = (double) in_frame_pos / source_fps;
     double source_end_time = source_time + fabs(source_duration);
     if (frame_time == source_end_time) {
