@@ -246,6 +246,12 @@ private Q_SLOTS:
         QTest::newRow("tractor multitrack") << QByteArray(
             R"(<mlt><tractor><multitrack id="m"/><track producer="m"/></tractor></mlt>)")
                                             << 0;
+        QTest::newRow("tractor in its multitrack") << QByteArray(
+            R"(<mlt><tractor id="t"/><multitrack><track producer="t"/></multitrack></mlt>)")
+                                                   << 0;
+        QTest::newRow("tractor in a later multitrack") << QByteArray(
+            R"(<mlt><tractor id="t"><multitrack/></tractor><multitrack><track producer="t"/></multitrack></mlt>)")
+                                                       << 0;
         QTest::newRow("playlist itself after a clip") << QByteArray(
             R"(<mlt><playlist id="p"><blank length="10"/><entry producer="p"/></playlist></mlt>)")
                                                       << 10;

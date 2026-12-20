@@ -132,6 +132,15 @@ static char *serialise_branch(deserialise_context context, char *s)
     return s;
 }
 
+/** Check if a service is still being parsed (the current element or an ancestor).
+*/
+static int is_open(deserialise_context context, mlt_service service)
+{
+    char s[BRANCH_SIG_LEN];
+    char *branch = mlt_properties_get(MLT_SERVICE_PROPERTIES(service), "_xml_branch");
+    return branch && !strncmp(serialise_branch(context, s), branch, strlen(branch));
+}
+
 /** Push a service.
 */
 
@@ -508,10 +517,10 @@ static void on_start_multitrack(deserialise_context context,
 
         context_push_service(context, parent, type);
         // A track referencing the multitrack is a reference to the tractor itself
-        char s[BRANCH_SIG_LEN];
-        char *branch = mlt_properties_get(MLT_SERVICE_PROPERTIES(parent), "_xml_branch");
-        if (branch && !strncmp(serialise_branch(context, s), branch, strlen(branch)))
-            mlt_properties_set_string(properties, "_xml_branch", branch);
+        if (is_open(context, parent))
+            mlt_properties_pass_property(properties, MLT_SERVICE_PROPERTIES(parent), "_xml_branch");
+        else
+            mlt_properties_clear(properties, "_xml_branch");
         context_push_service(context, service, mlt_multitrack_type);
     } else {
         mlt_log_error(NULL, "[producer_xml] Invalid multitrack position\n");
@@ -990,9 +999,12 @@ static mlt_producer lookup_producer(deserialise_context context, const char *id)
 {
     mlt_producer producer = mlt_properties_get_data(context->producer_map, id, NULL);
     if (producer) {
-        char s[BRANCH_SIG_LEN];
-        char *branch = mlt_properties_get(MLT_PRODUCER_PROPERTIES(producer), "_xml_branch");
-        if (branch && !strncmp(serialise_branch(context, s), branch, strlen(branch))) {
+        // A tractor is still open while its multitrack is being parsed
+        mlt_service multitrack = mlt_properties_get_data(MLT_PRODUCER_PROPERTIES(producer),
+                                                         "multitrack",
+                                                         NULL);
+        if (is_open(context, MLT_PRODUCER_SERVICE(producer))
+            || (multitrack && is_open(context, multitrack))) {
             mlt_log_error(NULL, "[producer_xml] Ignoring circular reference to producer '%s'\n", id);
             return NULL;
         }
