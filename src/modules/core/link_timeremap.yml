@@ -9,7 +9,11 @@ language: en
 tags:
   - Audio
   - Video
-description: Remap frames in time.
+description: >
+  Remap frames in time. Each output frame has a timeremap.source_time property:
+  the mapped time in seconds at the start of the output frame, relative to the
+  input producer's seek origin. It can fall between source frames. If multiple
+  timeremaps process the same frame, the last one sets this property.
 audio_formats:
   - float
 image_formats:

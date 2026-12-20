@@ -737,6 +737,28 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
     double in_time = (double) in / link_fps;
     int result = 0;
 
+    if (!mlt_properties_exists(properties, "speed_map")
+        && !mlt_properties_exists(properties, "time_map") && source_fps > 0.0
+        && source_fps == link_fps) {
+        mlt_frame_close(pdata->prev_frame);
+        pdata->prev_frame = NULL;
+        mlt_producer_seek(self->next, position);
+        result = mlt_service_get_frame(MLT_PRODUCER_SERVICE(self->next), frame, index);
+        if (!result) {
+            mlt_frame_set_position(*frame, position);
+            double source_time = (double) position / link_fps;
+            // Preserve the frame position when converting seconds back to frames.
+            if (source_time * link_fps + 1e-7 < position)
+                source_time = nextafter(source_time, INFINITY);
+            mlt_properties_set_double(MLT_FRAME_PROPERTIES(*frame),
+                                      "timeremap.source_time",
+                                      source_time);
+            mlt_producer_prepare_next(MLT_LINK_PRODUCER(self));
+            mlt_properties_set_double(properties, "speed", 1.0);
+        }
+        return result;
+    }
+
     // Create a frame
     *frame = mlt_frame_init(MLT_LINK_SERVICE(self));
     mlt_frame_set_position(*frame, mlt_producer_position(MLT_LINK_PRODUCER(self)));
@@ -774,6 +796,7 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
     mlt_properties_set_double(unique_properties, "source_time", source_time);
     mlt_properties_set_double(unique_properties, "source_duration", source_duration);
     mlt_properties_set_double(unique_properties, "source_speed", source_speed);
+    mlt_properties_set_double(MLT_FRAME_PROPERTIES(*frame), "timeremap.source_time", source_time);
 
     mlt_log_debug(MLT_LINK_SERVICE(self),
                   "Get Frame: %f -> %f\t%d\t%d\n",

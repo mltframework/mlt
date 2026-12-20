@@ -421,15 +421,13 @@ static void on_consumer_frame_show(mlt_properties owner,
         priv->position = mlt_frame_get_position(frame);
         pthread_mutex_unlock(&priv->position_mutex);
         if (priv->playback_link) {
-            mlt_properties frame_properties
-                = mlt_frame_get_unique_properties(frame, MLT_LINK_SERVICE(priv->playback_link));
-            if (frame_properties && mlt_properties_exists(frame_properties, "source_time")) {
+            mlt_properties frame_properties = MLT_FRAME_PROPERTIES(frame);
+            if (mlt_properties_exists(frame_properties, "timeremap.source_time")) {
                 double fps = mlt_profile_fps(mlt_service_profile(MLT_CONSUMER_SERVICE(consumer)));
                 mlt_position position = floor(
-                    mlt_properties_get_double(frame_properties, "source_time") * fps + 1e-7);
-                mlt_properties_set_position(MLT_FRAME_PROPERTIES(frame),
-                                            "playback_position",
-                                            MAX(0, position));
+                    mlt_properties_get_double(frame_properties, "timeremap.source_time") * fps
+                    + 1e-7);
+                mlt_properties_set_position(frame_properties, "playback_position", MAX(0, position));
                 mlt_properties_set_position(MLT_CONSUMER_PROPERTIES(consumer),
                                             "playback_current_position",
                                             MAX(0, position));
@@ -948,42 +946,11 @@ static int set_playback_speed(mlt_consumer self, int seek, mlt_position seek_pos
         return -1;
     }
 
-    // Initialize the time map and calculate the output duration.
-    if (!priv->playback_link) {
-        mlt_position position = 0;
-        double source_frame = 0;
-        double effective_speed = speed == 0.0 ? 1.0 : speed;
-        double remaining = effective_speed > 0.0 ? priv->playback_source_duration / effective_speed
-                                                 : source_frame / -effective_speed;
-        if (priv->playback_source_duration <= 0 || !isfinite(remaining) || remaining < 0
-            || position < 0 || remaining >= INT32_MAX - position) {
-            mlt_log_error(MLT_CONSUMER_SERVICE(self),
-                          "Playback speed produces an invalid duration.\n");
-            mlt_properties_close(settings);
-            mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
-            return -1;
-        }
-        int64_t frames = (int64_t) remaining;
-        // Avoid an extra frame from rounding at an integer boundary.
-        if (effective_speed < 0.0 || frames < nextafter(remaining, -INFINITY))
-            frames++;
-        mlt_position end = position + frames;
+    int initial = !priv->playback_link;
+    if (initial) {
         mlt_link link = mlt_factory_link("timeremap", NULL);
         double fps = mlt_producer_get_fps(producer);
-        if (!link || fps <= 0.0
-            || mlt_properties_anim_set_double(MLT_LINK_PROPERTIES(link),
-                                              "time_map",
-                                              source_frame / fps,
-                                              position,
-                                              0,
-                                              mlt_keyframe_linear)
-            || mlt_properties_anim_set_double(MLT_LINK_PROPERTIES(link),
-                                              "time_map",
-                                              (source_frame + frames * effective_speed) / fps,
-                                              end,
-                                              0,
-                                              mlt_keyframe_linear)
-            || mlt_chain_attach(priv->playback_chain, link)) {
+        if (!link || fps <= 0.0 || mlt_chain_attach(priv->playback_chain, link)) {
             mlt_log_error(MLT_CONSUMER_SERVICE(self), "Cannot create playback timeremap.\n");
             mlt_link_close(link);
             mlt_properties_close(settings);
@@ -992,11 +959,6 @@ static int set_playback_speed(mlt_consumer self, int seek, mlt_position seek_pos
         }
         priv->playback_link = link;
         mlt_link_close(link);
-        mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(producer), "length", end);
-        mlt_producer_set_in_and_out(producer, 0, end - 1);
-        mlt_producer_seek(producer, position);
-        mlt_producer_set_speed(producer, speed == 0.0 ? 0.0 : 1.0);
-        priv->playback_speed = speed;
     }
     mlt_properties link_properties = MLT_LINK_PROPERTIES(priv->playback_link);
     mlt_properties_set_int(link_properties, "pitch", pitch && strcmp(pitch, "off"));
@@ -1004,71 +966,52 @@ static int set_playback_speed(mlt_consumer self, int seek, mlt_position seek_pos
                        "pitch_method",
                        pitch && strcmp(pitch, "off") && strcmp(pitch, "auto") ? pitch : NULL);
     mlt_properties_close(settings);
-    if (speed == priv->playback_speed && !seek && !force) {
+    if (!initial && speed == priv->playback_speed && !seek && !force) {
         mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
         return 0;
     }
-    if (speed == 0.0 && !seek && !force) {
-        mlt_producer_seek(producer, mlt_consumer_position(self) - mlt_producer_get_in(producer));
-        mlt_producer_set_speed(producer, 0.0);
-        priv->playback_speed = speed;
-        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
-        return 0;
-    }
-
-    // Anchor the map at the last displayed frame and its current or requested source position.
-    mlt_position in = mlt_producer_get_in(producer);
-    mlt_position position = mlt_consumer_position(self);
-    if (position < in)
-        position = in;
-    if (position > mlt_producer_get_out(producer))
-        position = mlt_producer_get_out(producer);
+    mlt_position in = initial ? 0 : mlt_producer_get_in(producer);
     double fps = mlt_producer_get_fps(producer);
-    double source_frame
-        = seek ? (double) seek_position
-               : mlt_properties_anim_get_double(link_properties, "time_map", position, 0) * fps;
+    double source_frame = initial ? 0
+                          : seek  ? seek_position
+                                  : mlt_properties_get_position(properties,
+                                                               "playback_current_position");
     if (source_frame < 0)
         source_frame = 0;
     double last_source_frame = ceil(nextafter(priv->playback_source_duration, -INFINITY)) - 1;
     if (source_frame > last_source_frame)
         source_frame = last_source_frame;
+    mlt_position position = source_frame;
     double effective_speed = speed == 0.0 ? 1.0 : speed;
     double remaining = effective_speed > 0.0
                            ? (priv->playback_source_duration - source_frame) / effective_speed
                            : source_frame / -effective_speed;
-    if (!isfinite(remaining) || remaining >= INT32_MAX - position) {
+    if (priv->playback_source_duration <= 0 || !isfinite(remaining) || remaining < 0 || position < 0
+        || remaining >= INT32_MAX - position) {
         mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
         mlt_log_error(MLT_CONSUMER_SERVICE(self), "Playback speed produces an invalid duration.\n");
-        mlt_properties_set_double(properties, "playback_speed", priv->playback_speed);
+        if (!initial)
+            mlt_properties_set_double(properties, "playback_speed", priv->playback_speed);
         return -1;
     }
     int64_t frames = (int64_t) remaining;
     if (effective_speed < 0.0 || frames < nextafter(remaining, -INFINITY))
         frames++;
     mlt_position end = position + frames;
-    // Replace future keyframes with the new speed and remaining duration.
-    mlt_animation animation = mlt_properties_get_animation(link_properties, "time_map");
-    struct mlt_animation_item_s item = {0};
-    while (animation && !mlt_animation_next_key(animation, &item, position + 1))
-        mlt_animation_remove(animation, item.frame);
-    int error = mlt_properties_anim_set_double(link_properties,
-                                               "time_map",
-                                               source_frame / fps,
-                                               position,
-                                               0,
-                                               mlt_keyframe_linear);
-    if (!error)
-        error = mlt_properties_anim_set_double(link_properties,
-                                               "time_map",
-                                               (source_frame + frames * effective_speed) / fps,
-                                               end,
-                                               0,
-                                               mlt_keyframe_linear);
-    if (error) {
-        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
-        mlt_log_error(MLT_CONSUMER_SERVICE(self), "Cannot update playback time map.\n");
-        mlt_properties_set_double(properties, "playback_speed", priv->playback_speed);
-        return -1;
+    mlt_properties_clear(link_properties, "time_map");
+    if (speed != 1.0 && speed != 0.0) {
+        mlt_properties_anim_set_double(link_properties,
+                                       "time_map",
+                                       source_frame / fps,
+                                       position,
+                                       0,
+                                       mlt_keyframe_linear);
+        mlt_properties_anim_set_double(link_properties,
+                                       "time_map",
+                                       (source_frame + frames * effective_speed) / fps,
+                                       end,
+                                       0,
+                                       mlt_keyframe_linear);
     }
     mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(producer), "length", end);
     mlt_position out = end - 1;

@@ -193,12 +193,18 @@ private Q_SLOTS:
         QVERIFY(frame);
         QCOMPARE(mlt_properties_get_int(map, "pitch"), 0);
         mlt_frame_close(frame);
-        int shown = mlt_consumer_position(c);
-        double before = mlt_properties_anim_get_double(map, "time_map", shown, 0);
+        int shown = mlt_properties_get_position(properties, "playback_current_position");
+        double before = double(shown) / profile.fps();
         mlt_properties_set_double(properties, "playback_speed", 0.5);
         frame = mlt_consumer_get_frame(c);
         QVERIFY(frame);
         QCOMPARE(mlt_properties_anim_get_double(map, "time_map", shown, 0), before);
+        mlt_animation animation = mlt_properties_get_animation(map, "time_map");
+        QVERIFY(animation);
+        QCOMPARE(mlt_animation_key_count(animation), 2);
+        struct mlt_animation_item_s firstKey = {};
+        QCOMPARE(mlt_animation_key_get(animation, &firstKey, 0), 0);
+        QCOMPARE(firstKey.frame, shown);
         QVERIFY(mlt_producer_get_playtime(playback) > 50);
         mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
         mlt_frame_close(frame);
@@ -207,10 +213,11 @@ private Q_SLOTS:
         frame = mlt_consumer_get_frame(c);
         QVERIFY(frame);
         QCOMPARE(mlt_producer_get_speed(playback), 0.0);
+        QVERIFY(!mlt_properties_exists(map, "time_map"));
         mlt_frame_close(frame);
 
-        shown = mlt_consumer_position(c);
-        before = mlt_properties_anim_get_double(map, "time_map", shown, 0);
+        shown = mlt_properties_get_position(properties, "playback_current_position");
+        before = double(shown) / profile.fps();
         mlt_properties_set_double(properties, "playback_speed", -1);
         frame = mlt_consumer_get_frame(c);
         QVERIFY(frame);
@@ -396,6 +403,18 @@ private Q_SLOTS:
         QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"), 15);
         mlt_frame_close(frame);
         QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
+
+        mlt_properties_set_double(properties, "playback_speed", 2);
+        QCOMPARE(mlt_consumer_connect(c, nextSource.get_service()), 0);
+        mlt_chain chain = MLT_CHAIN(mlt_service_producer(consumer.get_service()));
+        QCOMPARE(mlt_producer_get_in(MLT_CHAIN_PRODUCER(chain)), 0);
+        QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"), 0);
+        frame = mlt_consumer_get_frame(c);
+        QVERIFY(frame);
+        mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+        QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"), 0);
+        mlt_frame_close(frame);
+        QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
     }
 
     void ConsumerPlaybackDifferentProfiles_data()
@@ -460,8 +479,10 @@ private Q_SLOTS:
         mlt_properties_set_position(properties, "playback_seek_position", 12);
         frame = mlt_consumer_get_frame(consumer);
         QVERIFY(frame);
-        frameProperties = mlt_frame_get_unique_properties(frame, MLT_LINK_SERVICE(link));
-        QVERIFY(qAbs(mlt_properties_get_double(frameProperties, "source_time") - 12.0 / projectFps)
+        frameProperties = MLT_FRAME_PROPERTIES(frame);
+        QVERIFY(mlt_properties_exists(frameProperties, "timeremap.source_time"));
+        QVERIFY(qAbs(mlt_properties_get_double(frameProperties, "timeremap.source_time")
+                     - 12.0 / projectFps)
                 < 1e-8);
         mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
         QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"), 12);
@@ -604,8 +625,16 @@ private Q_SLOTS:
         QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
     }
 
+    void ConsumerPlaybackPreservedPoints_data()
+    {
+        QTest::addColumn<double>("speed");
+        QTest::newRow("identity") << 1.0;
+        QTest::newRow("mapped") << 2.0;
+    }
+
     void ConsumerPlaybackPreservedPoints()
     {
+        QFETCH(double, speed);
         Profile profile;
         for (int ignorePoints = 0; ignorePoints <= 1; ++ignorePoints) {
             Producer source(profile, "color");
@@ -627,6 +656,7 @@ private Q_SLOTS:
             mlt_consumer c = consumer.get_consumer();
             mlt_properties properties = MLT_CONSUMER_PROPERTIES(c);
             mlt_properties_set_int(properties, "playback_control", 1);
+            mlt_properties_set_double(properties, "playback_speed", speed);
             QCOMPARE(mlt_consumer_connect(c, source.get_service()), 0);
             mlt_chain chain = MLT_CHAIN(mlt_service_producer(MLT_CONSUMER_SERVICE(c)));
             mlt_link link = mlt_chain_link(chain, 0);
@@ -638,8 +668,11 @@ private Q_SLOTS:
                     = mlt_frame_get_unique_properties(frame, MLT_LINK_SERVICE(link));
                 int expectedPosition = qBound(0, position, ignorePoints ? 199 : 99);
                 QByteArray key = QByteArray::number(expectedPosition);
-                mlt_frame sourceFrame = static_cast<mlt_frame>(
-                    mlt_properties_get_data(frameProperties, key.constData(), nullptr));
+                mlt_frame sourceFrame = speed == 1.0 ? frame
+                                                     : static_cast<mlt_frame>(
+                                                         mlt_properties_get_data(frameProperties,
+                                                                                 key.constData(),
+                                                                                 nullptr));
                 QVERIFY(sourceFrame);
                 QCOMPARE(mlt_properties_get_position(MLT_FRAME_PROPERTIES(sourceFrame),
                                                      "source_frame"),
@@ -711,6 +744,280 @@ private Q_SLOTS:
         QVERIFY(sourceFrame);
         QCOMPARE(mlt_frame_get_position(sourceFrame), sourcePosition);
         mlt_frame_close(frame);
+    }
+
+    void TimeremapPassThroughClearsCache()
+    {
+        Profile profile;
+        Producer source(profile, "color");
+        mlt_producer producer = source.get_producer();
+        producer->get_frame = +[](mlt_producer producer, mlt_frame_ptr frame, int) {
+            *frame = mlt_frame_init(MLT_PRODUCER_SERVICE(producer));
+            mlt_frame_set_position(*frame, mlt_producer_position(producer));
+            mlt_properties_set_int(MLT_FRAME_PROPERTIES(*frame),
+                                   "test_value",
+                                   mlt_properties_get_int(MLT_PRODUCER_PROPERTIES(producer),
+                                                          "test_value"));
+            mlt_producer_prepare_next(producer);
+            return 0;
+        };
+        mlt_properties_set_int(MLT_PRODUCER_PROPERTIES(producer), "test_value", 1);
+        Chain chain(profile);
+        Link link("timeremap");
+        QVERIFY(link.is_valid());
+        chain.set_source(source);
+        link.set("time_map", 0.0);
+        QCOMPARE(chain.attach(link), 0);
+
+        mlt_frame frame = nullptr;
+        QCOMPARE(mlt_service_get_frame(chain.get_service(), &frame, 0), 0);
+        QVERIFY(frame);
+        mlt_properties mapped = mlt_frame_get_unique_properties(frame, link.get_service());
+        QVERIFY(mapped);
+        mlt_frame sourceFrame = static_cast<mlt_frame>(
+            mlt_properties_get_data(mapped, "0", nullptr));
+        QVERIFY(sourceFrame);
+        QCOMPARE(mlt_properties_get_int(MLT_FRAME_PROPERTIES(sourceFrame), "test_value"), 1);
+        mlt_frame_close(frame);
+
+        mlt_properties_set_int(MLT_PRODUCER_PROPERTIES(producer), "test_value", 2);
+        mlt_properties_clear(link.get_properties(), "time_map");
+        chain.seek(0);
+        QCOMPARE(mlt_service_get_frame(chain.get_service(), &frame, 0), 0);
+        QVERIFY(frame);
+        QCOMPARE(mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "test_value"), 2);
+        mlt_frame_close(frame);
+
+        link.set("time_map", 0.0);
+        chain.seek(0);
+        QCOMPARE(mlt_service_get_frame(chain.get_service(), &frame, 0), 0);
+        QVERIFY(frame);
+        mapped = mlt_frame_get_unique_properties(frame, link.get_service());
+        QVERIFY(mapped);
+        sourceFrame = static_cast<mlt_frame>(mlt_properties_get_data(mapped, "0", nullptr));
+        QVERIFY(sourceFrame);
+        QCOMPARE(mlt_properties_get_int(MLT_FRAME_PROPERTIES(sourceFrame), "test_value"), 2);
+        mlt_frame_close(frame);
+    }
+
+    void TimeremapSourceTimeWithNestedLinks()
+    {
+        Profile profile;
+        profile.set_frame_rate(25, 1);
+        profile.set_width(16);
+        profile.set_height(16);
+        Producer source(profile, "color");
+        Chain chain(profile);
+        Link inner("timeremap");
+        Link outer("timeremap");
+        QVERIFY(inner.is_valid());
+        QVERIFY(outer.is_valid());
+        chain.set_source(source);
+        inner.set("time_map", 1.0);
+        QCOMPARE(chain.attach(inner), 0);
+        QCOMPARE(chain.attach(outer), 0);
+        chain.seek(10);
+
+        mlt_frame frame = nullptr;
+        QCOMPARE(mlt_service_get_frame(chain.get_service(), &frame, 0), 0);
+        QVERIFY(frame);
+        QCOMPARE(mlt_properties_get_double(MLT_FRAME_PROPERTIES(frame), "timeremap.source_time"),
+                 0.4);
+        mlt_properties innerProperties = mlt_frame_get_unique_properties(frame, inner.get_service());
+        QVERIFY(innerProperties);
+        QCOMPARE(mlt_properties_get_double(innerProperties, "source_time"), 1.0);
+        QVERIFY(mlt_properties_get_data(innerProperties, "25", nullptr));
+        uint8_t *image = nullptr;
+        mlt_image_format format = mlt_image_rgba;
+        int width = 16;
+        int height = 16;
+        QCOMPARE(mlt_frame_get_image(frame, &image, &format, &width, &height, 0), 0);
+        QVERIFY(image);
+        mlt_frame_close(frame);
+    }
+
+    void ConsumerPlaybackIdentity_data()
+    {
+        QTest::addColumn<int>("numerator");
+        QTest::addColumn<int>("denominator");
+        QTest::addColumn<int>("position");
+        QTest::newRow("start") << 25 << 1 << 0;
+        QTest::newRow("25fps-large") << 25 << 1 << 2000000006;
+        QTest::newRow("23.976fps-large") << 24000 << 1001 << 2000000006;
+        QTest::newRow("29.97fps-large") << 30000 << 1001 << 2000000006;
+        QTest::newRow("59.94fps-large") << 60000 << 1001 << 2000000006;
+    }
+
+    void ConsumerPlaybackIdentity()
+    {
+        QFETCH(int, numerator);
+        QFETCH(int, denominator);
+        QFETCH(int, position);
+        Profile profile;
+        profile.set_frame_rate(numerator, denominator);
+        profile.set_width(16);
+        profile.set_height(16);
+        Producer source(profile, "color");
+        mlt_producer producer = source.get_producer();
+        const int length = 2000000100;
+        mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(producer), "length", length);
+        mlt_producer_set_in_and_out(producer, 0, length - 1);
+        Consumer consumer(profile, "null");
+        mlt_consumer c = consumer.get_consumer();
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(c);
+        mlt_properties_set_int(properties, "playback_control", 1);
+        QCOMPARE(consumer.connect(source), 0);
+        mlt_chain chain = MLT_CHAIN(mlt_service_producer(consumer.get_service()));
+        mlt_link link = mlt_chain_link(chain, 0);
+        QVERIFY(link);
+        mlt_properties map = MLT_LINK_PROPERTIES(link);
+        QVERIFY(!mlt_properties_exists(map, "time_map"));
+
+        mlt_properties_set_position(properties, "playback_seek_position", position);
+        mlt_frame frame = mlt_consumer_get_frame(c);
+        QVERIFY(frame);
+        QCOMPARE(mlt_frame_get_position(frame), position);
+        QCOMPARE(mlt_frame_original_position(frame), position);
+        mlt_properties frameProperties = MLT_FRAME_PROPERTIES(frame);
+        QVERIFY(mlt_properties_exists(frameProperties, "timeremap.source_time"));
+        uint8_t *image = nullptr;
+        mlt_image_format format = mlt_image_rgba;
+        int width = 16;
+        int height = 16;
+        QCOMPARE(mlt_frame_get_image(frame, &image, &format, &width, &height, 0), 0);
+        QVERIFY(image);
+        mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+        QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"), position);
+        mlt_frame_close(frame);
+        QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
+    }
+
+    void ConsumerPlaybackIdentityTransitions()
+    {
+        Profile profile;
+        profile.set_frame_rate(25, 1);
+        Producer source(profile, "color");
+        mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(source.get_producer()), "length", 1000);
+        mlt_producer_set_in_and_out(source.get_producer(), 0, 999);
+        Consumer consumer(profile, "null");
+        mlt_consumer c = consumer.get_consumer();
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(c);
+        mlt_properties_set_int(properties, "playback_control", 1);
+        QCOMPARE(consumer.connect(source), 0);
+        mlt_chain chain = MLT_CHAIN(mlt_service_producer(consumer.get_service()));
+        mlt_link link = mlt_chain_link(chain, 0);
+        QVERIFY(link);
+        mlt_properties map = MLT_LINK_PROPERTIES(link);
+
+        mlt_properties_set_position(properties, "playback_seek_position", 100);
+        mlt_frame frame = mlt_consumer_get_frame(c);
+        QVERIFY(frame);
+        mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+        mlt_frame_close(frame);
+
+        mlt_properties_set_double(properties, "playback_speed", 2.0);
+        frame = mlt_consumer_get_frame(c);
+        QVERIFY(frame);
+        QVERIFY(mlt_properties_exists(map, "time_map"));
+        mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+        mlt_frame_close(frame);
+        mlt_frame oldFrame = mlt_consumer_get_frame(c);
+        QVERIFY(oldFrame);
+        mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(oldFrame));
+        QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"), 102);
+        mlt_frame_close(oldFrame);
+
+        mlt_properties_set_double(properties, "playback_speed", 1.0);
+        frame = mlt_consumer_get_frame(c);
+        QVERIFY(frame);
+        QVERIFY(!mlt_properties_exists(map, "time_map"));
+        QCOMPARE(mlt_frame_get_position(frame), 102);
+        mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+        mlt_frame_close(frame);
+        QCOMPARE(mlt_consumer_position(c), 102);
+        QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"), 102);
+
+        mlt_properties_set_double(properties, "playback_speed", 0.0);
+        mlt_properties_set_position(properties, "playback_seek_position", 42);
+        frame = mlt_consumer_get_frame(c);
+        QVERIFY(frame);
+        QVERIFY(!mlt_properties_exists(map, "time_map"));
+        QCOMPARE(mlt_frame_get_position(frame), 42);
+        mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+        mlt_frame_close(frame);
+
+        mlt_properties_set_double(properties, "playback_speed", 0.5);
+        frame = mlt_consumer_get_frame(c);
+        QVERIFY(frame);
+        QVERIFY(mlt_properties_exists(map, "time_map"));
+        mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+        mlt_frame_close(frame);
+        frame = mlt_consumer_get_frame(c);
+        QVERIFY(frame);
+        mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+        mlt_frame_close(frame);
+        mlt_properties_set_double(properties, "playback_speed", 1.0);
+        frame = mlt_consumer_get_frame(c);
+        QVERIFY(frame);
+        QVERIFY(!mlt_properties_exists(map, "time_map"));
+        QCOMPARE(mlt_frame_get_position(frame), 42);
+        mlt_frame_close(frame);
+        QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
+    }
+
+    void ConsumerPlaybackIdentityAudio()
+    {
+        Profile profile;
+        profile.set_frame_rate(30000, 1001);
+        Producer source(profile, "tone:");
+        Producer reference(profile, "tone:");
+        QVERIFY(source.is_valid());
+        QVERIFY(reference.is_valid());
+        Consumer consumer(profile, "null");
+        mlt_consumer c = consumer.get_consumer();
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(c);
+        mlt_properties_set_int(properties, "playback_control", 1);
+        QCOMPARE(consumer.connect(source), 0);
+
+        for (int position = 0; position < 120; ++position) {
+            mlt_frame frame = mlt_consumer_get_frame(c);
+            mlt_frame referenceFrame = nullptr;
+            QVERIFY(frame);
+            QCOMPARE(mlt_service_get_frame(reference.get_service(), &referenceFrame, 0), 0);
+            QVERIFY(referenceFrame);
+            mlt_audio_format format = mlt_audio_float;
+            mlt_audio_format referenceFormat = format;
+            int frequency = 48000;
+            int referenceFrequency = frequency;
+            int channels = 2;
+            int referenceChannels = channels;
+            int samples = mlt_audio_calculate_frame_samples(profile.fps(), frequency, position);
+            int referenceSamples = samples;
+            void *audio = nullptr;
+            void *referenceAudio = nullptr;
+            QCOMPARE(mlt_frame_get_audio(frame, &audio, &format, &frequency, &channels, &samples),
+                     0);
+            QCOMPARE(mlt_frame_get_audio(referenceFrame,
+                                         &referenceAudio,
+                                         &referenceFormat,
+                                         &referenceFrequency,
+                                         &referenceChannels,
+                                         &referenceSamples),
+                     0);
+            QVERIFY(audio);
+            QVERIFY(referenceAudio);
+            QCOMPARE(format, referenceFormat);
+            QCOMPARE(frequency, referenceFrequency);
+            QCOMPARE(channels, referenceChannels);
+            QCOMPARE(samples, referenceSamples);
+            const auto *actual = static_cast<const float *>(audio);
+            const auto *expected = static_cast<const float *>(referenceAudio);
+            for (int i = 0; i < samples * channels; ++i)
+                QVERIFY(qAbs(actual[i] - expected[i]) < 1e-5);
+            mlt_frame_close(frame);
+            mlt_frame_close(referenceFrame);
+        }
+        QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
     }
 
     void ConsumerPlaybackFrameAccuracy_data()
@@ -828,7 +1135,9 @@ private Q_SLOTS:
         mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
         QCOMPARE(mlt_properties_get_position(MLT_FRAME_PROPERTIES(frame), "playback_position"), 150);
         mlt_chain chain = MLT_CHAIN(mlt_service_producer(MLT_CONSUMER_SERVICE(c)));
-        QCOMPARE(mlt_producer_get_playtime(MLT_CHAIN_PRODUCER(chain)), 100);
+        QCOMPARE(mlt_producer_get_playtime(MLT_CHAIN_PRODUCER(chain)), 250);
+        QCOMPARE(mlt_producer_get_out(MLT_CHAIN_PRODUCER(chain)) - mlt_frame_get_position(frame) + 1,
+                 100);
         mlt_link link = mlt_chain_link(chain, 0);
         QCOMPARE(QString(mlt_properties_get(MLT_LINK_PROPERTIES(link), "pitch_method")),
                  QString("wsola"));
@@ -849,8 +1158,16 @@ private Q_SLOTS:
         QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
     }
 
+    void ConsumerPlaybackCut_data()
+    {
+        QTest::addColumn<double>("speed");
+        QTest::newRow("identity") << 1.0;
+        QTest::newRow("mapped") << 2.0;
+    }
+
     void ConsumerPlaybackCut()
     {
+        QFETCH(double, speed);
         Profile profile;
         profile.set_frame_rate(25, 1);
         Producer parent(profile, "color");
@@ -862,6 +1179,7 @@ private Q_SLOTS:
         mlt_consumer c = consumer.get_consumer();
         mlt_properties properties = MLT_CONSUMER_PROPERTIES(c);
         mlt_properties_set_int(properties, "playback_control", 1);
+        mlt_properties_set_double(properties, "playback_speed", speed);
         QCOMPARE(mlt_consumer_connect(c, MLT_PRODUCER_SERVICE(cut)), 0);
         mlt_chain chain = MLT_CHAIN(mlt_service_producer(MLT_CONSUMER_SERVICE(c)));
         mlt_link link = mlt_chain_link(chain, 0);
@@ -873,10 +1191,13 @@ private Q_SLOTS:
                                                                              MLT_LINK_SERVICE(link));
             int expectedPosition = qBound(0, position, 99);
             QByteArray key = QByteArray::number(expectedPosition);
-            mlt_frame sourceFrame = static_cast<mlt_frame>(
-                mlt_properties_get_data(frameProperties, key.constData(), nullptr));
+            mlt_frame sourceFrame = speed == 1.0 ? frame
+                                                 : static_cast<mlt_frame>(
+                                                     mlt_properties_get_data(frameProperties,
+                                                                             key.constData(),
+                                                                             nullptr));
             QVERIFY(sourceFrame);
-            QCOMPARE(mlt_frame_get_position(sourceFrame), expectedPosition + 10);
+            QCOMPARE(mlt_frame_original_position(sourceFrame), expectedPosition + 10);
             mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
             QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"),
                      expectedPosition);
