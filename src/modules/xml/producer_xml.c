@@ -515,12 +515,12 @@ static void on_start_multitrack(deserialise_context context,
                                     NULL,
                                     NULL);
 
+        // A later multitrack reopens a completed tractor on the current branch
+        if (!is_open(context, parent))
+            mlt_properties_clear(MLT_SERVICE_PROPERTIES(parent), "_xml_branch");
         context_push_service(context, parent, type);
         // A track referencing the multitrack is a reference to the tractor itself
-        if (is_open(context, parent))
-            mlt_properties_pass_property(properties, MLT_SERVICE_PROPERTIES(parent), "_xml_branch");
-        else
-            mlt_properties_clear(properties, "_xml_branch");
+        mlt_properties_pass_property(properties, MLT_SERVICE_PROPERTIES(parent), "_xml_branch");
         context_push_service(context, service, mlt_multitrack_type);
     } else {
         mlt_log_error(NULL, "[producer_xml] Invalid multitrack position\n");
@@ -999,12 +999,11 @@ static mlt_producer lookup_producer(deserialise_context context, const char *id)
 {
     mlt_producer producer = mlt_properties_get_data(context->producer_map, id, NULL);
     if (producer) {
-        // A tractor is still open while its multitrack is being parsed
-        mlt_service multitrack = mlt_properties_get_data(MLT_PRODUCER_PROPERTIES(producer),
-                                                         "multitrack",
-                                                         NULL);
-        if (is_open(context, MLT_PRODUCER_SERVICE(producer))
-            || (multitrack && is_open(context, multitrack))) {
+        mlt_service parent = mlt_deque_peek_back(context->stack_service);
+        if (MLT_PRODUCER_SERVICE(producer) == parent
+            || (mlt_deque_peek_back_int(context->stack_types) == mlt_tractor_type
+                && MLT_MULTITRACK(producer) == mlt_tractor_multitrack(MLT_TRACTOR(parent)))
+            || is_open(context, MLT_PRODUCER_SERVICE(producer))) {
             mlt_log_error(NULL, "[producer_xml] Ignoring circular reference to producer '%s'\n", id);
             return NULL;
         }
@@ -1090,9 +1089,6 @@ static void on_start_track(deserialise_context context, const xmlChar *name, con
     mlt_service service = calloc(1, sizeof(struct mlt_service_s));
     mlt_service_init(service, NULL);
 
-    // Push the dummy service onto the stack
-    context_push_service(context, service, mlt_entry_type);
-
     mlt_properties_set_string(MLT_SERVICE_PROPERTIES(service), "resource", "<track>");
 
     for (; atts != NULL && *atts != NULL; atts += 2) {
@@ -1112,6 +1108,9 @@ static void on_start_track(deserialise_context context, const xmlChar *name, con
                                         NULL);
         }
     }
+
+    // Push the dummy service onto the stack
+    context_push_service(context, service, mlt_entry_type);
 }
 
 static void on_end_track(deserialise_context context, const xmlChar *name)

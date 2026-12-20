@@ -252,6 +252,10 @@ private Q_SLOTS:
         QTest::newRow("tractor in a later multitrack") << QByteArray(
             R"(<mlt><tractor id="t"><multitrack/></tractor><multitrack><track producer="t"/></multitrack></mlt>)")
                                                        << 0;
+        QTest::newRow("entry outside its playlist")
+            << QByteArray(R"(<mlt><playlist id="p"/><entry producer="p"/></mlt>)") << 0;
+        QTest::newRow("track outside its tractor")
+            << QByteArray(R"(<mlt><tractor id="t"/><track producer="t"/></mlt>)") << 0;
         QTest::newRow("playlist itself after a clip") << QByteArray(
             R"(<mlt><playlist id="p"><blank length="10"/><entry producer="p"/></playlist></mlt>)")
                                                       << 10;
@@ -272,6 +276,23 @@ private Q_SLOTS:
 
         QVERIFY(producer.is_valid());
         QCOMPARE(producer.get_length(), length);
+    }
+
+    void NestedProjectIsNotCircular()
+    {
+        QTemporaryFile inner(QDir::tempPath() + "/mlt-nested-XXXXXX.mlt");
+        QVERIFY(inner.open());
+        inner.write(R"(<mlt><playlist id="p"><blank length="10"/></playlist>)"
+                    R"(<tractor><multitrack><track producer="p"/></multitrack></tractor></mlt>)");
+        inner.flush();
+        QByteArray xml = "<mlt><producer id=\"n\" mlt_service=\"xml\" resource=\""
+                         + inner.fileName().toUtf8()
+                         + "\"/><playlist><entry producer=\"n\"/><entry producer=\"n\"/>"
+                           "</playlist></mlt>";
+        Profile profile;
+        Producer producer(profile, "xml-string", xml.constData());
+        QVERIFY(producer.is_valid());
+        QCOMPARE(producer.get_length(), 20);
     }
 
     void PlaceboShaderResourceIsQualified()
