@@ -984,34 +984,36 @@ static int set_playback_speed(mlt_consumer self, int seek, mlt_position seek_pos
     double last_source_frame = ceil(nextafter(priv->playback_source_duration, -INFINITY)) - 1;
     if (source_frame > last_source_frame)
         source_frame = last_source_frame;
-    mlt_position position = source_frame;
     double effective_speed = speed == 0.0 ? 1.0 : speed;
-    double remaining = effective_speed > 0.0
-                           ? (priv->playback_source_duration - source_frame) / effective_speed
-                           : source_frame / -effective_speed;
-    if (priv->playback_source_duration <= 0 || !isfinite(remaining) || remaining < 0 || position < 0
-        || remaining >= INT32_MAX - position) {
+    double first_source_frame = effective_speed > 0.0 ? 0.0 : last_source_frame;
+    double duration = effective_speed > 0.0 ? priv->playback_source_duration / effective_speed
+                                            : last_source_frame / -effective_speed;
+    if (priv->playback_source_duration <= 0 || !isfinite(duration) || duration < 0
+        || duration >= INT32_MAX) {
         mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
         mlt_log_error(MLT_CONSUMER_SERVICE(self), "Playback speed produces an invalid duration.\n");
         if (!initial)
             mlt_properties_set_double(properties, "playback_speed", priv->playback_speed);
         return -1;
     }
-    int64_t frames = (int64_t) remaining;
-    if (effective_speed < 0.0 || frames < nextafter(remaining, -INFINITY))
+    int64_t frames = (int64_t) duration;
+    if (effective_speed < 0.0 || frames < nextafter(duration, -INFINITY))
         frames++;
-    mlt_position end = position + frames;
+    frames = MAX(frames, 1);
+    mlt_position end = frames;
+    mlt_position position = MIN(end - 1,
+                                floor((source_frame - first_source_frame) / effective_speed + 0.5));
     mlt_properties_clear(link_properties, "time_map");
     if (speed != 1.0 && speed != 0.0) {
         mlt_properties_anim_set_double(link_properties,
                                        "time_map",
-                                       source_frame / fps,
-                                       position,
+                                       first_source_frame / fps,
+                                       0,
                                        0,
                                        mlt_keyframe_linear);
         mlt_properties_anim_set_double(link_properties,
                                        "time_map",
-                                       (source_frame + frames * effective_speed) / fps,
+                                       (first_source_frame + frames * effective_speed) / fps,
                                        end,
                                        0,
                                        mlt_keyframe_linear);

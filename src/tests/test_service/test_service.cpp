@@ -198,13 +198,14 @@ private Q_SLOTS:
         mlt_properties_set_double(properties, "playback_speed", 0.5);
         frame = mlt_consumer_get_frame(c);
         QVERIFY(frame);
-        QCOMPARE(mlt_properties_anim_get_double(map, "time_map", shown, 0), before);
+        QCOMPARE(mlt_properties_anim_get_double(map, "time_map", mlt_frame_get_position(frame), 0),
+                 before);
         mlt_animation animation = mlt_properties_get_animation(map, "time_map");
         QVERIFY(animation);
         QCOMPARE(mlt_animation_key_count(animation), 2);
         struct mlt_animation_item_s firstKey = {};
         QCOMPARE(mlt_animation_key_get(animation, &firstKey, 0), 0);
-        QCOMPARE(firstKey.frame, shown);
+        QCOMPARE(firstKey.frame, 0);
         QVERIFY(mlt_producer_get_playtime(playback) > 50);
         mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
         mlt_frame_close(frame);
@@ -222,8 +223,9 @@ private Q_SLOTS:
         frame = mlt_consumer_get_frame(c);
         QVERIFY(frame);
         QCOMPARE(mlt_producer_get_speed(playback), 1.0);
-        QCOMPARE(mlt_properties_anim_get_double(map, "time_map", shown, 0), before);
-        QVERIFY(mlt_properties_anim_get_double(map, "time_map", shown + 1, 0) < before);
+        int outputPosition = mlt_frame_get_position(frame);
+        QCOMPARE(mlt_properties_anim_get_double(map, "time_map", outputPosition, 0), before);
+        QVERIFY(mlt_properties_anim_get_double(map, "time_map", outputPosition + 1, 0) < before);
         mlt_frame_close(frame);
 
         mlt_properties_set_position(properties, "playback_seek_position", 0);
@@ -362,6 +364,94 @@ private Q_SLOTS:
         QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
     }
 
+    void ConsumerPlaybackFullMap_data()
+    {
+        QTest::addColumn<bool>("loop");
+        QTest::addColumn<bool>("changeSpeed");
+        QTest::addColumn<double>("speed");
+        QTest::addColumn<int>("position");
+        QTest::addColumn<QList<int>>("expected");
+        QTest::newRow("loop-speed-change")
+            << true << true << 2.0 << 97 << QList<int>({98, 0, 2, 4});
+        QTest::newRow("loop-seek") << true << false << 2.0 << 97 << QList<int>({98, 0, 2, 4});
+        QTest::newRow("loop-fractional")
+            << true << false << 1.5 << 97 << QList<int>({97, 99, 0, 1, 3});
+        QTest::newRow("loop-slow") << true << false << 0.5 << 99 << QList<int>({99, 99, 0, 0, 1});
+        QTest::newRow("loop-reverse") << true << false << -2.0 << 3 << QList<int>({3, 1, 99, 97});
+        QTest::newRow("pause-speed-change")
+            << false << true << 2.0 << 97 << QList<int>({98, 98, 98});
+        QTest::newRow("pause-reverse") << false << false << -2.0 << 3 << QList<int>({3, 1, 1});
+    }
+
+    void ConsumerPlaybackFullMap()
+    {
+        QFETCH(bool, loop);
+        QFETCH(bool, changeSpeed);
+        QFETCH(double, speed);
+        QFETCH(int, position);
+        QFETCH(QList<int>, expected);
+        Profile profile;
+        profile.set_frame_rate(25, 1);
+        Producer source(profile, "color");
+        mlt_producer producer = source.get_producer();
+        producer->get_frame = +[](mlt_producer producer, mlt_frame_ptr frame, int) {
+            *frame = mlt_frame_init(MLT_PRODUCER_SERVICE(producer));
+            mlt_frame_set_position(*frame, mlt_producer_position(producer));
+            mlt_properties_set_position(MLT_FRAME_PROPERTIES(*frame),
+                                        "source_frame",
+                                        mlt_producer_frame(producer));
+            mlt_producer_prepare_next(producer);
+            return 0;
+        };
+        mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(producer), "length", 120);
+        mlt_producer_set_in_and_out(producer, 10, 109);
+        mlt_properties_set(MLT_PRODUCER_PROPERTIES(producer), "eof", loop ? "loop" : "pause");
+        Consumer consumer(profile, "null");
+        mlt_consumer c = consumer.get_consumer();
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(c);
+        mlt_properties_set_int(properties, "playback_control", 1);
+        mlt_properties_set_double(properties, "playback_speed", changeSpeed ? 0.0 : speed);
+        QCOMPARE(consumer.connect(source), 0);
+        mlt_chain chain = MLT_CHAIN(mlt_service_producer(consumer.get_service()));
+        mlt_link link = mlt_chain_link(chain, 0);
+        mlt_properties_set_position(properties, "playback_seek_position", position);
+        if (changeSpeed) {
+            mlt_frame frame = mlt_consumer_get_frame(c);
+            QVERIFY(frame);
+            mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+            QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"), position);
+            mlt_frame_close(frame);
+            mlt_properties_set_double(properties, "playback_speed", speed);
+        }
+        for (int expectedPosition : expected) {
+            mlt_frame frame = mlt_consumer_get_frame(c);
+            QVERIFY(frame);
+            mlt_properties frameProperties = mlt_frame_get_unique_properties(frame,
+                                                                             MLT_LINK_SERVICE(link));
+            QByteArray key = QByteArray::number(expectedPosition);
+            mlt_frame sourceFrame = static_cast<mlt_frame>(
+                mlt_properties_get_data(frameProperties, key.constData(), nullptr));
+            QVERIFY(sourceFrame);
+            QCOMPARE(mlt_properties_get_position(MLT_FRAME_PROPERTIES(sourceFrame), "source_frame"),
+                     expectedPosition + 10);
+            mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+            QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"),
+                     expectedPosition);
+            mlt_frame_close(frame);
+        }
+        if (loop && changeSpeed) {
+            for (int i = 0; i < 100; ++i) {
+                mlt_frame frame = mlt_consumer_get_frame(c);
+                QVERIFY(frame);
+                mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+                QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"),
+                         (6 + i * 2) % 100);
+                mlt_frame_close(frame);
+            }
+        }
+        QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
+    }
+
     void ConsumerPlaybackSeek()
     {
         Profile profile;
@@ -473,7 +563,7 @@ private Q_SLOTS:
         QTest::addColumn<double>("speed");
         QTest::addColumn<int>("duration");
         QTest::addColumn<int>("lastPosition");
-        QTest::newRow("downsample") << 50 << 1 << 25 << 10 << 100 << 2.0 << 25 << 49;
+        QTest::newRow("downsample") << 50 << 1 << 25 << 10 << 100 << 2.0 << 25 << 48;
         QTest::newRow("upsample-fractional") << 30 << 1 << 50 << 10 << 100 << 2.0 << 84 << 166;
         QTest::newRow("fractional-source-rate")
             << 30000 << 1001 << 25 << 1000 << 1200 << 1.0 << 1001 << 1000;
@@ -713,6 +803,8 @@ private Q_SLOTS:
                 mlt_properties frameProperties
                     = mlt_frame_get_unique_properties(frame, MLT_LINK_SERVICE(link));
                 int expectedPosition = qBound(0, position, ignorePoints ? 199 : 99);
+                if (speed == 2.0)
+                    expectedPosition = qMin((expectedPosition + 1) / 2 * 2, ignorePoints ? 198 : 98);
                 QByteArray key = QByteArray::number(expectedPosition);
                 mlt_frame sourceFrame = speed == 1.0 ? frame
                                                      : static_cast<mlt_frame>(
@@ -1181,7 +1273,7 @@ private Q_SLOTS:
         mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
         QCOMPARE(mlt_properties_get_position(MLT_FRAME_PROPERTIES(frame), "playback_position"), 150);
         mlt_chain chain = MLT_CHAIN(mlt_service_producer(MLT_CONSUMER_SERVICE(c)));
-        QCOMPARE(mlt_producer_get_playtime(MLT_CHAIN_PRODUCER(chain)), 250);
+        QCOMPARE(mlt_producer_get_playtime(MLT_CHAIN_PRODUCER(chain)), 400);
         QCOMPARE(mlt_producer_get_out(MLT_CHAIN_PRODUCER(chain)) - mlt_frame_get_position(frame) + 1,
                  100);
         mlt_link link = mlt_chain_link(chain, 0);
@@ -1236,6 +1328,8 @@ private Q_SLOTS:
             mlt_properties frameProperties = mlt_frame_get_unique_properties(frame,
                                                                              MLT_LINK_SERVICE(link));
             int expectedPosition = qBound(0, position, 99);
+            if (speed == 2.0)
+                expectedPosition = qMin((expectedPosition + 1) / 2 * 2, 98);
             QByteArray key = QByteArray::number(expectedPosition);
             mlt_frame sourceFrame = speed == 1.0 ? frame
                                                  : static_cast<mlt_frame>(
