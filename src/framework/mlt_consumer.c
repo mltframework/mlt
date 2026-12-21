@@ -656,6 +656,9 @@ int mlt_consumer_connect(mlt_consumer self, mlt_service producer)
         mlt_properties_set_double(properties, "playback_speed", 1.0);
     mlt_properties_inc_ref(MLT_PRODUCER_PROPERTIES(source));
     mlt_chain_set_source(chain, source);
+    mlt_properties_pass_property(MLT_CHAIN_PROPERTIES(chain),
+                                 MLT_PRODUCER_PROPERTIES(source),
+                                 "eof");
     priv->playback_source = source;
     priv->playback_chain = chain;
     priv->playback_source_duration = (double) (ignore_points ? mlt_producer_get_length(source)

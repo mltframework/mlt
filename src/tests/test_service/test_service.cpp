@@ -316,6 +316,52 @@ private Q_SLOTS:
         }
     }
 
+    void ConsumerPlaybackEof_data()
+    {
+        QTest::addColumn<bool>("loop");
+        QTest::newRow("pause") << false;
+        QTest::newRow("loop") << true;
+    }
+
+    void ConsumerPlaybackEof()
+    {
+        QFETCH(bool, loop);
+        Profile profile;
+        profile.set_frame_rate(25, 1);
+        Producer source(profile, "color");
+        mlt_producer producer = source.get_producer();
+        producer->get_frame = +[](mlt_producer producer, mlt_frame_ptr frame, int) {
+            *frame = mlt_frame_init(MLT_PRODUCER_SERVICE(producer));
+            mlt_frame_set_position(*frame, mlt_producer_position(producer));
+            mlt_properties_set_position(MLT_FRAME_PROPERTIES(*frame),
+                                        "source_frame",
+                                        mlt_producer_frame(producer));
+            mlt_producer_prepare_next(producer);
+            return 0;
+        };
+        mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(producer), "length", 30);
+        mlt_producer_set_in_and_out(producer, 10, 12);
+        mlt_properties_set(MLT_PRODUCER_PROPERTIES(producer), "eof", loop ? "loop" : "pause");
+        Consumer consumer(profile, "null");
+        mlt_consumer c = consumer.get_consumer();
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(c);
+        mlt_properties_set_int(properties, "playback_control", 1);
+        QCOMPARE(consumer.connect(source), 0);
+
+        for (int i = 0; i < 6; i++) {
+            int position = loop ? i % 3 : qMin(i, 2);
+            mlt_frame frame = mlt_consumer_get_frame(c);
+            QVERIFY(frame);
+            QCOMPARE(mlt_frame_get_position(frame), position);
+            QCOMPARE(mlt_properties_get_position(MLT_FRAME_PROPERTIES(frame), "source_frame"),
+                     position + 10);
+            mlt_events_fire(properties, "consumer-frame-show", mlt_event_data_from_frame(frame));
+            QCOMPARE(mlt_properties_get_position(properties, "playback_current_position"), position);
+            mlt_frame_close(frame);
+        }
+        QCOMPARE(mlt_consumer_connect(c, nullptr), 0);
+    }
+
     void ConsumerPlaybackSeek()
     {
         Profile profile;
