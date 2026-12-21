@@ -446,9 +446,8 @@ static int consumer_is_playback(mlt_consumer consumer)
     const char *service = properties ? mlt_properties_get(properties, "mlt_service") : NULL;
     return service
            && (!strcmp(service, "sdl") || !strcmp(service, "sdl_audio")
-               || !strcmp(service, "sdl_preview") || !strcmp(service, "sdl_still")
-               || !strcmp(service, "sdl2") || !strcmp(service, "sdl2_audio")
-               || !strcmp(service, "rtaudio"));
+               || !strcmp(service, "sdl_still") || !strcmp(service, "sdl2")
+               || !strcmp(service, "sdl2_audio") || !strcmp(service, "rtaudio"));
 }
 
 /* True when an argument is a placebo service id, including "placebo.name:arg". */
