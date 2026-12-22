@@ -53,7 +53,6 @@
  * \properties \em mlt_mix stores the data for a "mix" producer
  * \properties \em _cut_parent holds a reference to the cut's parent producer
  * \properties \em ignore_points Set this to temporarily disable the in and out points.
- * \properties \em preserve_points Set this to prevent a chain from clearing the producer's in, out, and length points.
  * \properties \em use_clone holds a reference to a clone's producer, as created by mlt_producer_optimise
  * \properties \em _clone is the index of the clone in the list of clones stored on the clone's producer
  * \properties \em _clones is the number of clones of the producer, as created by mlt_producer_optimise

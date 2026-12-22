@@ -189,8 +189,8 @@ void mlt_chain_set_source(mlt_chain self, mlt_producer source)
                 mlt_properties_pass_property(MLT_CHAIN_PROPERTIES(self), source_properties, name);
             }
         }
-        // If a length has not been specified for this chain, copy in/out/length from the source producer
-        if (!mlt_producer_get_length(MLT_CHAIN_PRODUCER(self))) {
+        int preserve_points = mlt_properties_get_int(MLT_CHAIN_PROPERTIES(self), "preserve_points");
+        if (!preserve_points && !mlt_producer_get_length(MLT_CHAIN_PRODUCER(self))) {
             mlt_properties_set_position(MLT_CHAIN_PROPERTIES(self),
                                         "length",
                                         mlt_producer_get_length(base->source));
@@ -208,7 +208,7 @@ void mlt_chain_set_source(mlt_chain self, mlt_producer source)
 
         // This chain will control the speed and in/out
         mlt_producer_set_speed(base->source, 0.0);
-        if (!mlt_properties_get_int(source_properties, "preserve_points")) {
+        if (!preserve_points) {
             // Approximate infinite length
             mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(base->source), "length", 0x7fffffff);
             mlt_producer_set_in_and_out(base->source, 0, mlt_producer_get_length(base->source) - 1);

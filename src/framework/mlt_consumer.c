@@ -651,7 +651,7 @@ int mlt_consumer_connect(mlt_consumer self, mlt_service producer)
         return -1;
     }
     mlt_properties_set_int(MLT_PRODUCER_PROPERTIES(source), "static_profile", 1);
-    mlt_properties_set_int(MLT_PRODUCER_PROPERTIES(source), "preserve_points", 1);
+    mlt_properties_set_int(MLT_CHAIN_PROPERTIES(chain), "preserve_points", 1);
     if (!mlt_properties_exists(properties, "playback_speed"))
         mlt_properties_set_double(properties, "playback_speed", 1.0);
     mlt_properties_inc_ref(MLT_PRODUCER_PROPERTIES(source));
