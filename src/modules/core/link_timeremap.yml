@@ -76,6 +76,7 @@ parameters:
       The filter used for pitch compensation when enabled. When unset or
       "auto", use rubberband if available, otherwise wsola. An explicitly
       selected method is not substituted if unavailable.
+    readonly: no
     values:
       - auto
       - rubberband
