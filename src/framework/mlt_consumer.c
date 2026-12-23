@@ -929,8 +929,12 @@ static int set_playback_speed(mlt_consumer self, int seek, mlt_position seek_pos
         return 0;
     mlt_producer producer = MLT_CHAIN_PRODUCER(priv->playback_chain);
     mlt_service_lock(MLT_PRODUCER_SERVICE(producer));
-    // Validate the requested speed and pitch method before changing the chain.
     double speed = mlt_properties_get_double(properties, "playback_speed");
+    if (!isfinite(speed)) {
+        mlt_log_warning(MLT_CONSUMER_SERVICE(self), "Invalid playback speed; using 1.0.\n");
+        speed = 1.0;
+        mlt_properties_set_double(properties, "playback_speed", speed);
+    }
     mlt_properties settings = mlt_properties_new();
     if (!settings) {
         mlt_log_error(MLT_CONSUMER_SERVICE(self), "Cannot read playback settings.\n");
@@ -940,14 +944,6 @@ static int set_playback_speed(mlt_consumer self, int seek, mlt_position seek_pos
     // Thread safe copy properties to avoid race conditions.
     mlt_properties_pass_property(settings, properties, "playback_pitch");
     const char *pitch = mlt_properties_get(settings, "playback_pitch");
-    if (!isfinite(speed)
-        || (pitch && strcmp(pitch, "off") && strcmp(pitch, "auto") && strcmp(pitch, "rubberband")
-            && strcmp(pitch, "wsola"))) {
-        mlt_log_error(MLT_CONSUMER_SERVICE(self), "Invalid playback speed or pitch method.\n");
-        mlt_properties_close(settings);
-        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
-        return -1;
-    }
 
     int initial = !priv->playback_link;
     if (initial) {
