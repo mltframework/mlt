@@ -2117,7 +2117,9 @@ static int producer_get_frame(mlt_producer producer, mlt_frame_ptr frame, int in
     // Set the consumer progressive property
     if (progressive) {
         mlt_properties_set_int(properties, "consumer.progressive", progressive);
-        mlt_properties_set_int(properties, "test_audio", 1);
+        // Mute one frame that is repeated, but not a clip that is only one frame long
+        if (clip_index < 0 || self->list[clip_index]->repeat > 1)
+            mlt_properties_set_int(properties, "test_audio", 1);
     }
 
     if (clip_index >= 0 && clip_index < self->size) {
