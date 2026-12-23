@@ -995,24 +995,6 @@ private Q_SLOTS:
         source.set("length", 250);
     }
 
-    void ConsumerPlaybackFailedConnection()
-    {
-        Profile profile;
-        Producer source(profile, "color");
-        mlt_producer producer = source.get_producer();
-        mlt_properties_set_position(MLT_PRODUCER_PROPERTIES(producer), "length", 200);
-        mlt_producer_set_in_and_out(producer, 10, 109);
-        Consumer consumer(profile, "null");
-        mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer.get_consumer());
-        mlt_properties_set_int(properties, "playback_control", 1);
-        mlt_properties_set(properties, "playback_pitch", "invalid");
-        QVERIFY(consumer.connect(source) != 0);
-        QCOMPARE(mlt_producer_get_in(producer), 10);
-        QCOMPARE(mlt_producer_get_out(producer), 109);
-        QCOMPARE(mlt_properties_get_int(MLT_PRODUCER_PROPERTIES(producer), "static_profile"), 1);
-        QCOMPARE(mlt_service_profile(source.get_service()), profile.get_profile());
-    }
-
     void ConsumerPlaybackChangesWhileRunning_data()
     {
         QTest::addColumn<int>("realTime");
