@@ -18,6 +18,7 @@
 
 #include <QtTest>
 
+#include <algorithm>
 #include <mlt++/Mlt.h>
 using namespace Mlt;
 
@@ -374,6 +375,48 @@ private Q_SLOTS:
         pl.consolidate_blanks(0);
         QCOMPARE(pl.count(), 2);
         QCOMPARE(pl.get_playtime(), 15);
+    }
+
+    void OneFrameClipAudio()
+    {
+        auto isSilent = [](Playlist &pl, int position) {
+            pl.seek(position);
+            QScopedPointer<Frame> frame(pl.get_frame());
+            mlt_audio_format format = mlt_audio_s16;
+            int frequency = 48000;
+            int channels = 2;
+            int samples = 1920;
+            const int16_t *audio = static_cast<const int16_t *>(
+                frame->get_audio(format, frequency, channels, samples));
+            return std::all_of(audio, audio + samples * channels, [](int16_t sample) {
+                return sample == 0;
+            });
+        };
+        Producer p(profile, "noise");
+        Playlist pl(profile);
+        pl.append(p, 10, 10);
+        pl.append(p, 10, 10);
+        pl.append(p, 10, 11);
+        pl.blank(0);
+        pl.append(p, 20, 20);
+        QCOMPARE(pl.get_playtime(), 6);
+
+        QVERIFY(!isSilent(pl, 0));
+        QVERIFY(!isSilent(pl, 1));
+        QVERIFY(!isSilent(pl, 2));
+        QVERIFY(!isSilent(pl, 3));
+        QVERIFY(isSilent(pl, 4));
+        QVERIFY(!isSilent(pl, 5));
+
+        // One frame that is repeated to freeze it stays silent.
+        QCOMPARE(pl.repeat(1, 3), 0);
+        QCOMPARE(pl.get_playtime(), 8);
+        QVERIFY(!isSilent(pl, 0));
+        QVERIFY(isSilent(pl, 1));
+        QVERIFY(isSilent(pl, 2));
+        QVERIFY(isSilent(pl, 3));
+        QVERIFY(!isSilent(pl, 4));
+        QVERIFY(!isSilent(pl, 7));
     }
 };
 
