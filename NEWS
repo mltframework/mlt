@@ -23,6 +23,25 @@ Framework
     New public API:
     `mlt_animation_set_loop()`, `mlt_animation_get_loop()`, and
     `Mlt::Animation::set_loop()`/`get_loop()`.
+  - Added `mlt_properties_revision()`, a counter that changes whenever a
+    property is set, cleared, or renamed.
+  - Added `mlt_frame_get_resize_alpha()` and `mlt_frame_set_resize_alpha()`.
+  - Added `mlt_frame_merge_convert_image()`.
+  - Added the consumer properties `paused_prefill` and
+    `paused_prefill_delay` to prefill forward frames in the background while
+    paused, and `scrub_keyframe` to let producers such as `avformat` decode
+    only the nearest preceding keyframe while scrubbing paused video.
+  - Added the consumer property `tonemapping`, the HDR-to-SDR tone mapping
+    curve passed to color transform and GPU download services.
+  - Added `mlt_vulkan_metal.h` for showing `mlt_image_vulkan` in a Metal
+    window on macOS.
+  - Fractional playback speeds now advance the producer. Previously the
+    fraction was truncated, so a speed of 0.5 never moved and 1.5 played
+    at 1x.
+  - Fixed `mlt_profile_load_string()` so each line is parsed on its own. The
+    description and a named colorspace are no longer taken from the
+    following lines.
+  - Parse NTSC and non-drop-frame timecode the same way it is formatted.
 
 Modules
   - Added `placebo.rect` filter (Position and Size) cooperating with
@@ -77,6 +96,43 @@ Modules
     the image, and blend mode averages pixels that share one transfer. A
     Vulkan frame reused after a speed change is not mixed with a frame that
     is still in another transfer.
+  - Added the `placebo.lut3d` filter for 3D and 1D `.cube` LUTs.
+  - Added the `placebo.inverse_tonemap` filter for SDR-to-HDR conversion
+    (`tonemapping`, `target_peak`, `contrast`, and `gamut_expansion`).
+  - Added the `placebo.matte` and `placebo.source_matte` filters.
+  - Added `rotate`, `shutter_angle`, and `samples` to `placebo.rect`.
+    Rotation is around the `halign`/`valign` alignment point.
+  - Added `peak_detect` to `color_transform` and `placebo.color_transform`.
+  - `mask_start` and `mask_apply` support `private` and `vulkan` images.
+  - Added the `avfilter.v360_vulkan` filter.
+  - On macOS, VideoToolbox decoding can deliver `mlt_image_vulkan`, and
+    VideoToolbox encoders can encode it.
+  - Added the `wsola` filter, which takes the same parameters as `rbpitch`.
+  - Added `warp_pitch_method` (`rubberband` or `wsola`) to `timewarp`.
+    When it is not set, `rubberband` is used if available and `wsola`
+    otherwise. If the selected filter is not available, the other is used.
+  - Added `shutter_angle` and `samples` to the `qtblend` filter for motion
+    blur.
+  - `qtblend` `background_color` now accepts `#AARRGGBB`, `#RRGGBB`, or a
+    named color, and still accepts legacy `0xaabbggrr` integer values.
+  - Corrected the `qtblend` filter and transition metadata: the default
+    `rotation` is 0, and `rotate_center` is boolean.
+  - `gpsgraphic` and `gpstext` read `.txt` GPS files. When `resource` is
+    empty, they load a `.gpx`, `.tcx`, or `.txt` file with the same base
+    name next to the clip.
+  - `gpstext` accepts the `decimals` keyword on date and time keywords.
+  - Changed the default `updates_per_second` of `gpstext` from 1 to -1, so
+    the text updates on every frame.
+  - Changed the default `rect` of `gpsgraphic` to `75% 75% 20% 20%` and the
+    default `geometry` of `gpstext` to `5% 50% 45% 45% 100%`.
+  - `kdenlivetitle` preserves rich text formatting, fits selective
+    gradients to their text ranges, and renders per-selection shadows.
+  - The `hold` producer allows its image to be rescaled.
+
+Other
+  - `melt` adds `[` and `]` keys to step through playback speeds, including
+    fractional speeds from -10x to 10x, and shows the current speed next to
+    the position.
 
 
 Version 7.42.0
