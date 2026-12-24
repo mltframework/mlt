@@ -267,3 +267,16 @@ if(Kwalify_FOUND)
   )
   set_tests_properties("kwalify:runtime:consumers" PROPERTIES TIMEOUT 300)
 endif()
+
+# SIMD kernels against the ordinary code, with them enabled and disabled (MLT_SIMD=0)
+# MSVC builds compile no kernels, only the ordinary code.
+if(CPU_X86_64 AND NOT MSVC)
+  add_executable(test_simd
+    test_simd/test_simd.c
+    ../modules/plus/simd_kernels.c
+  )
+  target_link_libraries(test_simd PRIVATE mlt)
+  add_test(NAME "simd:kernels" COMMAND test_simd)
+  add_test(NAME "simd:fallback" COMMAND test_simd)
+  set_tests_properties("simd:fallback" PROPERTIES ENVIRONMENT "MLT_SIMD=0")
+endif()
