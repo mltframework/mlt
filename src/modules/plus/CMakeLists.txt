@@ -32,6 +32,7 @@ add_library(mltplus MODULE
   producer_count.c
   producer_pgm.c
   producer_subtitle.c
+  simd_kernels.c
   transition_affine.c
   wsola/sinc_resampler.cpp
   wsola/wsola_algorithm.cpp

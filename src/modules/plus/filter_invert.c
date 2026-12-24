@@ -1,6 +1,6 @@
 /*
  * filter_invert.c -- invert filter
- * Copyright (C) 2003-2022 Meltytech, LLC
+ * Copyright (C) 2003-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -17,6 +17,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include "simd_kernels.h"
 #include <framework/mlt_filter.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_slices.h>
@@ -49,7 +50,8 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
     int x, y;
     for (y = slice_line_start; y < slice_line_end; y++) {
         uint8_t *p = desc->image + y * line_size;
-        for (x = 0; x < line_size; x += 2) {
+        x = simd_invert_yuv422(p, line_size, invert_luma, min, max_luma, max_chroma);
+        for (; x < line_size; x += 2) {
             p[x] = CLAMP(invert_luma - p[x], min, max_luma);
             p[x + 1] = CLAMP(256 - p[x + 1], min, max_chroma);
         }
