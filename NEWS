@@ -3,81 +3,163 @@ MLT Release Notes
 
 Version 7.43.0
 
-Framework
-  - Added `mlt_image_vulkan`.
-  - Extended `metaschema.yaml` to version 7.3 with the `private` and `vulkan`
-    image formats.
-  - Added `mlt_image_format_is_gpu()`.
-  - Added `mlt_vulkan_export.h`.
-  - Added the consumer property `color_trc_off`.
-  - Copy `color_primaries` with the image state.
-  - Fixed seeking while paused when `real_time` is greater than 1.
-  - Fixed a checkerboard frame flashing when a picture fetch fails.
-    A clip with no picture still shows the checkerboard.
-  - Fixed the consumer prefill wait when no queued frame can start.
-  - Added looping for property animations. End an animation string with
-    `;loop` (for example, `0=10;30=50;60=10;loop`) to repeat the cycle from
-    the first keyframe to the last keyframe instead of holding the last value.
-    The final segment approaches the authored last value, but its frame
-    evaluates to the first value, without repeating the boundary frame.
-    New public API:
-    `mlt_animation_set_loop()`, `mlt_animation_get_loop()`, and
-    `Mlt::Animation::set_loop()`/`get_loop()`.
+## Framework
 
-Modules
-  - Added `placebo.rect` filter (Position and Size) cooperating with
-    `placebo.scale`.
-  - Added `placebo.crop` filter and link integrated with loader and
-    chain normalizers.
-  - Added `placebo.movit.blur`, `placebo.movit.diffusion`, `placebo.movit.glow`,
-    `placebo.movit.lift_gamma_gain`, `placebo.movit.opacity`,
-    `placebo.movit.saturation`, `placebo.movit.sharpen`,
-    `placebo.movit.vignette`, `placebo.movit.white_balance`,
-    `placebo.garamond13.gaussian_blur`, and `placebo.garamond13.unsharp_mask`
-    hook shader filters.
-  - Added `placebo.scale`, `placebo.color_transform`, `placebo.blend`,
-    `placebo.blend_mode`, `placebo.luma_mix`, and `placebo.deinterlace`
-    (filter and link).
-  - Added the `placebo.sdl` consumer.
-  - A shader in the placebo subdirectory registers as `placebo.<dir>.<name>`.
-  - `color_transform` uses `placebo.color_transform` when the GPU context
-    is published. The loader attaches placebo filters only then.
-  - `avformat` decodes and encodes `mlt_image_vulkan` on the shared device
-    (FFmpeg 7.1+). A CPU format request returns pixels.
-  - Upload and download `mlt_image_rgba64` as 16-bit unorm.
-  - Vulkan avfilters and hardware rotation run on `mlt_image_vulkan`.
-  - `placebo` keeps straight alpha, crops to the visible rectangle, follows
-    `consumer.rescale` for chroma, and keeps HDR levels in linear light
-    for an HDR output.
-  - Export a Vulkan frame to a display on another device.
-  - Fixed `avcolor_space` with `yuv422p16`.
-  - Fixed the `avformat` consumer aborting when a picture fetch fails.
-    That frame's video packet is skipped and its audio is kept.
-  - Fixed `subtitle` and `subtitle_feed` dropping every cue after a blank
-    line. An empty line is no longer read as a cue number.
-  - Fixed `Subtitles::writeToSrtString()` leaving its output string unchanged.
-    Cue text no longer keeps trailing blank lines that split the next cue.
-  - Fixed the `rtaudio` consumer stuttering while paused (producer speed 0).
-    Pausing no longer pulls frames continuously, and the device callback
-    returns silence instead of blocking when the audio buffer is empty.
-  - Fixed the `qtext` typewriter effect delaying its start after the text is
-    edited. The animation stays anchored to the filter in-point. Subtitle cues
-    begin typing on the frame the cue is shown.
-  - Fixed the `avformat` producer crashing on video slower than 1 frame per
-    second. The clip plays at its own rate and holds each source frame.
-  - Fixed `ladspa` control parameters so `melt -query` names match the
-    properties the filter reads. Plugins whose audio ports come before the
-    controls no longer apply the wrong control or ignore a default of 0.
-  - Added an `inside` property to `qtcrop`. It paints the padding color
-    inside the shape and keeps the source image outside it. A fully
-    transparent source stays transparent outside the shape.
-  - `qtcrop` circles are centered on `rect`. A zero-size rect puts the
-    center at x, y. A negative `radius` draws an ellipse bounded by `rect`.
-  - Fixed `timeremap` with Vulkan and private GPU images. Nearest mode copies
-    the image, and blend mode averages pixels that share one transfer. A
-    Vulkan frame reused after a speed change is not mixed with a frame that
-    is still in another transfer.
+### GPU, Vulkan & HDR Color
+- Added `mlt_image_vulkan`.
+- Extended `metaschema.yaml` to version 7.3 with the `private` and `vulkan`
+  image formats.
+- Added `mlt_image_format_is_gpu()`.
+- Added `mlt_vulkan_export.h`.
+- Added `mlt_vulkan_metal.h` for showing `mlt_image_vulkan` in a Metal
+  window on macOS.
+- Added the consumer property `color_trc_off`.
+- Added the consumer property `tonemapping`, the HDR-to-SDR tone mapping
+  curve passed to color transform and GPU download services.
+- Copy `color_primaries` with the image state.
 
+### Playback, Scrubbing & Consumer Prefill
+- Fractional playback speeds now advance the producer. Previously the
+  fraction was truncated, so a speed of 0.5 never moved and 1.5 played
+  at 1x.
+- Added the consumer properties `paused_prefill` and
+  `paused_prefill_delay` to prefill forward frames in the background while
+  paused, and `scrub_keyframe` to let producers such as `avformat` decode
+  only the nearest preceding keyframe while scrubbing paused video.
+- Fixed seeking while paused when `real_time` is greater than 1.
+- Fixed the consumer prefill wait when no queued frame can start.
+- Fixed a checkerboard frame flashing when a picture fetch fails.
+  A clip with no picture still shows the checkerboard.
+
+### Animation, Properties, Frames & Profiles
+- Added looping for property animations. End an animation string with
+  `;loop` (for example, `0=10;30=50;60=10;loop`) to repeat the cycle from
+  the first keyframe to the last keyframe instead of holding the last value.
+  The final segment approaches the authored last value, but its frame
+  evaluates to the first value, without repeating the boundary frame.
+  New public API:
+  `mlt_animation_set_loop()`, `mlt_animation_get_loop()`, and
+  `Mlt::Animation::set_loop()`/`get_loop()`.
+- Added `mlt_properties_revision()`, a counter that changes whenever a
+  property is set, cleared, or renamed.
+- Added `mlt_frame_get_resize_alpha()` and `mlt_frame_set_resize_alpha()`.
+- Added `mlt_frame_merge_convert_image()`.
+- Fixed `mlt_profile_clone()` crashing when cloning a profile without a
+  description (such as `melt -profile <file>` with no description line).
+- Fixed `mlt_profile_load_string()` so each line is parsed on its own. The
+  description and a named colorspace are no longer taken from the
+  following lines.
+- Parse NTSC and non-drop-frame timecode the same way it is formatted.
+
+## Modules
+
+### GPU, Vulkan & Placebo Pipeline
+- Added `placebo.scale`, `placebo.color_transform`, `placebo.blend`,
+  `placebo.blend_mode`, `placebo.luma_mix`, and `placebo.deinterlace`
+  (filter and link).
+- Added `placebo.crop` filter and link integrated with loader and
+  chain normalizers.
+- Added the `placebo.sdl` consumer.
+- Added `placebo.rect` filter (Position and Size) cooperating with
+  `placebo.scale`, with `rotate` (around the `halign`/`valign` alignment
+  point), `shutter_angle`, and `samples` for motion blur.
+- Added the `placebo.lut3d` filter for 3D and 1D `.cube` LUTs.
+- Added the `placebo.inverse_tonemap` filter for SDR-to-HDR conversion
+  (`tonemapping`, `target_peak`, `contrast`, and `gamut_expansion`).
+- Added the `placebo.matte` and `placebo.source_matte` filters.
+- Added `placebo.movit.blur`, `placebo.movit.diffusion`, `placebo.movit.glow`,
+  `placebo.movit.lift_gamma_gain`, `placebo.movit.opacity`,
+  `placebo.movit.saturation`, `placebo.movit.sharpen`,
+  `placebo.movit.vignette`, `placebo.movit.white_balance`,
+  `placebo.garamond13.gaussian_blur`, and `placebo.garamond13.unsharp_mask`
+  hook shader filters.
+- A shader in the placebo subdirectory registers as `placebo.<dir>.<name>`.
+- `color_transform` uses `placebo.color_transform` when the GPU context
+  is published. The loader attaches placebo filters only then.
+- Added `peak_detect` to `color_transform` and `placebo.color_transform`.
+- `placebo` keeps straight alpha, crops to the visible rectangle, follows
+  `consumer.rescale` for chroma, and keeps HDR levels in linear light
+  for an HDR output.
+- Upload and download `mlt_image_rgba64` as 16-bit unorm.
+- Export a Vulkan frame to a display on another device.
+- `avformat` decodes and encodes `mlt_image_vulkan` on the shared device
+  (FFmpeg 7.1+). A CPU format request returns pixels.
+- On macOS, VideoToolbox decoding can deliver `mlt_image_vulkan`, and
+  VideoToolbox encoders can encode it.
+- Vulkan avfilters and hardware rotation run on `mlt_image_vulkan`.
+- Added the `avfilter.v360_vulkan` filter and link.
+- `mask_start` and `mask_apply` support `private` and `vulkan` images.
+- Fixed `timeremap` with Vulkan and private GPU images. Nearest mode copies
+  the image, and blend mode averages pixels that share one transfer. A
+  Vulkan frame reused after a speed change is not mixed with a frame that
+  is still in another transfer.
+
+### Audio & Timewarp
+- Added the `wsola` filter, which takes the same parameters as `rbpitch`.
+- Added `warp_pitch_method` (`rubberband` or `wsola`) to `timewarp`.
+  When it is not set, `rubberband` is used if available and `wsola`
+  otherwise. If the selected filter is not available, the other is used.
+- Fixed the `rtaudio` consumer stuttering while paused (producer speed 0).
+  Pausing no longer pulls frames continuously, and the device callback
+  returns silence instead of blocking when the audio buffer is empty.
+- Fixed `ladspa` control parameters so `melt -query` names match the
+  properties the filter reads. Plugins whose audio ports come before the
+  controls no longer apply the wrong control or ignore a default of 0.
+
+### Qt, Titles, Subtitles & GPS
+- Added `shutter_angle` and `samples` to the `qtblend` filter for motion
+  blur.
+- `qtblend` `background_color` now accepts `#AARRGGBB`, `#RRGGBB`, or a
+  named color, supports animation, and still accepts legacy `0xaabbggrr`
+  integer values.
+- Corrected the `qtblend` filter and transition metadata: the default
+  `rotation` is 0, and `rotate_center` is boolean.
+- Added an `inside` property to `qtcrop`. It paints the padding color
+  inside the shape and keeps the source image outside it. A fully
+  transparent source stays transparent outside the shape.
+- `qtcrop` circles are centered on `rect`. A zero-size rect puts the
+  center at x, y. A negative `radius` draws an ellipse bounded by `rect`.
+- `kdenlivetitle` preserves rich text formatting, fits selective
+  gradients to their text ranges, and renders per-selection shadows.
+- Fixed the `qtext` typewriter effect delaying its start after the text is
+  edited. The animation stays anchored to the filter in-point. Subtitle cues
+  begin typing on the frame the cue is shown.
+- Fixed `subtitle` and `subtitle_feed` dropping every cue after a blank
+  line. An empty line is no longer read as a cue number.
+- Fixed `Subtitles::writeToSrtString()` leaving its output string unchanged.
+  Cue text no longer keeps trailing blank lines that split the next cue.
+- `gpsgraphic` and `gpstext` read `.txt` GPS files. When `resource` is
+  empty, they load a `.gpx`, `.tcx`, or `.txt` file with the same base
+  name next to the clip.
+- `gpstext` accepts the `decimals` keyword on date and time keywords.
+- Changed the default `updates_per_second` of `gpstext` from 1 to -1, so
+  the text updates on every frame.
+- Changed the default `rect` of `gpsgraphic` to `75% 75% 20% 20%` and the
+  default `geometry` of `gpstext` to `5% 50% 45% 45% 100%`.
+
+### Other Modules
+- Fixed the `avformat` producer crashing on video slower than 1 frame per
+  second. The clip plays at its own rate and holds each source frame.
+- Fixed the `avformat` consumer aborting when a picture fetch fails.
+  That frame's video packet is skipped and its audio is kept.
+- Fixed `avcolor_space` with `yuv422p16`.
+- The `hold` producer allows its image to be rescaled.
+- Added `${LIBDIR}/frei0r-1` to the `frei0r` plugin search path.
+
+### Security Fixes
+- Fixed XXE vulnerability in the `xml` producer (GHSA-r55x-jr7v-q9gm).
+- Fixed use-after-free on unexpected element nesting in the `xml` producer
+  (GHSA-7gqp-h629-9h39).
+- Bounded folder wildcard expansion in `pixbuf` (GHSA-xhvv-677g-gfwq).
+- Validated image-sequence `printf` format patterns in `pixbuf` and
+  `qimage` (GHSA-8237-65m8-gvq6).
+
+## Other
+- `melt` adds `[` and `]` keys to step through playback speeds, including
+  fractional speeds from -10x to 10x, and shows the current speed next to
+  the position.
+
+---
 
 Version 7.42.0
 
