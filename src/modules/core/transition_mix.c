@@ -316,6 +316,9 @@ static int transition_get_audio(mlt_frame frame_a,
 
     // We can only mix interleaved 32-bit float.
     *format = mlt_audio_f32le;
+    // Both producers deliver the same span of audio (see filter monitorspeed)
+    if (mlt_properties_get(a_props, "producer_consumer_fps"))
+        mlt_properties_pass_property(b_props, a_props, "producer_consumer_fps");
     // Get the audio from our producers
     mlt_frame_get_audio(frame_b, (void **) &buffer_b, format, &frequency_b, &channels_b, &samples_b);
     mlt_frame_get_audio(frame_a, (void **) &buffer_a, format, &frequency_a, &channels_a, &samples_a);

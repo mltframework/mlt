@@ -153,6 +153,10 @@ extern mlt_filter filter_fft_init(mlt_profile profile,
                                   char *arg);
 #endif
 
+extern mlt_filter filter_monitorspeed_init(mlt_profile profile,
+                                           mlt_service_type type,
+                                           const char *id,
+                                           char *arg);
 extern mlt_filter filter_wsola_init(mlt_profile profile,
                                     mlt_service_type type,
                                     const char *id,
@@ -182,6 +186,7 @@ MLTPLUS_EXPORT MLT_REPOSITORY
     MLT_REGISTER(mlt_service_filter_type, "loudness", filter_loudness_init);
     MLT_REGISTER(mlt_service_filter_type, "loudness_meter", filter_loudness_meter_init);
     MLT_REGISTER(mlt_service_filter_type, "lumakey", filter_lumakey_init);
+    MLT_REGISTER(mlt_service_filter_type, "monitorspeed", filter_monitorspeed_init);
     MLT_REGISTER(mlt_service_filter_type, "rgblut", filter_rgblut_init);
     MLT_REGISTER(mlt_service_filter_type, "sepia", filter_sepia_init);
     MLT_REGISTER(mlt_service_filter_type, "shape", filter_shape_init);
@@ -242,6 +247,10 @@ MLTPLUS_EXPORT MLT_REPOSITORY
                           metadata,
                           "filter_loudness_meter.yml");
     MLT_REGISTER_METADATA(mlt_service_filter_type, "lumakey", metadata, "filter_lumakey.yml");
+    MLT_REGISTER_METADATA(mlt_service_filter_type,
+                          "monitorspeed",
+                          metadata,
+                          "filter_monitorspeed.yml");
     MLT_REGISTER_METADATA(mlt_service_filter_type, "rgblut", metadata, "filter_rgblut.yml");
     MLT_REGISTER_METADATA(mlt_service_filter_type, "sepia", metadata, "filter_sepia.yml");
     MLT_REGISTER_METADATA(mlt_service_filter_type, "shape", metadata, "filter_shape.yml");
