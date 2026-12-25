@@ -1,6 +1,7 @@
 /*
  * filter_oldfilm.c -- oldfilm filter
  * Copyright (c) 2007 Marco Gittler <g.marco@freenet.de>
+ * Copyright (C) 2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -19,11 +20,14 @@
 
 #include <framework/mlt_filter.h>
 #include <framework/mlt_frame.h>
+#include <framework/mlt_pool.h>
 #include <framework/mlt_profile.h>
+#include <framework/mlt_slices.h>
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static double sinarr[] = {
     0.0,
@@ -129,6 +133,54 @@ static double sinarr[] = {
     0.0,
 };
 
+typedef struct
+{
+    uint8_t *image;
+    const uint8_t *source;
+    int width;
+    int height;
+    int diffpic;
+    int delta;
+    int min;
+    int max_luma;
+} slice_desc;
+
+static int slice_proc(int id, int index, int jobs, void *data)
+{
+    (void) id; // unused
+    slice_desc *desc = data;
+    int start = 0;
+    int rows = mlt_slices_size_slice(jobs, index, desc->height, &start);
+    int end = start + rows;
+    int line_size = desc->width * 2;
+
+    for (int y = start; y < end; y++) {
+        int newy = y + desc->diffpic;
+        uint8_t *p = desc->image + y * line_size;
+        const uint8_t *original = desc->source + y * line_size;
+
+        /* The first row is left as it is unless the picture moves down. */
+        if (y == 0 && desc->diffpic <= 0) {
+            if (p != original)
+                memcpy(p, original, line_size);
+        } else if (newy > 0 && newy < desc->height) {
+            const uint8_t *q = desc->source + newy * line_size;
+            for (int x = 0; x < line_size; x += 2) {
+                p[x] = q[x] + desc->delta > desc->max_luma ? desc->max_luma
+                       : q[x] + desc->delta < 0            ? desc->min
+                                                           : q[x] + desc->delta;
+                p[x + 1] = q[x + 1];
+            }
+        } else {
+            for (int x = 0; x < line_size; x += 2) {
+                p[x] = desc->min;
+                p[x + 1] = original[x + 1];
+            }
+        }
+    }
+    return 0;
+}
+
 static int filter_get_image(mlt_frame frame,
                             uint8_t **image,
                             mlt_image_format *format,
@@ -147,9 +199,6 @@ static int filter_get_image(mlt_frame frame,
     if (error == 0 && *image) {
         int h = *height;
         int w = *width;
-
-        int x = 0;
-        int y = 0;
 
         double position = mlt_filter_get_progress(filter, frame);
         srand(position * 10000);
@@ -178,44 +227,34 @@ static int filter_get_image(mlt_frame frame,
             diffpic = 0;
         if (rand() % 100 > bevery)
             brightdelta = 0;
-        int yend, ydiff;
         int unevendevelop_delta = 0;
         if (uduration > 0) {
             float uval = sinarr[(((int) position) % uduration) * 100 / uduration];
             unevendevelop_delta = uval * (uval > 0 ? udu : udd);
         }
-        if (diffpic <= 0) {
-            y = h;
-            yend = 0;
-            ydiff = -1;
-        } else {
-            y = 0;
-            yend = h;
-            ydiff = 1;
-        }
-
         int full_range = mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "full_range");
         int min = full_range ? 0 : 16;
         int max_luma = full_range ? 255 : 235;
 
-        for (; y != yend; y += ydiff) {
-            int newy = y + diffpic;
-            uint8_t *p = &(*image)[y * w * 2];
-            uint8_t *q = &p[diffpic * w * 2];
-            for (x = 0; x < w * 2; x += 2) {
-                if (newy > 0 && newy < h) {
-                    if (((int) q[x] + brightdelta + unevendevelop_delta) > max_luma) {
-                        p[x] = max_luma;
-                    } else if (((int) q[x] + brightdelta + unevendevelop_delta) < 0) {
-                        p[x] = min;
-                    } else {
-                        p[x] = q[x] + brightdelta + unevendevelop_delta;
-                    }
-                    p[x + 1] = q[x + 1];
-                } else {
-                    p[x] = min;
-                }
-            }
+        slice_desc desc = {.image = *image,
+                           .source = *image,
+                           .width = w,
+                           .height = h,
+                           .diffpic = diffpic,
+                           .delta = brightdelta + unevendevelop_delta,
+                           .min = min,
+                           .max_luma = max_luma};
+        int size = w * h * 2;
+        if (diffpic) {
+            /* Rows move, so write to a new image instead of over the source. */
+            desc.image = mlt_pool_alloc(size);
+            if (!desc.image)
+                return 1;
+        }
+        mlt_slices_run_normal(0, slice_proc, &desc);
+        if (diffpic) {
+            mlt_frame_set_image(frame, desc.image, size, mlt_pool_release);
+            *image = desc.image;
         }
     }
 
