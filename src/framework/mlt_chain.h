@@ -32,6 +32,10 @@
  * The chain is a producer class that can connect multiple link producers in a sequence.
  *
  * \extends mlt_producer_s
+ * \properties \em preserve_points Set before connecting the source to preserve its in,
+ * out, and length. The chain uses positions relative to the source's seek origin.
+ * The caller must set the chain's length and in/out points, accounting for frame-rate
+ * conversion and links that change its duration.
  */
 
 struct mlt_chain_s
