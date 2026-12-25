@@ -36,16 +36,11 @@
 #define MLT_TARGET_AVX2 __attribute__((target("avx2")))
 #endif
 
+/* Reads the environment on every call: slice threads run this at the same time. */
 static inline int mlt_simd_enabled(void)
 {
-    static int cached = 0; /* 0 = unknown, 1 = enabled, 2 = disabled */
-    int state = cached;
-    if (!state) {
-        const char *env = getenv("MLT_SIMD");
-        state = env && env[0] == '0' && !env[1] ? 2 : 1;
-        cached = state;
-    }
-    return state == 1;
+    const char *env = getenv("MLT_SIMD");
+    return !(env && env[0] == '0' && !env[1]);
 }
 
 static inline int mlt_cpu_has_avx2(void)
