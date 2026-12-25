@@ -385,6 +385,14 @@ static int frame_is_fx_cut(mlt_frame frame, int type)
     return type == 1 && mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "fx_cut");
 }
 
+static int frame_is_fx_cut_dummy(mlt_frame frame, int type)
+{
+    mlt_properties props = MLT_FRAME_PROPERTIES(frame);
+    if (!mlt_properties_get_int(props, "fx_cut"))
+        return 0;
+    return type == 1 || !mlt_properties_get_int(props, "_fx_cut_has_audio");
+}
+
 static int frame_is_visible_picture(mlt_frame frame, int type, int (*invalid)(mlt_frame))
 {
     return frame && MLT_FRAME_PROPERTIES(frame)->local && !invalid(frame)
@@ -580,7 +588,7 @@ static int transition_get_frame(mlt_service service, mlt_frame_ptr frame, int in
                 while (a_frame <= b_frame) {
                     mlt_properties a_props = MLT_FRAME_PROPERTIES(self->frames[a_frame]);
                     if (!invalid(self->frames[a_frame])
-                        && !mlt_properties_get_int(a_props, "fx_cut")
+                        && !frame_is_fx_cut_dummy(self->frames[a_frame], type)
                         && !(mlt_properties_get_int(a_props, "hide") & type))
                         break;
                     a_frame++;
@@ -588,9 +596,8 @@ static int transition_get_frame(mlt_service service, mlt_frame_ptr frame, int in
 
                 // Determine if we're active now
                 // fx_cut is not composited; apply_fx_cuts wraps it
-                mlt_properties b_props = MLT_FRAME_PROPERTIES(self->frames[b_frame]);
                 active = a_frame != b_frame && !invalid(self->frames[b_frame])
-                         && !mlt_properties_get_int(b_props, "fx_cut");
+                         && !frame_is_fx_cut_dummy(self->frames[b_frame], type);
             }
             break;
 
