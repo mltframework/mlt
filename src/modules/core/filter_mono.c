@@ -1,6 +1,6 @@
 /*
  * filter_mono.c -- mix all channels to a mono signal across n channels
- * Copyright (C) 2003-2025 Meltytech, LLC
+ * Copyright (C) 2003-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -54,11 +54,12 @@ static int filter_get_audio(mlt_frame frame,
         uint8_t *new_buffer = mlt_pool_alloc(size);
         memcpy(new_buffer, *buffer, size);
         for (i = 0; i < *samples; i++) {
-            uint8_t mixdown = 0;
+            int mixdown = 0;
             for (j = 0; j < *channels; j++) {
                 if (input_chmask & (1 << j))
-                    mixdown += ((uint8_t *) *buffer)[(i * *channels) + j];
+                    mixdown += ((uint8_t *) *buffer)[(i * *channels) + j] - 128;
             }
+            mixdown = CLAMP(mixdown + 128, 0, UINT8_MAX);
             for (j = 0; j < channels_out; j++) {
                 if (output_chmask & (1 << j))
                     new_buffer[(i * channels_out) + j] = mixdown;
@@ -71,11 +72,12 @@ static int filter_get_audio(mlt_frame frame,
         int16_t *new_buffer = mlt_pool_alloc(size);
         memcpy(new_buffer, *buffer, size);
         for (i = 0; i < *samples; i++) {
-            int16_t mixdown = 0;
+            int32_t mixdown = 0;
             for (j = 0; j < *channels; j++) {
                 if (input_chmask & (1 << j))
                     mixdown += ((int16_t *) *buffer)[(i * *channels) + j];
             }
+            mixdown = CLAMP(mixdown, INT16_MIN, INT16_MAX);
             for (j = 0; j < channels_out; j++) {
                 if (output_chmask & (1 << j))
                     new_buffer[(i * channels_out) + j] = mixdown;
@@ -88,11 +90,12 @@ static int filter_get_audio(mlt_frame frame,
         int32_t *new_buffer = mlt_pool_alloc(size);
         memcpy(new_buffer, *buffer, size);
         for (i = 0; i < *samples; i++) {
-            int32_t mixdown = 0;
+            int64_t mixdown = 0;
             for (j = 0; j < *channels; j++) {
                 if (input_chmask & (1 << j))
                     mixdown += ((int32_t *) *buffer)[(i * *channels) + j];
             }
+            mixdown = CLAMP(mixdown, INT32_MIN, INT32_MAX);
             for (j = 0; j < channels_out; j++) {
                 if (output_chmask & (1 << j))
                     new_buffer[(i * channels_out) + j] = mixdown;
@@ -122,11 +125,12 @@ static int filter_get_audio(mlt_frame frame,
         int32_t *new_buffer = mlt_pool_alloc(size);
         memcpy(new_buffer, *buffer, size);
         for (i = 0; i < *samples; i++) {
-            int32_t mixdown = 0;
+            int64_t mixdown = 0;
             for (j = 0; j < *channels; j++) {
                 if (input_chmask & (1 << j))
                     mixdown += ((int32_t *) *buffer)[(j * *samples) + i];
             }
+            mixdown = CLAMP(mixdown, INT32_MIN, INT32_MAX);
             for (j = 0; j < channels_out; j++) {
                 if (output_chmask & (1 << j))
                     new_buffer[(j * *samples) + i] = mixdown;
