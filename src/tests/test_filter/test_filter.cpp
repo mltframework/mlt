@@ -608,6 +608,52 @@ private Q_SLOTS:
             QCOMPARE(text, expected);
         }
     }
+
+    void TimerTruncatesFractionOfMillisecond_data()
+    {
+        QTest::addColumn<QString>("format");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("HH:MM:SS") << QString("HH:MM:SS") << QString("00:00:00");
+        QTest::newRow("HH:MM:SS.S") << QString("HH:MM:SS.S") << QString("00:00:00.9");
+        QTest::newRow("MM:SS") << QString("MM:SS") << QString("00:00");
+        QTest::newRow("MM:SS.SS") << QString("MM:SS.SS") << QString("00:00.99");
+        QTest::newRow("MM:SS.SSS") << QString("MM:SS.SSS") << QString("00:00.999");
+        QTest::newRow("SS") << QString("SS") << QString("00");
+        QTest::newRow("SS.S") << QString("SS.S") << QString("00.9");
+        QTest::newRow("SS.SS") << QString("SS.SS") << QString("00.99");
+        QTest::newRow("SS.SSS") << QString("SS.SSS") << QString("00.999");
+    }
+
+    void TimerTruncatesFractionOfMillisecond()
+    {
+        QFETCH(QString, format);
+        QFETCH(QString, expected);
+        Profile profile("dv_pal");
+        Producer producer(profile, "noise");
+        QVERIFY(producer.is_valid());
+        Filter filter(profile, "timer");
+        if (!filter.is_valid())
+            QSKIP("The timer filter requires a text filter");
+        // At 25 fps and speed 0.4, frame 63 is at 25 * 40 ms = 1 s.
+        // The start time is scaled by the speed as well, which leaves 1 s - 0.4 ms = 999.6 ms.
+        const int position = 63;
+        producer.set("length", position + 1);
+        producer.set_in_and_out(0, position);
+        filter.set_in_and_out(0, position);
+        filter.set("format", format.toLatin1().constData());
+        filter.set("speed", 0.4);
+        filter.set("start", "00:00:00.001");
+        mlt_filter textFilter = static_cast<mlt_filter>(filter.get_data("_text_filter"));
+        QVERIFY(textFilter);
+
+        producer.seek(position);
+        std::unique_ptr<Frame> frame(producer.get_frame());
+        QVERIFY(frame && frame->is_valid());
+        filter.process(*frame);
+        mlt_properties properties = mlt_frame_unique_properties(frame->get_frame(),
+                                                                MLT_FILTER_SERVICE(textFilter));
+        QCOMPARE(QString::fromLatin1(mlt_properties_get(properties, "argument")), expected);
+    }
 };
 
 QTEST_APPLESS_MAIN(TestFilter)

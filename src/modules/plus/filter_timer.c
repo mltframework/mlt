@@ -20,6 +20,7 @@
 #include <framework/mlt.h>
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,32 +75,42 @@ static void get_timer_str(mlt_filter filter, mlt_frame frame, char *text)
     // Apply offset
     value += timer_offset;
 
-    // Work in whole milliseconds because the binary floating point value may be slightly less than
-    // the exact decimal value, and floor() would then show the previous digit.
-    int64_t ms = llrint(value * 1000.0);
-    int hours = ms / (60 * 60 * 1000);
-    int mins = ms / (60 * 1000) - (hours * 60);
-    int64_t secs_ms = ms % (60 * 1000);
+    // Work in whole nanoseconds because the binary floating point value may be slightly less than
+    // the exact decimal value, and floor() would then show the previous digit. Whole milliseconds
+    // are not enough because "start" is scaled by "speed", which can give a fraction of one.
+    const int64_t ns_per_min = INT64_C(60000000000);
+    int64_t ns = llrint(value * 1e9);
+    int hours = ns / (60 * ns_per_min);
+    int mins = ns / ns_per_min - (hours * 60);
+    int64_t secs_ns = ns % ns_per_min;
     char *format = mlt_properties_get(properties, "format");
 
     if (!strcmp(format, "HH:MM:SS")) {
-        snprintf(text, MAX_TEXT_LEN, "%02d:%02d:%02d", hours, mins, (int) floor(secs_ms / 1000.0));
+        snprintf(text, MAX_TEXT_LEN, "%02d:%02d:%02d", hours, mins, (int) floor(secs_ns / 1e9));
     } else if (!strcmp(format, "HH:MM:SS.S")) {
-        snprintf(text, MAX_TEXT_LEN, "%02d:%02d:%04.1f", hours, mins, floor(secs_ms / 100.0) / 10.0);
+        snprintf(text, MAX_TEXT_LEN, "%02d:%02d:%04.1f", hours, mins, floor(secs_ns / 1e8) / 10.0);
     } else if (!strcmp(format, "MM:SS")) {
-        snprintf(text, MAX_TEXT_LEN, "%02d:%02d", hours * 60 + mins, (int) floor(secs_ms / 1000.0));
+        snprintf(text, MAX_TEXT_LEN, "%02d:%02d", hours * 60 + mins, (int) floor(secs_ns / 1e9));
     } else if (!strcmp(format, "MM:SS.SS")) {
-        snprintf(text, MAX_TEXT_LEN, "%02d:%05.2f", hours * 60 + mins, floor(secs_ms / 10.0) / 100.0);
+        snprintf(text,
+                 MAX_TEXT_LEN,
+                 "%02d:%05.2f",
+                 hours * 60 + mins,
+                 floor(secs_ns / 1e7) / 100.0);
     } else if (!strcmp(format, "MM:SS.SSS")) {
-        snprintf(text, MAX_TEXT_LEN, "%02d:%06.3f", hours * 60 + mins, secs_ms / 1000.0);
+        snprintf(text,
+                 MAX_TEXT_LEN,
+                 "%02d:%06.3f",
+                 hours * 60 + mins,
+                 floor(secs_ns / 1e6) / 1000.0);
     } else if (!strcmp(format, "SS")) {
-        snprintf(text, MAX_TEXT_LEN, "%02d", (int) floor(ms / 1000.0));
+        snprintf(text, MAX_TEXT_LEN, "%02d", (int) floor(ns / 1e9));
     } else if (!strcmp(format, "SS.S")) {
-        snprintf(text, MAX_TEXT_LEN, "%04.1f", floor(ms / 100.0) / 10.0);
+        snprintf(text, MAX_TEXT_LEN, "%04.1f", floor(ns / 1e8) / 10.0);
     } else if (!strcmp(format, "SS.SS")) {
-        snprintf(text, MAX_TEXT_LEN, "%05.2f", floor(ms / 10.0) / 100.0);
+        snprintf(text, MAX_TEXT_LEN, "%05.2f", floor(ns / 1e7) / 100.0);
     } else if (!strcmp(format, "SS.SSS")) {
-        snprintf(text, MAX_TEXT_LEN, "%06.3f", ms / 1000.0);
+        snprintf(text, MAX_TEXT_LEN, "%06.3f", floor(ns / 1e6) / 1000.0);
     }
 }
 
