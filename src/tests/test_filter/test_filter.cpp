@@ -535,6 +535,79 @@ private Q_SLOTS:
             QCOMPARE(alpha, expectedAlpha);
         }
     }
+
+    void TimerShowsExactTime_data()
+    {
+        QTest::addColumn<QString>("format");
+        QTest::addColumn<QString>("direction");
+        QTest::addColumn<int>("divisor");
+        QTest::addColumn<bool>("minutes");
+        for (const char *direction : {"up", "down"}) {
+            auto add = [direction](const char *format, int divisor, bool minutes) {
+                QTest::newRow((QByteArray(format) + "-" + direction).constData())
+                    << QString(format) << QString(direction) << divisor << minutes;
+            };
+            add("HH:MM:SS", 1000, true);
+            add("HH:MM:SS.S", 100, true);
+            add("MM:SS", 1000, true);
+            add("MM:SS.SS", 10, true);
+            add("MM:SS.SSS", 1, true);
+            add("SS", 1000, false);
+            add("SS.S", 100, false);
+            add("SS.SS", 10, false);
+            add("SS.SSS", 1, false);
+        }
+    }
+
+    void TimerShowsExactTime()
+    {
+        QFETCH(QString, format);
+        QFETCH(QString, direction);
+        QFETCH(int, divisor);
+        QFETCH(bool, minutes);
+        Profile profile("dv_pal");
+        Producer producer(profile, "noise");
+        QVERIFY(producer.is_valid());
+        Filter filter(profile, "timer");
+        if (!filter.is_valid())
+            QSKIP("The timer filter requires a text filter");
+        // At 25 fps each frame is exactly 40 ms. Use a duration of 100 seconds.
+        const int frames = 2500;
+        producer.set("length", frames + 1);
+        producer.set_in_and_out(0, frames);
+        filter.set_in_and_out(0, frames);
+        filter.set("format", format.toLatin1().constData());
+        filter.set("direction", direction.toLatin1().constData());
+        filter.set("duration", "00:01:40.000");
+        mlt_filter textFilter = static_cast<mlt_filter>(filter.get_data("_text_filter"));
+        QVERIFY(textFilter);
+
+        for (int position = 0; position <= frames; position++) {
+            producer.seek(position);
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            filter.process(*frame);
+            mlt_properties properties = mlt_frame_unique_properties(frame->get_frame(),
+                                                                    MLT_FILTER_SERVICE(textFilter));
+            QString text = QString::fromLatin1(mlt_properties_get(properties, "argument"));
+
+            // Compute the expected text with integers only
+            int ms = (direction == "up" ? position : frames - position) * 40;
+            QString expected;
+            if (format.startsWith("HH:"))
+                expected += "00:";
+            if (minutes)
+                expected += QString("%1:").arg(ms / 60000, 2, 10, QChar('0'));
+            int rest = minutes ? ms % 60000 : ms;
+            expected += QString("%1").arg(rest / 1000, 2, 10, QChar('0'));
+            if (divisor < 1000)
+                expected += QString(".%1").arg(rest % 1000 / divisor,
+                                               divisor == 1 ? 3 : (divisor == 10 ? 2 : 1),
+                                               10,
+                                               QChar('0'));
+            QCOMPARE(text, expected);
+        }
+    }
 };
 
 QTEST_APPLESS_MAIN(TestFilter)
