@@ -17,7 +17,6 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
-#include "simd_kernels.h"
 #include <framework/mlt_filter.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_slices.h>
@@ -43,17 +42,19 @@ static int do_slice_proc(int id, int index, int jobs, void *data)
         slice_height = mlt_slices_size_slice(jobs, index, desc->height, &slice_line_start);
     int slice_line_end = slice_line_start + slice_height;
     int line_size = desc->width * 2;
-    int min = desc->full_range ? 0 : 16;
-    int max_luma = desc->full_range ? 255 : 235;
-    int max_chroma = desc->full_range ? 255 : 240;
-    int invert_luma = desc->full_range ? 255 : 251;
+    const int16_t min = desc->full_range ? 0 : 16;
+    const int16_t max_luma = desc->full_range ? 255 : 235;
+    const int16_t max_chroma = desc->full_range ? 255 : 240;
+    const int16_t invert_luma = desc->full_range ? 255 : 251;
     int x, y;
     for (y = slice_line_start; y < slice_line_end; y++) {
         uint8_t *p = desc->image + y * line_size;
-        x = simd_invert_yuv422(p, line_size, invert_luma, min, max_luma, max_chroma);
-        for (; x < line_size; x += 2) {
-            p[x] = CLAMP(invert_luma - p[x], min, max_luma);
-            p[x + 1] = CLAMP(256 - p[x + 1], min, max_chroma);
+        // 16 bit temporaries let the compiler vectorize this loop
+        for (x = 0; x < line_size; x += 2) {
+            int16_t luma = invert_luma - p[x];
+            int16_t chroma = 256 - p[x + 1];
+            p[x] = CLAMP(luma, min, max_luma);
+            p[x + 1] = CLAMP(chroma, min, max_chroma);
         }
     }
     return 0;
