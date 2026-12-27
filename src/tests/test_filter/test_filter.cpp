@@ -216,6 +216,99 @@ private Q_SLOTS:
         delete frame;
     }
 
+    void MonoClampsMixdown_data()
+    {
+        QTest::addColumn<int>("format");
+        QTest::addColumn<double>("left");
+        QTest::addColumn<double>("right");
+        QTest::addColumn<double>("expected");
+        struct
+        {
+            const char *name;
+            mlt_audio_format format;
+            double silence;
+            double scale;
+        } formats[] = {{"u8", mlt_audio_u8, 128.0, 128.0},
+                       {"s16", mlt_audio_s16, 0.0, 32768.0},
+                       {"s32", mlt_audio_s32, 0.0, 2147483648.0},
+                       {"s32le", mlt_audio_s32le, 0.0, 2147483648.0}};
+        for (const auto &f : formats) {
+            auto add = [&f](const char *name, double left, double right, double expected) {
+                QTest::newRow((QByteArray(f.name) + "-" + name).constData())
+                    << int(f.format) << f.silence + left * f.scale << f.silence + right * f.scale
+                    << f.silence + expected;
+            };
+            add("silence", 0.0, 0.0, 0.0);
+            add("in-range", 0.25, 0.5, 0.75 * f.scale);
+            add("cancelled", 0.75, -0.75, 0.0);
+            add("above-range", 0.75, 0.75, f.scale - 1.0);
+            add("below-range", -0.75, -0.75, -f.scale);
+        }
+    }
+
+    void MonoClampsMixdown()
+    {
+        QFETCH(int, format);
+        QFETCH(double, left);
+        QFETCH(double, right);
+        QFETCH(double, expected);
+        Profile profile("dv_ntsc");
+        FilterPtr filter(mlt_factory_filter(profile.get_profile(), "mono", nullptr),
+                         mlt_filter_close);
+        QVERIFY(filter);
+        FramePtr frame(mlt_frame_init(nullptr), mlt_frame_close);
+        QVERIFY(frame);
+        const int sampleCount = 4;
+        const mlt_audio_format audioFormat = mlt_audio_format(format);
+        const bool planar = audioFormat == mlt_audio_s32;
+        auto sampleAt = [&](void *data, int sample, int channel) -> double {
+            int i = planar ? channel * sampleCount + sample : sample * 2 + channel;
+            if (audioFormat == mlt_audio_u8)
+                return static_cast<uint8_t *>(data)[i];
+            if (audioFormat == mlt_audio_s16)
+                return static_cast<int16_t *>(data)[i];
+            return static_cast<int32_t *>(data)[i];
+        };
+        int size = mlt_audio_format_size(audioFormat, sampleCount, 2);
+        void *input = mlt_pool_alloc(size);
+        for (int i = 0; i < sampleCount * 2; i++) {
+            double value = (planar ? i < sampleCount : i % 2 == 0) ? left : right;
+            if (audioFormat == mlt_audio_u8)
+                static_cast<uint8_t *>(input)[i] = uint8_t(value);
+            else if (audioFormat == mlt_audio_s16)
+                static_cast<int16_t *>(input)[i] = int16_t(value);
+            else
+                static_cast<int32_t *>(input)[i] = int32_t(value);
+        }
+        mlt_properties properties = MLT_FRAME_PROPERTIES(frame.get());
+        mlt_properties_set_int(properties, "audio_frequency", 48000);
+        mlt_properties_set_int(properties, "audio_channels", 2);
+        mlt_properties_set_int(properties, "audio_samples", sampleCount);
+        mlt_properties_set_int(properties, "audio_format", audioFormat);
+        mlt_frame_set_audio(frame.get(), input, audioFormat, size, mlt_pool_release);
+        mlt_filter_process(filter.get(), frame.get());
+
+        void *output = nullptr;
+        mlt_audio_format actualFormat = audioFormat;
+        int frequency = 48000;
+        int channels = 2;
+        int samples = sampleCount;
+        QCOMPARE(mlt_frame_get_audio(frame.get(),
+                                     &output,
+                                     &actualFormat,
+                                     &frequency,
+                                     &channels,
+                                     &samples),
+                 0);
+        QCOMPARE(actualFormat, audioFormat);
+        QCOMPARE(channels, 2);
+        QCOMPARE(samples, sampleCount);
+        for (int sample = 0; sample < sampleCount; sample++) {
+            QCOMPARE(sampleAt(output, sample, 0), expected);
+            QCOMPARE(sampleAt(output, sample, 1), expected);
+        }
+    }
+
     void MirrorPreservesPatternedOutput()
     {
         Profile profile("dv_ntsc");
