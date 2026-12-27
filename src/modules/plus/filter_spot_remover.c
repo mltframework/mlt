@@ -1,6 +1,6 @@
 /*
  * filter_remover.c -- filter to interpolate pixels to cover an area
- * Copyright (c) 2018-2025 Meltytech, LLC
+ * Copyright (c) 2018-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -21,7 +21,11 @@
 #include <framework/mlt_log.h>
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* Minimum spot area (pixels) before dispatching work to mlt_slices. */
+#define SPOT_REMOVER_SLICE_MIN_PIXELS 16384
 
 /** Scale a rectangle by the specified factors. */
 static mlt_rect scale_rect(mlt_rect rect, double x_scale, double y_scale)
@@ -80,7 +84,92 @@ typedef struct
     mlt_rect rect[4]; // rect the area to be removed
 } slice_desc;
 
-/** Perform spot removal on a channel.
+typedef struct
+{
+    void *base;
+    int row_stride; // in elements (width * 4)
+    int word;       // 8 or 16
+    mlt_rect rect;
+    int xStart;
+    int yStart;
+    int w;
+    int h;
+    const double *xRatioArr;
+    const double *xInvArr;
+    const double *topArr; // 4 * w doubles
+    const double *botArr; // 4 * w doubles
+} rgba_slice_desc;
+
+static int remove_spot_rgba_slice_proc(int id, int index, int jobs, void *data)
+{
+    (void) id;
+    const rgba_slice_desc *d = (const rgba_slice_desc *) data;
+    int slice_y_start, slice_h = mlt_slices_size_slice(jobs, index, d->h, &slice_y_start);
+    const int xStart = d->xStart;
+    const int yStart = d->yStart;
+    const int w = d->w;
+    const int rowSize = d->row_stride;
+    const double rect_y = d->rect.y;
+    const double rect_h = d->rect.h;
+    const int rect_w = (int) d->rect.w;
+    const double *xRatioArr = d->xRatioArr;
+    const double *xInvArr = d->xInvArr;
+    const double *topArr = d->topArr;
+    const double *botArr = d->botArr;
+
+    if (d->word == 8) {
+        uint8_t *base = (uint8_t *) d->base;
+        for (int dy = slice_y_start; dy < slice_y_start + slice_h; dy++) {
+            int y = yStart + dy;
+            uint8_t *xValueL = base + (y * rowSize) + ((xStart - 1) * 4);
+            uint8_t *xValueR = xValueL + (rect_w * 4);
+            uint8_t *p = base + (y * rowSize) + (xStart * 4);
+            double yRatio = 1.0 - ((y - rect_y) / rect_h);
+            double yInv = 1.0 - yRatio;
+            double vL[4] = {xValueL[0], xValueL[1], xValueL[2], xValueL[3]};
+            double vR[4] = {xValueR[0], xValueR[1], xValueR[2], xValueR[3]};
+            for (int i = 0; i < w; i++, p += 4) {
+                double xr = xRatioArr[i];
+                double xi = xInvArr[i];
+                const double *tp = topArr + i * 4;
+                const double *bp = botArr + i * 4;
+                for (int c = 0; c < 4; c++) {
+                    unsigned int xInterp = (unsigned int) (vL[c] * xr + vR[c] * xi);
+                    unsigned int yInterp = (unsigned int) (tp[c] * yRatio + bp[c] * yInv);
+                    unsigned int value = (xInterp + yInterp) / 2;
+                    p[c] = (uint8_t) (value > 255 ? 255 : value);
+                }
+            }
+        }
+    } else {
+        uint16_t *base = (uint16_t *) d->base;
+        for (int dy = slice_y_start; dy < slice_y_start + slice_h; dy++) {
+            int y = yStart + dy;
+            uint16_t *xValueL = base + (y * rowSize) + ((xStart - 1) * 4);
+            uint16_t *xValueR = xValueL + (rect_w * 4);
+            uint16_t *p = base + (y * rowSize) + (xStart * 4);
+            double yRatio = 1.0 - ((y - rect_y) / rect_h);
+            double yInv = 1.0 - yRatio;
+            double vL[4] = {xValueL[0], xValueL[1], xValueL[2], xValueL[3]};
+            double vR[4] = {xValueR[0], xValueR[1], xValueR[2], xValueR[3]};
+            for (int i = 0; i < w; i++, p += 4) {
+                double xr = xRatioArr[i];
+                double xi = xInvArr[i];
+                const double *tp = topArr + i * 4;
+                const double *bp = botArr + i * 4;
+                for (int c = 0; c < 4; c++) {
+                    unsigned int xInterp = (unsigned int) (vL[c] * xr + vR[c] * xi);
+                    unsigned int yInterp = (unsigned int) (tp[c] * yRatio + bp[c] * yInv);
+                    unsigned int value = (xInterp + yInterp) / 2;
+                    p[c] = (uint16_t) (value > 65535 ? 65535 : value);
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/** Perform spot removal on one image channel, plane, or alpha buffer.
   *
   * Values within the rectangle are replaced with interpolated values.
   * Each value is an interpolation of the first values outside of the rect on
@@ -95,50 +184,92 @@ static int remove_spot_channel_proc(int id, int index, int jobs, void *data)
     int step = desc->step[index];
     int word = desc->word[index];
     mlt_rect rect = desc->rect[index];
-    int yStop = rect.y + rect.h;
-    int xStop = rect.x + rect.w;
+    int xStart = (int) rect.x;
+    int yStart = (int) rect.y;
+    int yStop = (int) (rect.y + rect.h);
+    int xStop = (int) (rect.x + rect.w);
+    int w = xStop - xStart;
     int rowSize = rowCount * step;
+    if (w <= 0 || yStop <= yStart)
+        return 0;
+
+    // Precompute xRatio, (1 - xRatio), top border, and bottom border once per channel
+    double stack_buf[4 * 256];
+    double *buf = (w <= 256) ? stack_buf : (double *) malloc((size_t) w * 4 * sizeof(double));
+    if (!buf) {
+        mlt_log_error(NULL, "spot_remover: out of memory allocating scratch buffer\n");
+        return 1;
+    }
+    double *xRatioArr = buf;
+    double *xInvArr = buf + w;
+    double *topArr = buf + 2 * w;
+    double *botArr = buf + 3 * w;
+
+    for (int i = 0; i < w; i++) {
+        int x = xStart + i;
+        double xr = 1.0 - ((x - rect.x) / rect.w);
+        xRatioArr[i] = xr;
+        xInvArr[i] = 1.0 - xr;
+    }
+
     if (word == 8) {
         uint8_t *chan = desc->chan[index];
-        for (int y = rect.y; y < yStop; y++) {
-            uint8_t *xValueL = chan + (y * rowSize) + (((int) rect.x - 1) * step);
+        const uint8_t *topRow = chan + ((yStart - 1) * rowSize) + (xStart * step);
+        const uint8_t *botRow = topRow + (int) rect.h * rowSize;
+        for (int i = 0; i < w; i++) {
+            topArr[i] = (double) topRow[i * step];
+            botArr[i] = (double) botRow[i * step];
+        }
+
+        for (int y = yStart; y < yStop; y++) {
+            uint8_t *xValueL = chan + (y * rowSize) + ((xStart - 1) * step);
             uint8_t *xValueR = xValueL + ((int) rect.w * step);
-            uint8_t *p = chan + (y * rowSize) + ((int) rect.x * step);
+            uint8_t *p = chan + (y * rowSize) + (xStart * step);
+            double valL = (double) (*xValueL);
+            double valR = (double) (*xValueR);
             double yRatio = 1.0 - ((y - rect.y) / rect.h);
-            for (int x = rect.x; x < xStop; x++) {
-                uint8_t *yValueT = chan + (((int) rect.y - 1) * rowSize) + (x * step);
-                uint8_t *yValueB = yValueT + (int) rect.h * rowSize;
-                double xRatio = 1.0 - ((x - rect.x) / rect.w);
-                unsigned int xValueInterp = (*xValueL * xRatio) + (*xValueR * (1.0 - xRatio));
-                unsigned int yValueInterp = (*yValueT * yRatio) + (*yValueB * (1.0 - yRatio));
+            double yInv = 1.0 - yRatio;
+            for (int i = 0; i < w; i++) {
+                unsigned int xValueInterp = (unsigned int) (valL * xRatioArr[i] + valR * xInvArr[i]);
+                unsigned int yValueInterp = (unsigned int) (topArr[i] * yRatio + botArr[i] * yInv);
                 unsigned int value = (xValueInterp + yValueInterp) / 2;
                 if (value > 255)
                     value = 255;
-                *p = value;
+                *p = (uint8_t) value;
                 p += step;
             }
         }
     } else if (word == 16) {
         uint16_t *chan = desc->chan[index];
-        for (int y = rect.y; y < yStop; y++) {
-            uint16_t *xValueL = chan + (y * rowSize) + (((int) rect.x - 1) * step);
+        const uint16_t *topRow = chan + ((yStart - 1) * rowSize) + (xStart * step);
+        const uint16_t *botRow = topRow + (int) rect.h * rowSize;
+        for (int i = 0; i < w; i++) {
+            topArr[i] = (double) topRow[i * step];
+            botArr[i] = (double) botRow[i * step];
+        }
+
+        for (int y = yStart; y < yStop; y++) {
+            uint16_t *xValueL = chan + (y * rowSize) + ((xStart - 1) * step);
             uint16_t *xValueR = xValueL + ((int) rect.w * step);
-            uint16_t *p = chan + (y * rowSize) + ((int) rect.x * step);
+            uint16_t *p = chan + (y * rowSize) + (xStart * step);
+            double valL = (double) (*xValueL);
+            double valR = (double) (*xValueR);
             double yRatio = 1.0 - ((y - rect.y) / rect.h);
-            for (int x = rect.x; x < xStop; x++) {
-                uint16_t *yValueT = chan + (((int) rect.y - 1) * rowSize) + (x * step);
-                uint16_t *yValueB = yValueT + (int) rect.h * rowSize;
-                double xRatio = 1.0 - ((x - rect.x) / rect.w);
-                unsigned int xValueInterp = (*xValueL * xRatio) + (*xValueR * (1.0 - xRatio));
-                unsigned int yValueInterp = (*yValueT * yRatio) + (*yValueB * (1.0 - yRatio));
+            double yInv = 1.0 - yRatio;
+            for (int i = 0; i < w; i++) {
+                unsigned int xValueInterp = (unsigned int) (valL * xRatioArr[i] + valR * xInvArr[i]);
+                unsigned int yValueInterp = (unsigned int) (topArr[i] * yRatio + botArr[i] * yInv);
                 unsigned int value = (xValueInterp + yValueInterp) / 2;
                 if (value > 65535)
                     value = 65535;
-                *p = value;
+                *p = (uint16_t) value;
                 p += step;
             }
         }
     }
+
+    if (buf != stack_buf)
+        free(buf);
     return 0;
 }
 
@@ -194,25 +325,82 @@ static int filter_get_image(mlt_frame frame,
     error = mlt_frame_get_image(frame, image, format, width, height, 1);
     if (error)
         return error;
-
     struct mlt_image_s img;
     mlt_image_set_values(&img, *image, *format, *width, *height);
+
+    if (*format == mlt_image_rgba || *format == mlt_image_rgba64) {
+        int xStart = (int) rect.x;
+        int yStart = (int) rect.y;
+        int xStop = (int) (rect.x + rect.w);
+        int yStop = (int) (rect.y + rect.h);
+        int w = xStop - xStart;
+        int h = yStop - yStart;
+        if (w > 0 && h > 0) {
+            int rowSize = img.width * 4;
+            double stack_buf[10 * 128];
+            size_t need = (size_t) w * 10;
+            double *buf = (w <= 128) ? stack_buf : (double *) malloc(need * sizeof(double));
+            if (buf) {
+                double *xRatioArr = buf;
+                double *xInvArr = buf + w;
+                double *topArr = buf + 2 * w;
+                double *botArr = buf + 6 * w;
+                for (int i = 0; i < w; i++) {
+                    double xr = 1.0 - (((xStart + i) - rect.x) / rect.w);
+                    xRatioArr[i] = xr;
+                    xInvArr[i] = 1.0 - xr;
+                }
+                if (*format == mlt_image_rgba) {
+                    const uint8_t *topRow = img.planes[0] + ((yStart - 1) * rowSize) + (xStart * 4);
+                    const uint8_t *botRow = topRow + (int) rect.h * rowSize;
+                    for (int i = 0; i < w * 4; i++) {
+                        topArr[i] = (double) topRow[i];
+                        botArr[i] = (double) botRow[i];
+                    }
+                } else {
+                    const uint16_t *topRow = ((const uint16_t *) img.planes[0])
+                                             + ((yStart - 1) * rowSize) + (xStart * 4);
+                    const uint16_t *botRow = topRow + (int) rect.h * rowSize;
+                    for (int i = 0; i < w * 4; i++) {
+                        topArr[i] = (double) topRow[i];
+                        botArr[i] = (double) botRow[i];
+                    }
+                }
+                rgba_slice_desc rdesc = {
+                    .base = img.planes[0],
+                    .row_stride = rowSize,
+                    .word = (*format == mlt_image_rgba) ? 8 : 16,
+                    .rect = rect,
+                    .xStart = xStart,
+                    .yStart = yStart,
+                    .w = w,
+                    .h = h,
+                    .xRatioArr = xRatioArr,
+                    .xInvArr = xInvArr,
+                    .topArr = topArr,
+                    .botArr = botArr,
+                };
+                if ((int64_t) w * h < SPOT_REMOVER_SLICE_MIN_PIXELS) {
+                    remove_spot_rgba_slice_proc(0, 0, 1, &rdesc);
+                } else {
+                    mlt_slices_run_normal(0, remove_spot_rgba_slice_proc, &rdesc);
+                }
+                if (buf != stack_buf)
+                    free(buf);
+            } else {
+                mlt_log_error(MLT_FILTER_SERVICE(filter),
+                              "spot_remover: out of memory allocating scratch buffer\n");
+                return 1;
+            }
+        }
+        return error;
+    }
 
     // Process each plane in a separate thread.
     int i;
     slice_desc desc;
     int jobs = 0;
     switch (*format) {
-    case mlt_image_rgba:
-        jobs = 4;
-        for (i = 0; i < 4; i++) {
-            desc.chan[i] = img.planes[0] + i;
-            desc.rowCount[i] = img.width;
-            desc.step[i] = 4;
-            desc.word[i] = 8;
-            desc.rect[i] = rect;
-        }
-        break;
     case mlt_image_rgb:
         jobs = 3;
         for (i = 0; i < 3; i++) {
@@ -265,16 +453,6 @@ static int filter_get_image(mlt_frame frame,
         desc.word[2] = 8;
         desc.rect[2] = constrain_rect(scale_rect(rect, 2, 2), img.width / 2, img.height / 2);
         break;
-    case mlt_image_rgba64:
-        jobs = 4;
-        for (i = 0; i < 4; i++) {
-            desc.chan[i] = ((uint16_t *) img.planes[0]) + i;
-            desc.rowCount[i] = img.width;
-            desc.step[i] = 4;
-            desc.word[i] = 16;
-            desc.rect[i] = rect;
-        }
-        break;
     default:
         return 1;
     }
@@ -289,7 +467,13 @@ static int filter_get_image(mlt_frame frame,
         desc.rect[3] = rect;
     }
 
-    mlt_slices_run_normal(jobs, remove_spot_channel_proc, &desc);
+    if ((int64_t) rect.w * (int64_t) rect.h < SPOT_REMOVER_SLICE_MIN_PIXELS) {
+        for (i = 0; i < jobs; i++) {
+            remove_spot_channel_proc(0, i, jobs, &desc);
+        }
+    } else {
+        mlt_slices_run_normal(jobs, remove_spot_channel_proc, &desc);
+    }
 
     return error;
 }
