@@ -459,6 +459,52 @@ private Q_SLOTS:
         QCOMPARE(mlt_service_profile(MLT_CONSUMER_SERVICE(consumer.get_consumer()))->width, 32);
     }
 
+    // An audio-only export that is told to stop by its first frame, before any audio
+    // arrives, must stop cleanly. The audio fifo is only created by the first audio.
+    // Runs in a subprocess so that a crash fails the test, not the suite.
+    void AudioOnlyStopBeforeFirstAudio()
+    {
+        if (!qEnvironmentVariableIsSet("MLT_TEST_EXPORT_COMPLETION_CHILD")) {
+            const int audio = hasEncoder("acodec", "pcm_s16le");
+            QVERIFY2(audio >= 0, "Could not list the FFmpeg encoders");
+            if (!audio)
+                QSKIP("pcm_s16le encoder is unavailable");
+            runExportInSubprocess();
+            return;
+        }
+
+        // Declared before the consumer so that it outlives any late fatal event.
+        std::atomic<int> calls{0};
+        Profile profile;
+        profile.set_width(32);
+        profile.set_height(16);
+        Producer producer(profile, "color", "black");
+        Consumer consumer(profile, "avformat", "unused");
+        QVERIFY(producer.is_valid());
+        QVERIFY(consumer.is_valid());
+        // Paused, so that the first frame already ends the export.
+        producer.set_speed(0);
+        consumer.set("f", "null");
+        consumer.set("vn", 1);
+        consumer.set("acodec", "pcm_s16le");
+        consumer.set("terminate_on_pause", 1);
+        consumer.set("real_time", -1);
+        consumer.connect(producer);
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer.get_consumer());
+        // A fatal error would also stop the consumer, without reaching the fifo.
+        mlt_event fatal = mlt_events_listen(properties, &calls, "consumer-fatal-error", countEvent);
+        QVERIFY(fatal != nullptr);
+        mlt_event stopped = mlt_events_setup_wait_for(properties, "consumer-stopped");
+        QVERIFY(stopped != nullptr);
+        QCOMPARE(consumer.start(), 0);
+        mlt_events_wait_for(properties, stopped);
+        mlt_events_close_wait_for(properties, stopped);
+        QVERIFY(consumer.is_stopped());
+        QCOMPARE(consumer.stop(), 0);
+        mlt_events_disconnect(properties, &calls);
+        QCOMPARE(calls.load(), 0);
+    }
+
     // A listener must observe the worker setting "running" before start returns,
     // and the consumer must remain usable for a subsequent stop.
     void RunningPropertyIsReportedBeforeStartReturns()

@@ -103,7 +103,8 @@ void sample_fifo_append(sample_fifo fifo, uint8_t *samples, int count)
 
 int sample_fifo_used(sample_fifo fifo)
 {
-    return fifo->used;
+    // The fifo is only created when the first audio arrives.
+    return fifo ? fifo->used : 0;
 }
 
 int sample_fifo_fetch(sample_fifo fifo, uint8_t *samples, int count)
