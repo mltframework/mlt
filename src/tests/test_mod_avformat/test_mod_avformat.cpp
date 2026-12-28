@@ -59,6 +59,28 @@ static void countEvent(mlt_properties, void *data, mlt_event_data)
     ++*calls;
 }
 
+// Ask the avformat consumer whether FFmpeg has an encoder; kind is "acodec" or "vcodec".
+// Returns 1 if it does, 0 if it does not, and -1 if the encoders could not be listed.
+static int hasEncoder(const char *kind, const char *name)
+{
+    Profile profile;
+    Consumer consumer(profile, "avformat", "unused");
+    if (!consumer.is_valid())
+        return -1;
+    consumer.set("real_time", 0);
+    consumer.set(kind, "list");
+    consumer.start();
+    consumer.stop();
+    mlt_properties codecs = static_cast<mlt_properties>(
+        mlt_properties_get_data(MLT_CONSUMER_PROPERTIES(consumer.get_consumer()), kind, NULL));
+    if (!codecs)
+        return -1;
+    for (int i = 0; i < mlt_properties_count(codecs); ++i)
+        if (!strcmp(mlt_properties_get_value(codecs, i), name))
+            return 1;
+    return 0;
+}
+
 static void onRunningChanged(mlt_properties owner, void *data, mlt_event_data eventData)
 {
     if (qstrcmp(mlt_event_data_to_string(eventData), "running") == 0
@@ -341,6 +363,46 @@ private Q_SLOTS:
         QVERIFY(producer.is_valid());
         consumer.connect(producer);
         QCOMPARE(consumer.start(), 0);
+        QCOMPARE(consumer.stop(), 0);
+    }
+
+    // A video encoder that fails to open must make startup fail with a fatal event,
+    // not crash on the first frame or fall back to audio only.
+    // H.261 only supports 176x144 and 352x288, so it fails to open at 32x16.
+    // Runs in a subprocess so that a crash or hang fails the test, not the suite.
+    void VideoEncoderOpenFailure()
+    {
+        if (!qEnvironmentVariableIsSet("MLT_TEST_EXPORT_COMPLETION_CHILD")) {
+            const int video = hasEncoder("vcodec", "h261");
+            const int audio = hasEncoder("acodec", "pcm_s16le");
+            QVERIFY2(video >= 0 && audio >= 0, "Could not list the FFmpeg encoders");
+            if (!video || !audio)
+                QSKIP("h261 or pcm_s16le encoder is unavailable");
+            runExportInSubprocess();
+            return;
+        }
+
+        // Declared before the consumer so that it outlives any late fatal event.
+        std::atomic<int> calls{0};
+        Profile profile;
+        profile.set_width(32);
+        profile.set_height(16);
+        Producer producer(profile, "color", "black");
+        Consumer consumer(profile, "avformat", "unused");
+        QVERIFY(producer.is_valid());
+        QVERIFY(consumer.is_valid());
+        consumer.set("f", "null");
+        consumer.set("vcodec", "h261");
+        consumer.set("acodec", "pcm_s16le");
+        consumer.set("real_time", -1);
+        consumer.connect(producer);
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer.get_consumer());
+        mlt_event event = mlt_events_listen(properties, &calls, "consumer-fatal-error", countEvent);
+        QVERIFY(event != nullptr);
+        QVERIFY(consumer.start() != 0);
+        QCOMPARE(calls.load(), 1);
+        QVERIFY(consumer.is_stopped());
+        mlt_events_disconnect(properties, &calls);
         QCOMPARE(consumer.stop(), 0);
     }
 
