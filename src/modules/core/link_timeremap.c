@@ -17,6 +17,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <framework/mlt_chain.h>
 #include <framework/mlt_factory.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_link.h>
@@ -796,6 +797,16 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
         mlt_frame_close(pdata->prev_frame);
         mlt_properties_inc_ref(MLT_FRAME_PROPERTIES(src_frame));
         pdata->prev_frame = src_frame;
+    }
+    // At the chain's last frame nothing follows to reuse it: release it, so the source producer's
+    // cached state (an open decoder) can be freed once the playhead has moved past this chain.
+    // Held until the link closed, it kept every chain's decoder open for a whole render. The
+    // chain seeks its links to its own frame, so its out point is the boundary. Only a reuse is
+    // lost: a later request for the same frame seeks and gets it again.
+    mlt_chain chain = mlt_properties_get_data(properties, "chain", NULL);
+    if (chain && position >= mlt_producer_get_out(MLT_CHAIN_PRODUCER(chain))) {
+        mlt_frame_close(pdata->prev_frame);
+        pdata->prev_frame = NULL;
     }
 
     // Setup callbacks
