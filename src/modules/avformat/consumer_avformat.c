@@ -2873,6 +2873,12 @@ static void *consumer_thread(void *arg)
         }
     } else {
         audio_codec = avcodec_find_encoder(enc_ctx->audio_codec_id);
+        if (!audio_codec && enc_ctx->audio_codec_id != AV_CODEC_ID_NONE) {
+            mlt_log_warning(MLT_CONSUMER_SERVICE(consumer),
+                            "no encoder for the default audio codec %s - ignoring\n",
+                            avcodec_get_name(enc_ctx->audio_codec_id));
+            enc_ctx->audio_codec_id = AV_CODEC_ID_NONE;
+        }
     }
 
     // Check for video codec overrides
@@ -2890,6 +2896,12 @@ static void *consumer_thread(void *arg)
         }
     } else {
         video_codec = avcodec_find_encoder(enc_ctx->video_codec_id);
+        if (!video_codec && enc_ctx->video_codec_id != AV_CODEC_ID_NONE) {
+            mlt_log_warning(MLT_CONSUMER_SERVICE(consumer),
+                            "no encoder for the default video codec %s - ignoring\n",
+                            avcodec_get_name(enc_ctx->video_codec_id));
+            enc_ctx->video_codec_id = AV_CODEC_ID_NONE;
+        }
     }
 
     // Write metadata
