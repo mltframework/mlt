@@ -4,7 +4,7 @@ identifier: placebo.frei0r.bluescreen0r
 title: bluescreen0r (libplacebo)
 version: 1
 creator: Hedde Bosman
-license: GPLv3
+license: GPL-3.0-or-later
 language: en
 tags:
   - Video

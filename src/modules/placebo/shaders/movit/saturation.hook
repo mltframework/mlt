@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Meltytech, LLC
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Saturation adjustment following Movit's SaturationEffect (movit.saturation).
 // Uses Rec. 709 luminance weights in linear light and linearly interpolates

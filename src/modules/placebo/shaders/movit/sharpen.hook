@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Meltytech, LLC
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // FIR Wiener deconvolution, the same filter as movit.sharpen
 // (DeconvolutionSharpenEffect). A circular disk and a Gaussian are combined

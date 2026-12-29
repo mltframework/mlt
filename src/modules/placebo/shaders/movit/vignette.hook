@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Meltytech, LLC
-// SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Circular vignette with cos^2 falloff following Movit's VignetteEffect
 // (movit.vignette), extended with an RGBA channel mask.
