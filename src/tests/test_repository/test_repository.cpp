@@ -54,6 +54,7 @@ private Q_SLOTS:
     {
         QTest::addColumn<QString>("name");
         QTest::addColumn<int>("parameterCount");
+        QTest::newRow("frei0r bluescreen0r") << QString("frei0r.bluescreen0r") << 3;
         QTest::newRow("gaussian blur") << QString("garamond13.gaussian_blur") << 2;
         QTest::newRow("unsharp mask") << QString("garamond13.unsharp_mask") << 4;
         QTest::newRow("movit blur") << QString("movit.blur") << 1;

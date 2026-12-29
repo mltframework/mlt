@@ -58,6 +58,9 @@ int main(void)
 
     errors += check_id(root, "/data/placebo/shaders/plain.yml", "placebo.plain");
     errors += check_id(root,
+                       "/data/placebo/shaders/frei0r/bluescreen0r.yml",
+                       "placebo.frei0r.bluescreen0r");
+    errors += check_id(root,
                        "/data/placebo/shaders/garamond13/gaussian_blur.yml",
                        "placebo.garamond13.gaussian_blur");
     errors += check_id(root,

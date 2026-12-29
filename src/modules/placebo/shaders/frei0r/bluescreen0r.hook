@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Color-to-alpha chroma key following frei0r.bluescreen0r.
+// Computes squared Euclidean distance in sRGB between each pixel and the key
+// color. Pixels closer than half the squared distance threshold become fully
+// transparent, pixels between half and full threshold ramp linearly in
+// squared distance, and pixels beyond the threshold keep their existing alpha.
+//
+// MAIN is already premultiplied in the frame's transfer function, and the
+// renderer divides by alpha once on the way out. This hook unpremultiplies
+// the input, converts to sRGB via linearize() so distance behaves identically
+// in linear and gamma pipelines, computes the new alpha, and re-premultiplies
+// the original encoded RGB by that alpha.
+
+//!PARAM color
+//!DESC Key color (packed 0xRRGGBBAA sRGB)
+//!TYPE DYNAMIC uint
+15663359
+
+//!PARAM distance
+//!DESC Distance to key color
+//!TYPE DYNAMIC float
+//!MINIMUM 0.0
+//!MAXIMUM 1.0
+0.288
+
+//!PARAM invert
+//!DESC Invert alpha output
+//!TYPE DYNAMIC int
+//!MINIMUM 0
+//!MAXIMUM 1
+0
+
+//!HOOK MAIN
+//!BIND HOOKED
+//!DESC frei0r bluescreen0r
+
+vec3 bs_linear_to_srgb(vec3 c) {
+    vec3 x = max(c, vec3(0.0));
+    vec3 lo = x * 12.92;
+    vec3 hi = 1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055;
+    return mix(hi, lo, lessThan(x, vec3(0.0031308)));
+}
+
+vec4 hook() {
+    vec4 c = HOOKED_tex(HOOKED_pos);
+    vec3 straight_enc = c.a > 1e-6 ? c.rgb / c.a : vec3(0.0);
+
+    vec3 lin = linearize(vec4(straight_enc, 1.0)).rgb;
+    vec3 srgb = bs_linear_to_srgb(lin);
+
+    vec3 key_srgb = vec3(
+        float((color >> 24u) & 0xffu),
+        float((color >> 16u) & 0xffu),
+        float((color >>  8u) & 0xffu)
+    ) / 255.0;
+
+    vec3 diff = srgb - key_srgb;
+    float d = dot(diff, diff);
+    float dist = max(distance, 0.0);
+    float dist_sq = 3.0 * dist * dist;
+    float half_dist_sq = 0.5 * dist_sq;
+
+    float a = c.a;
+    if (d < dist_sq) {
+        if (d > half_dist_sq && half_dist_sq > 0.0) {
+            a = (d - half_dist_sq) / half_dist_sq;
+        } else {
+            a = 0.0;
+        }
+    }
+    if (invert != 0) {
+        a = 1.0 - a;
+    }
+    a = clamp(a, 0.0, 1.0);
+
+    return vec4(straight_enc * a, a);
+}

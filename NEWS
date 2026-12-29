@@ -67,7 +67,8 @@ Version 7.43.0
 - Added the `placebo.inverse_tonemap` filter for SDR-to-HDR conversion
   (`tonemapping`, `target_peak`, `contrast`, and `gamut_expansion`).
 - Added the `placebo.matte` and `placebo.source_matte` filters.
-- Added `placebo.movit.blur`, `placebo.movit.diffusion`, `placebo.movit.glow`,
+- Added `placebo.frei0r.bluescreen0r`, `placebo.movit.blur`,
+  `placebo.movit.diffusion`, `placebo.movit.glow`,
   `placebo.movit.lift_gamma_gain`, `placebo.movit.opacity`,
   `placebo.movit.saturation`, `placebo.movit.sharpen`,
   `placebo.movit.vignette`, `placebo.movit.white_balance`,
