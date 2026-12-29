@@ -95,16 +95,16 @@ private:
         *last = qMax(last->load(), mlt_frame_get_position(mlt_event_data_to_frame(data)));
     }
 
-    // Stop the consumer in another thread so that a deadlock fails the test instead of hanging it.
-    static bool stopsInTime(Consumer &consumer)
+    // Stop the consumer in another thread so that a deadlock aborts the test instead of hanging it.
+    // Returning after a timeout is not safe: the caller would close a consumer that is still in use.
+    static void stopOrAbort(Consumer &consumer)
     {
         mlt_consumer c = consumer.get_consumer();
         QThread *thread = QThread::create([c] { mlt_consumer_stop(c); });
         thread->start();
         if (!thread->wait(5000))
-            return false;
+            qFatal("mlt_consumer_stop() did not return");
         delete thread;
-        return true;
     }
 
     static int resumeRaceGetFrame(mlt_producer self, mlt_frame_ptr frame, int index)
@@ -1155,8 +1155,7 @@ private Q_SLOTS:
         QCOMPARE(consumer.start(), 0);
         // Let the consumer thread wait for its first frame
         QThread::msleep(100);
-        if (!stopsInTime(consumer))
-            qFatal("mlt_consumer_stop() did not return");
+        stopOrAbort(consumer);
         QVERIFY(consumer.is_stopped());
     }
 
@@ -1196,7 +1195,7 @@ private Q_SLOTS:
         multi.connect(producer);
         QCOMPARE(multi.start(), 0);
         QTRY_VERIFY_WITH_TIMEOUT(multi.is_stopped(), 10000);
-        QVERIFY(stopsInTime(multi));
+        stopOrAbort(multi);
         QCOMPARE(errors.load(), 1);
         QCOMPARE(last.load(), 99);
     }
@@ -1212,7 +1211,7 @@ private Q_SLOTS:
         multi.connect(producer);
         QCOMPARE(multi.start(), 0);
         QTRY_VERIFY_WITH_TIMEOUT(multi.is_stopped(), 10000);
-        QVERIFY(stopsInTime(multi));
+        stopOrAbort(multi);
     }
 };
 
