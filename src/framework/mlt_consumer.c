@@ -643,7 +643,7 @@ int mlt_consumer_put_frame(mlt_consumer self, mlt_frame frame)
 
         mlt_properties_set_int(MLT_CONSUMER_PROPERTIES(self), "put_pending", 1);
         pthread_mutex_lock(&priv->put_mutex);
-        while (priv->put_active && priv->put != NULL) {
+        while (priv->put_active && priv->put != NULL && !mlt_consumer_is_stopped(self)) {
             gettimeofday(&now, NULL);
             tm.tv_sec = now.tv_sec + 1;
             tm.tv_nsec = now.tv_usec * 1000;
@@ -2009,6 +2009,27 @@ static void on_consumer_paused_prefill(mlt_properties owner,
     }
 }
 
+/** Determine if the consumer is fed by mlt_consumer_put_frame() and is being stopped.
+ *
+ * \private \memberof mlt_consumer_s
+ * \param self a consumer
+ * \return true if no more frames will be put
+ */
+
+static int is_put_cancelled(mlt_consumer self)
+{
+    consumer_private *priv = self->local;
+
+    if (mlt_service_producer(MLT_CONSUMER_SERVICE(self))
+        || !mlt_properties_get_int(MLT_CONSUMER_PROPERTIES(self), "put_mode"))
+        return 0;
+
+    pthread_mutex_lock(&priv->put_mutex);
+    int cancelled = !priv->put_active;
+    pthread_mutex_unlock(&priv->put_mutex);
+    return cancelled;
+}
+
 /** Use multiple worker threads and a work queue.
  */
 
@@ -2130,7 +2151,8 @@ static mlt_frame worker_get_frame(mlt_consumer self, mlt_properties properties)
     if (!priv->ahead)
         return NULL;
 
-    while (priv->ahead && !priv->is_purge && mlt_deque_count(priv->queue) < buffer) {
+    while (priv->ahead && !priv->is_purge && mlt_deque_count(priv->queue) < buffer
+           && !is_put_cancelled(self)) {
         frame = mlt_consumer_get_frame(self);
         if (frame) {
             // Process the audio
@@ -2333,7 +2355,7 @@ mlt_frame mlt_consumer_rt_frame(mlt_consumer self)
             priv->paused_prefill_requested = 0;
         }
         mlt_log_timings_begin();
-        while (priv->ahead && mlt_deque_count(priv->queue) < size) {
+        while (priv->ahead && mlt_deque_count(priv->queue) < size && !is_put_cancelled(self)) {
             pthread_cond_wait(&priv->queue_cond, &priv->queue_mutex);
             if (priv->speed == 0) {
                 size = 1;
@@ -2384,9 +2406,17 @@ mlt_frame mlt_consumer_rt_frame(mlt_consumer self)
 
 void mlt_consumer_stopped(mlt_consumer self)
 {
+    consumer_private *priv = self->local;
+
     mlt_properties_set_int(MLT_CONSUMER_PROPERTIES(self), "running", 0);
+
+    // Unblock a thread waiting in mlt_consumer_put_frame
+    pthread_mutex_lock(&priv->put_mutex);
+    pthread_cond_broadcast(&priv->put_cond);
+    pthread_mutex_unlock(&priv->put_mutex);
+
     mlt_events_fire(MLT_CONSUMER_PROPERTIES(self), "consumer-stopped", mlt_event_data_none());
-    mlt_event_unblock(((consumer_private *) self->local)->event_listener);
+    mlt_event_unblock(priv->event_listener);
 }
 
 /** Stop the consumer.
