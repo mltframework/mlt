@@ -70,10 +70,10 @@ static int sliced_proc(int id, int index, int jobs, void *data)
             int keep0 = ((unsigned) (pu - u_lo) <= u_span) & ((unsigned) (pv - v_lo) <= v_span);
             pu = keep0 ? pu : 128;
             p[1] = (uint8_t) pu;
-            pv = keep0 ? pv : 128;
-            p[3] = (uint8_t) pv;
-            if (start_pair + i + 1 >= d->total_pairs)
+            if (start_pair + i + 1 >= d->total_pairs) {
+                p[3] = (uint8_t) (keep0 ? pv : 128);
                 continue;
+            }
             int keep1 = ((unsigned) (pu + p[5] - u2_lo) <= u2_span)
                         & ((unsigned) (pv + p[7] - v2_lo) <= v2_span);
             p[3] = (uint8_t) (keep1 ? pv : 128);
@@ -92,9 +92,7 @@ static int sliced_proc(int id, int index, int jobs, void *data)
         int pv = p[3];
         if (pu < u_lo || pu > u_hi || pv < v_lo || pv > v_hi) {
             pu = 128;
-            pv = 128;
             p[1] = 128;
-            p[3] = 128;
         }
         int su = pu + d->boundary_u[index + 1];
         int sv = pv + d->boundary_v[index + 1];
