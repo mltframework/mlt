@@ -30,6 +30,30 @@
 #include <mlt++/Mlt.h>
 using namespace Mlt;
 
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+}
+
+// True if FFmpeg has the muxer but no encoder for any of its default codecs,
+// so the avformat consumer is left with no stream to write.
+static bool muxerHasNoDefaultEncoder(const char *name)
+{
+    const AVOutputFormat *format = av_guess_format(name, NULL, NULL);
+    if (!format || strcmp(format->name, name))
+        return false;
+    const AVCodecID codecs[] = {format->video_codec, format->audio_codec};
+    bool missing = false;
+    for (AVCodecID codec : codecs) {
+        if (codec == AV_CODEC_ID_NONE)
+            continue;
+        if (avcodec_find_encoder(codec))
+            return false;
+        missing = true;
+    }
+    return missing;
+}
+
 namespace {
 std::atomic<void *> loggedProducer;
 std::atomic<void *> loggedReference;
@@ -404,6 +428,49 @@ private Q_SLOTS:
         QVERIFY(consumer.is_stopped());
         mlt_events_disconnect(properties, &calls);
         QCOMPARE(consumer.stop(), 0);
+    }
+
+    // A format whose default codec has no encoder must fail startup, not crash.
+    // FFmpeg has VC-1 (video) and ATRAC3 (audio) decoders but no encoders.
+    // Runs in a subprocess so that a crash fails the test, not the suite.
+    void MissingDefaultEncoder()
+    {
+        QList<const char *> formats;
+        for (const char *format : {"vc1", "oma"})
+            if (muxerHasNoDefaultEncoder(format))
+                formats.append(format);
+        if (!qEnvironmentVariableIsSet("MLT_TEST_EXPORT_COMPLETION_CHILD")) {
+            if (formats.isEmpty())
+                QSKIP("No muxer without an encoder for its default codecs is available");
+            runExportInSubprocess();
+            return;
+        }
+
+        for (const char *format : formats) {
+            // Declared before the consumer so that it outlives any late fatal event.
+            std::atomic<int> calls{0};
+            Profile profile;
+            profile.set_width(32);
+            profile.set_height(16);
+            Producer producer(profile, "color", "black");
+            Consumer consumer(profile, "avformat", "unused");
+            QVERIFY(producer.is_valid());
+            QVERIFY(consumer.is_valid());
+            consumer.set("f", format);
+            // Write through a callback, so no file is opened and only the codec check can fail.
+            consumer.set("redirect", 1);
+            consumer.set("real_time", -1);
+            consumer.connect(producer);
+            mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer.get_consumer());
+            mlt_event event
+                = mlt_events_listen(properties, &calls, "consumer-fatal-error", countEvent);
+            QVERIFY(event != nullptr);
+            QVERIFY2(consumer.start() != 0, format);
+            QCOMPARE(calls.load(), 1);
+            QVERIFY(consumer.is_stopped());
+            mlt_events_disconnect(properties, &calls);
+            QCOMPARE(consumer.stop(), 0);
+        }
     }
 
     // Failed startup must return without deadlocking and retain both notifications.

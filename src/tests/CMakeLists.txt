@@ -75,7 +75,11 @@ add_qt_test(
 )
 
 if(MOD_AVFORMAT)
-  add_qt_test(TEST_NAME mod_avformat)
+  add_qt_test(
+    TEST_NAME mod_avformat
+    LINK_LIBRARIES ${FFMPEG_LIBRARIES}
+    INCLUDE_DIRS ${FFMPEG_INCLUDE_DIRS}
+  )
 endif()
 
 if(MOD_VORBIS)
