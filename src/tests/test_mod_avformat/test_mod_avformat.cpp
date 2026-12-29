@@ -1368,6 +1368,34 @@ private Q_SLOTS:
             oldFrame.swap(frame);
         }
     }
+
+    void LavfiNotPermitted()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString markerPath = dir.filePath("marker.txt");
+        const QString resource = QStringLiteral(
+                                     "lavfi:color=s=64x64:d=1,metadata=mode=print:direct=1:file=%1")
+                                     .arg(markerPath);
+
+        Profile profile("atsc_720p_25");
+        {
+            Producer producer(profile, "avformat", resource.toUtf8().constData());
+            QVERIFY(!producer.is_valid());
+        }
+        {
+            Producer producer(profile, "avformat-novalidate", resource.toUtf8().constData());
+            if (producer.is_valid()) {
+                QScopedPointer<Frame> frame(producer.get_frame());
+                if (frame) {
+                    mlt_image_format format = mlt_image_rgb;
+                    int w = 64, h = 64;
+                    frame->get_image(format, w, h);
+                }
+            }
+        }
+        QVERIFY(!QFile::exists(markerPath));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestModAvformat)
