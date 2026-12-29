@@ -39,6 +39,10 @@ add_qt_test(TEST_NAME cache)
 add_qt_test(TEST_NAME consumer)
 add_qt_test(TEST_NAME events)
 add_qt_test(TEST_NAME filter)
+set_property(
+  TEST "QtTest:filter"
+  APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
 add_qt_test(TEST_NAME frame)
 if(UNIX AND NOT APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.22)
   set_property(
