@@ -1159,6 +1159,32 @@ private Q_SLOTS:
         QVERIFY(consumer.is_stopped());
     }
 
+    void PutFrameAfterStoppedClosesFrame()
+    {
+        Profile profile;
+        mlt_consumer consumer = createMockConsumer(profile);
+        QVERIFY(consumer);
+        QCOMPARE(mlt_consumer_start(consumer), 0);
+
+        // The consumer ends on its own, without mlt_consumer_stop()
+        mock_stop(consumer);
+        mlt_consumer_stopped(consumer);
+
+        static int closed;
+        closed = 0;
+        mlt_frame frame = mlt_frame_init(MLT_CONSUMER_SERVICE(consumer));
+        mlt_properties_set_data(MLT_FRAME_PROPERTIES(frame),
+                                "_test_closed",
+                                &closed,
+                                0,
+                                [](void *count) { ++*static_cast<int *>(count); },
+                                nullptr);
+        mlt_consumer_put_frame(consumer, frame);
+        QCOMPARE(closed, 1);
+
+        mlt_consumer_close(consumer);
+    }
+
     void MultiStopsIfOutputFailsToStart()
     {
         Profile profile;

@@ -2410,8 +2410,9 @@ void mlt_consumer_stopped(mlt_consumer self)
 
     mlt_properties_set_int(MLT_CONSUMER_PROPERTIES(self), "running", 0);
 
-    // Unblock a thread waiting in mlt_consumer_put_frame
+    // Cancel put mode and unblock a thread waiting in mlt_consumer_put_frame
     pthread_mutex_lock(&priv->put_mutex);
+    priv->put_active = 0;
     pthread_cond_broadcast(&priv->put_cond);
     pthread_mutex_unlock(&priv->put_mutex);
 
