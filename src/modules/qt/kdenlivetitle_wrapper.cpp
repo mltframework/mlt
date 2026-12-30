@@ -523,6 +523,11 @@ void loadFromXml(producer_ktitle self,
                     // Rich text: QTextDocument performs the same per-character
                     // font/weight/size/colour layout used by Kdenlive's editor.
                     auto *txt = new RichTextReveal::Item();
+                    // An inherited style name takes precedence over each HTML
+                    // run's weight and style when Qt selects a font face.
+                    QFont defaultFont = txt->document()->defaultFont();
+                    defaultFont.setStyleName(QString());
+                    txt->document()->setDefaultFont(defaultFont);
                     txt->setHtml(richTextHtml);
                     // Rich text: same decoder as the editor.
                     if (!TitlerSpacingV1::restore(contentElement, txt->document())) {

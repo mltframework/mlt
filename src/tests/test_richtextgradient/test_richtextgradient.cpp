@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
 #include <QAbstractTextDocumentLayout>
+#include <QApplication>
 #include <QDomDocument>
 #include <QFont>
+#include <QFontInfo>
 #include <QImage>
 #include <QPainter>
+#include <QScopeGuard>
 #include <QTextBlockFormat>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -196,6 +199,40 @@ private Q_SLOTS:
         const QImage exported = renderFrame(producer, 240);
         QVERIFY(coversGradient(exported));
         QCOMPARE(exported, expected);
+    }
+
+    void applicationStyleNameDoesNotOverrideRunWeights()
+    {
+        QTextDocument document;
+        configureDocument(document, 0);
+        QFont desktop = document.defaultFont();
+        const QString styleName = QFontInfo(desktop).styleName();
+        QFont bold = desktop;
+        bold.setBold(true);
+        if (styleName.isEmpty() || styleName == QFontInfo(bold).styleName())
+            QSKIP("Requires a named regular face and a distinct bold face");
+
+        QTextCursor cursor(&document);
+        cursor.setPosition(5);
+        cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+        QTextCharFormat format;
+        format.setFontWeight(QFont::Bold);
+        cursor.mergeCharFormat(format);
+        TitlerGradientV1::applyBrushes(&document, 600, int(document.size().height()));
+        const QImage expected = renderDocument(document);
+        QVERIFY(coversGradient(expected));
+        const QDomDocument xml = titleXml(document, Qt::AlignLeft);
+
+        const QFont original = QApplication::font();
+        const auto restoreFont = qScopeGuard([original] { QApplication::setFont(original); });
+        desktop.setStyleName(styleName);
+        QApplication::setFont(desktop);
+
+        Mlt::Profile profile("atsc_720p_25");
+        Mlt::Producer producer(profile, "kdenlivetitle", "");
+        QVERIFY(producer.is_valid());
+        setTitle(producer, xml);
+        QCOMPARE(renderFrame(producer, 0), expected);
     }
 
     void suffixDeletionAndPersistence()
