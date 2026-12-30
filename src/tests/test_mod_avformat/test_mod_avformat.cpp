@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <QDir>
 #include <QFile>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -1374,11 +1375,19 @@ private Q_SLOTS:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString markerPath = dir.filePath("marker.txt");
-        const QString resource = QStringLiteral(
-                                     "lavfi:color=s=64x64:d=1,metadata=mode=print:direct=1:file=%1")
-                                     .arg(markerPath);
+        QString escapedMarkerPath = QDir::fromNativeSeparators(markerPath);
+        escapedMarkerPath.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+        escapedMarkerPath.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+        escapedMarkerPath.replace(QLatin1Char(':'), QStringLiteral("\\:"));
+        const QString resource
+            = QStringLiteral("lavfi:color=s=64x64:d=1,metadata=mode=print:direct=1:file='%1'")
+                  .arg(escapedMarkerPath);
 
         Profile profile("atsc_720p_25");
+        {
+            Producer producer(profile, "avformat", "lavfi:color=s=64x64:d=1");
+            QVERIFY(!producer.is_valid());
+        }
         {
             Producer producer(profile, "avformat", resource.toUtf8().constData());
             QVERIFY(!producer.is_valid());
