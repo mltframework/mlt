@@ -53,7 +53,7 @@ jobs:
             mingw-w64-ucrt-x86_64-libwebp
             mingw-w64-ucrt-x86_64-libxml2
             mingw-w64-ucrt-x86_64-lilv
-            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-libvpl
             mingw-w64-ucrt-x86_64-openblas
             mingw-w64-ucrt-x86_64-openssl
             mingw-w64-ucrt-x86_64-opus
