@@ -774,6 +774,13 @@ static char *parse_url(mlt_profile profile,
 
         // Lookup the format
         *format = av_find_input_format(protocol);
+        // The lavfi virtual input device can read/write arbitrary files and access the network.
+        if (*format && !strcmp((*format)->name, "lavfi")) {
+            mlt_log_warning(NULL, "[producer avformat] lavfi input format is not permitted\n");
+            *format = NULL;
+            free(protocol);
+            return NULL;
+        }
     } else {
         url = protocol;
     }
@@ -1586,10 +1593,14 @@ static int producer_open(
     char *filename = parse_url(profile, URL, &format, &params);
 
     // Now attempt to open the file or device with filename
-    error = avformat_open_input(&self->video_format, filename, format, &params) < 0;
-    if (error)
-        // If the URL is a network stream URL, then we probably need to open with full URL
-        error = avformat_open_input(&self->video_format, URL, format, &params) < 0;
+    if (filename) {
+        error = avformat_open_input(&self->video_format, filename, format, &params) < 0;
+        if (error)
+            // If the URL is a network stream URL, then we probably need to open with full URL
+            error = avformat_open_input(&self->video_format, URL, format, &params) < 0;
+    } else {
+        error = 1;
+    }
 
     // Set MLT properties onto video AVFormatContext
     if (!error && self->video_format) {

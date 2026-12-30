@@ -91,6 +91,7 @@ parameters:
       Use 'f-list' to see a list of supported file formats.
       Use 'vcodec-list' to see a list of supported video decoders.
       Use 'acodec-list' to see a list of supported audio decoders.
+      The 'lavfi' input format is not permitted for security reasons.
     readonly: no
     required: yes
     mutable: no
