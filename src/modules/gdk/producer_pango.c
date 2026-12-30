@@ -203,7 +203,7 @@ mlt_producer producer_pango_init(const char *filename)
         pthread_mutex_lock(&pango_mutex);
         if (fontmap == NULL)
             fontmap = (PangoFT2FontMap *) pango_ft2_font_map_new();
-	pango_instance_count++;
+        pango_instance_count++;
         pthread_mutex_unlock(&pango_mutex);
 
         producer->get_frame = producer_get_frame;
@@ -835,8 +835,6 @@ static void producer_close(mlt_producer parent)
         FcFini();
     }
     pthread_mutex_unlock(&pango_mutex);
-
-
 
     parent->close = NULL;
     mlt_producer_close(parent);

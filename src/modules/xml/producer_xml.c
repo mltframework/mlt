@@ -769,6 +769,8 @@ static void on_end_link(deserialise_context context, const xmlChar *name)
         }
     } else {
         mlt_log_error(NULL, "[producer_xml] Invalid top of stack on link close\n");
+        if (parent)
+            context_push_service(context, parent, parent_type);
     }
 
     if (service && type == mlt_link_type) {
@@ -801,7 +803,7 @@ static void on_end_producer(deserialise_context context, const xmlChar *name)
     mlt_service service = context_pop_service(context, &type);
     mlt_properties properties = MLT_SERVICE_PROPERTIES(service);
 
-     // If the top of stack is a real producer (due to earlier push), consume it,
+    // If the top of stack is a real producer (due to earlier push), consume it,
     // then consume and destroy the dummy wrapper underneath.
     if (service != NULL && type == mlt_producer_type) {
         enum service_type dummy_type = mlt_invalid_type;
