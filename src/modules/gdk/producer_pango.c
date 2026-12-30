@@ -19,6 +19,7 @@
 
 #include <framework/mlt_animation.h>
 #include <framework/mlt_cache.h>
+#include <framework/mlt_factory.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_log.h>
 #include <framework/mlt_producer.h>
@@ -191,9 +192,22 @@ static int parse_style(char *style)
 }
 
 static PangoFT2FontMap *fontmap = NULL;
-static int pango_instance_count = 0;
 
 static void on_fontmap_reload();
+
+static void cleanup_fontmap(void *data)
+{
+    PangoFT2FontMap **fontmap = data;
+
+    pthread_mutex_lock(&pango_mutex);
+    if (*fontmap) {
+        pango_fc_font_map_shutdown(PANGO_FC_FONT_MAP(*fontmap));
+        g_object_unref(*fontmap);
+        *fontmap = NULL;
+    }
+    pthread_mutex_unlock(&pango_mutex);
+}
+
 mlt_producer producer_pango_init(const char *filename)
 {
     producer_pango self = calloc(1, sizeof(struct producer_pango_s));
@@ -201,9 +215,11 @@ mlt_producer producer_pango_init(const char *filename)
         mlt_producer producer = &self->parent;
 
         pthread_mutex_lock(&pango_mutex);
-        if (fontmap == NULL)
+        if (fontmap == NULL) {
             fontmap = (PangoFT2FontMap *) pango_ft2_font_map_new();
-        pango_instance_count++;
+            if (fontmap)
+                mlt_factory_register_for_clean_up(&fontmap, cleanup_fontmap);
+        }
         pthread_mutex_unlock(&pango_mutex);
 
         producer->get_frame = producer_get_frame;
@@ -329,10 +345,8 @@ mlt_producer producer_pango_init(const char *filename)
                     mlt_properties_set_string(properties, "markup", "");
                 free(markup);
             } else {
-                producer->close = NULL;
                 mlt_producer_close(producer);
                 producer = NULL;
-                free(self);
             }
         }
 
@@ -823,19 +837,6 @@ static void producer_close(mlt_producer parent)
     free(self->text);
     free(self->font);
     free(self->family);
-
-    // If this is the last instance, shutdown Pango/Fontconfig resources to avoid leaks in short-lived processes
-    pthread_mutex_lock(&pango_mutex);
-    if (pango_instance_count > 0)
-        pango_instance_count--;
-    if (pango_instance_count == 0 && fontmap) {
-        pango_fc_font_map_shutdown(PANGO_FC_FONT_MAP(fontmap));
-        g_object_unref(fontmap);
-        fontmap = NULL;
-        FcFini();
-    }
-    pthread_mutex_unlock(&pango_mutex);
-
     parent->close = NULL;
     mlt_producer_close(parent);
     free(self);
