@@ -49,7 +49,9 @@ mlt_producer producer_colour_init(mlt_profile profile,
                            "resource",
                            (!colour || !strcmp(colour, "")) ? "0x000000ff" : colour);
         mlt_properties_set(properties, "_resource", "");
-        mlt_properties_set_double(properties, "aspect_ratio", mlt_profile_sar(profile));
+        mlt_properties_set_double(properties,
+                                  "aspect_ratio",
+                                  profile ? mlt_profile_sar(profile) : 1.0);
 
         return producer;
     }
