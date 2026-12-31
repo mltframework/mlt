@@ -86,6 +86,24 @@ if(MOD_AVFORMAT)
   )
 endif()
 
+if(MOD_SOX)
+  add_qt_test(TEST_NAME sox)
+  add_dependencies(test_sox mltsox mltcore)
+  set_property(
+    TEST "QtTest:sox"
+    APPEND PROPERTY ENVIRONMENT
+      "MLT_REPOSITORY=${MLT_MODULE_OUTPUT_DIRECTORY}"
+      "MLT_DATA=${MLT_DATA_OUTPUT_DIRECTORY}"
+  )
+  if(UNIX AND NOT APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.22)
+    set_property(
+      TEST "QtTest:sox"
+      APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "LD_LIBRARY_PATH=path_list_prepend:${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
+    )
+  endif()
+endif()
+
 if(MOD_VORBIS)
   add_qt_test(TEST_NAME vorbis)
 endif()

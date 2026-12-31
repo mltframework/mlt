@@ -154,6 +154,8 @@ Version 7.43.0
 - Bounded folder wildcard expansion in `pixbuf` (GHSA-xhvv-677g-gfwq).
 - Validated image-sequence `printf` format patterns in `pixbuf` and
   `qimage` (GHSA-8237-65m8-gvq6).
+- Refused the SoX `ladspa` effect. Use the `ladspa` filter
+  (GHSA-4p4c-5r5j-ppxg).
 
 ## Other
 - `melt` adds `[` and `]` keys to step through playback speeds, including

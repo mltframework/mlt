@@ -1,6 +1,6 @@
 /*
  * filter_sox.c -- apply any number of SOX effects using libst
- * Copyright (C) 2003-2014 Meltytech, LLC
+ * Copyright (C) 2003-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -26,6 +26,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <strings.h>
+#endif
 
 // TODO: does not support multiple effects with SoX v14.1.0+
 
@@ -106,10 +109,17 @@ static int create_effect(mlt_filter this, char *value, int count, int channel, i
     mlt_destructor effect_destructor = mlt_pool_release;
 #ifdef SOX14
     //fprintf(stderr, "%s: effect %s count %d\n", __FUNCTION__, tokeniser->tokens[0], tokeniser->count );
-#if (ST_LIB_VERSION_CODE >= ST_LIB_VERSION(14, 1, 0))
+    // sox_find_effect folds case and does not open a module.
     sox_effect_handler_t const *eff_handle = sox_find_effect(tokeniser->tokens[0]);
-    if (eff_handle == NULL)
+    // SoX ladspa loads a native module. MLT has its own ladspa filter.
+    if (eff_handle == NULL || !strcmp(eff_handle->name, "ladspa")) {
+        if (eff_handle != NULL && channel == 0)
+            mlt_log_warning(MLT_FILTER_SERVICE(this),
+                            "SoX ladspa effect is not permitted; use the ladspa filter\n");
+        mlt_tokeniser_close(tokeniser);
         return error;
+    }
+#if (ST_LIB_VERSION_CODE >= ST_LIB_VERSION(14, 1, 0))
     eff_t eff = sox_create_effect(eff_handle);
     effect_destructor = (mlt_destructor) delete_effect;
     sox_encodinginfo_t *enc = calloc(1, sizeof(sox_encodinginfo_t));
@@ -118,10 +128,23 @@ static int create_effect(mlt_filter this, char *value, int count, int channel, i
     eff->in_encoding = eff->out_encoding = enc;
 #else
     eff_t eff = mlt_pool_alloc(sizeof(sox_effect_t));
-    sox_create_effect(eff, sox_find_effect(tokeniser->tokens[0]));
+    sox_create_effect(eff, eff_handle);
 #endif
     int opt_count = tokeniser->count - 1;
 #else
+    // libst has no handler name. Compare the effect word without regard to case.
+#ifdef _WIN32
+    if (!_stricmp(tokeniser->tokens[0], "ladspa"))
+#else
+    if (!strcasecmp(tokeniser->tokens[0], "ladspa"))
+#endif
+    {
+        if (channel == 0)
+            mlt_log_warning(MLT_FILTER_SERVICE(this),
+                            "SoX ladspa effect is not permitted; use the ladspa filter\n");
+        mlt_tokeniser_close(tokeniser);
+        return error;
+    }
     eff_t eff = mlt_pool_alloc(sizeof(struct st_effect));
     int opt_count = st_geteffect_opt(eff, tokeniser->count, tokeniser->tokens);
 #endif

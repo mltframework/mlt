@@ -27,6 +27,7 @@ parameters:
       Instead, it analyzes the audio to determine a normalized gain level.
       The results are put into the level, peak, and gain properties as well
       as this effect property as the parameter to the vol effect.
+      The ladspa effect is not permitted; use the ladspa filter.
 
   - identifier: analysis_level
     title: Normalization level
