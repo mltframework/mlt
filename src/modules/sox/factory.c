@@ -1,6 +1,6 @@
 /*
  * factory.c -- the factory method interfaces
- * Copyright (C) 2003-2014 Meltytech, LLC
+ * Copyright (C) 2003-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -79,7 +79,8 @@ MLTSOX_EXPORT MLT_REPOSITORY
     char name[64] = "sox.";
     for (i = 0; sox_effect_fns[i]; i++) {
         e = sox_effect_fns[i]();
-        if (e && e->name && !(e->flags & SOX_EFF_DEPRECATED)
+        // SoX ladspa loads a native module. MLT has its own ladspa filter.
+        if (e && e->name && strcmp(e->name, "ladspa") != 0 && !(e->flags & SOX_EFF_DEPRECATED)
 #if (SOX_LIB_VERSION_CODE >= SOX_LIB_VERSION(14, 3, 0))
             && !(e->flags & SOX_EFF_INTERNAL)
 #endif
