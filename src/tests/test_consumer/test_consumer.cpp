@@ -29,7 +29,19 @@ class TestConsumer : public QObject
     Q_OBJECT
 
 public:
-    TestConsumer() { Factory::init(); }
+    TestConsumer()
+    {
+        Factory::init();
+        mlt_repository repository = mlt_factory_repository();
+        mlt_repository_register(repository,
+                                mlt_service_consumer_type,
+                                "test_fail_start",
+                                failStartInit);
+        mlt_repository_register(repository,
+                                mlt_service_consumer_type,
+                                "test_fail_later",
+                                failLaterInit);
+    }
 
 private:
     static int mock_start(mlt_consumer self)
@@ -47,6 +59,52 @@ private:
     static int mock_is_stopped(mlt_consumer self)
     {
         return !mlt_properties_get_int(MLT_CONSUMER_PROPERTIES(self), "_mock_running");
+    }
+
+    // An output that cannot start.
+    static void *failStartInit(mlt_profile profile, mlt_service_type, const char *, const void *)
+    {
+        mlt_consumer consumer = mlt_consumer_new(profile);
+        consumer->start = [](mlt_consumer) { return 1; };
+        consumer->is_stopped = mock_is_stopped;
+        return consumer;
+    }
+
+    // An output that starts, but fails when it gets the frame at position 5.
+    static void *failLaterInit(mlt_profile profile, mlt_service_type, const char *, const void *)
+    {
+        mlt_consumer consumer = mlt_factory_consumer(profile, "null", nullptr);
+        mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer);
+        mlt_events_register(properties, "consumer-fatal-error");
+        mlt_events_listen(properties, nullptr, "consumer-frame-show", (mlt_listener) failLaterShow);
+        return consumer;
+    }
+
+    static void failLaterShow(mlt_properties properties, void *, mlt_event_data data)
+    {
+        if (mlt_frame_get_position(mlt_event_data_to_frame(data)) == 5) {
+            mlt_events_fire(properties, "consumer-fatal-error", mlt_event_data_none());
+            mlt_properties_set_int(properties, "running", 0);
+        }
+    }
+
+    static void onFatalError(mlt_properties, std::atomic<int> *count) { ++*count; }
+
+    static void onFrameShow(mlt_properties, std::atomic<int> *last, mlt_event_data data)
+    {
+        *last = qMax(last->load(), mlt_frame_get_position(mlt_event_data_to_frame(data)));
+    }
+
+    // Stop the consumer in another thread so that a deadlock aborts the test instead of hanging it.
+    // Returning after a timeout is not safe: the caller would close a consumer that is still in use.
+    static void stopOrAbort(Consumer &consumer)
+    {
+        mlt_consumer c = consumer.get_consumer();
+        QThread *thread = QThread::create([c] { mlt_consumer_stop(c); });
+        thread->start();
+        if (!thread->wait(5000))
+            qFatal("mlt_consumer_stop() did not return");
+        delete thread;
     }
 
     static int resumeRaceGetFrame(mlt_producer self, mlt_frame_ptr frame, int index)
@@ -1077,6 +1135,109 @@ private Q_SLOTS:
 
         mlt_consumer_stop(consumer);
         mlt_consumer_close(consumer);
+    }
+
+    void PutModeStopBeforeFirstFrame_data()
+    {
+        QTest::addColumn<int>("realTime");
+        QTest::newRow("no read-ahead") << 0;
+        QTest::newRow("read-ahead") << -1;
+        QTest::newRow("worker threads") << -2;
+    }
+
+    void PutModeStopBeforeFirstFrame()
+    {
+        QFETCH(int, realTime);
+        Profile profile;
+        Consumer consumer(profile, "null");
+        consumer.set("put_mode", 1);
+        consumer.set("real_time", realTime);
+        QCOMPARE(consumer.start(), 0);
+        // Let the consumer thread wait for its first frame
+        QThread::msleep(100);
+        stopOrAbort(consumer);
+        QVERIFY(consumer.is_stopped());
+    }
+
+    void PutFrameAfterStoppedClosesFrame()
+    {
+        Profile profile;
+        mlt_consumer consumer = createMockConsumer(profile);
+        QVERIFY(consumer);
+        QCOMPARE(mlt_consumer_start(consumer), 0);
+
+        // The consumer ends on its own, without mlt_consumer_stop()
+        mock_stop(consumer);
+        mlt_consumer_stopped(consumer);
+
+        static int closed;
+        closed = 0;
+        mlt_frame frame = mlt_frame_init(MLT_CONSUMER_SERVICE(consumer));
+        mlt_properties_set_data(MLT_FRAME_PROPERTIES(frame),
+                                "_test_closed",
+                                &closed,
+                                0,
+                                [](void *count) { ++*static_cast<int *>(count); },
+                                nullptr);
+        mlt_consumer_put_frame(consumer, frame);
+        QCOMPARE(closed, 1);
+
+        mlt_consumer_close(consumer);
+    }
+
+    void MultiStopsIfOutputFailsToStart()
+    {
+        Profile profile;
+        Producer producer(profile, "color", "red");
+        Consumer multi(profile, "multi");
+        multi.set("0", "null");
+        multi.set("1", "test_fail_start");
+        multi.connect(producer);
+        QVERIFY(multi.start() != 0);
+        QVERIFY(multi.is_stopped());
+        Consumer healthy((mlt_consumer) multi.get_data("0.consumer"));
+        QVERIFY(healthy.is_stopped());
+    }
+
+    void MultiContinuesIfOutputFailsLater()
+    {
+        Profile profile;
+        Producer producer(profile, "color", "red");
+        producer.set_in_and_out(0, 99);
+        Consumer multi(profile, "multi");
+        // multi relays consumer-frame-show from the first output
+        multi.set("0", "null");
+        multi.set("1", "test_fail_later");
+        std::atomic<int> errors(0);
+        std::atomic<int> last(-1);
+        mlt_events_listen(multi.get_properties(),
+                          &errors,
+                          "consumer-fatal-error",
+                          (mlt_listener) onFatalError);
+        mlt_events_listen(multi.get_properties(),
+                          &last,
+                          "consumer-frame-show",
+                          (mlt_listener) onFrameShow);
+        multi.connect(producer);
+        QCOMPARE(multi.start(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(multi.is_stopped(), 10000);
+        stopOrAbort(multi);
+        QCOMPARE(errors.load(), 1);
+        QCOMPARE(last.load(), 99);
+    }
+
+    void MultiStopsIfAllOutputsFail()
+    {
+        Profile profile;
+        Producer producer(profile, "color", "red");
+        producer.set("eof", "loop");
+        Consumer multi(profile, "multi");
+        multi.set("0", "test_fail_later");
+        multi.set("1", "test_fail_later");
+        multi.connect(producer);
+        QCOMPARE(multi.start(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(multi.is_stopped(), 10000);
+        stopOrAbort(multi);
     }
 };
 

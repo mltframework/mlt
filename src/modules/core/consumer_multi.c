@@ -53,6 +53,8 @@ mlt_consumer consumer_multi_init(mlt_profile profile,
         // Init state
         mlt_properties_set_int(properties, "joined", 1);
 
+        mlt_events_register(properties, "consumer-fatal-error");
+
         // Assign callbacks
         consumer->close = consumer_close;
         consumer->start = start;
@@ -168,6 +170,11 @@ static void on_frame_show(void *dummy, mlt_properties properties, mlt_event_data
     mlt_events_fire(properties, "consumer-frame-show", event_data);
 }
 
+static void on_fatal_error(void *dummy, mlt_properties properties, mlt_event_data event_data)
+{
+    mlt_events_fire(properties, "consumer-fatal-error", event_data);
+}
+
 static mlt_consumer generate_consumer(mlt_consumer consumer, mlt_properties props, int index)
 {
     mlt_profile profile = NULL;
@@ -222,6 +229,12 @@ static mlt_consumer generate_consumer(mlt_consumer consumer, mlt_properties prop
                                     /*mlt_event_close*/ NULL,
                                     NULL);
         }
+
+        // Relay the consumer-fatal-error event of every nested consumer
+        mlt_events_listen(nested_props,
+                          properties,
+                          "consumer-fatal-error",
+                          (mlt_listener) on_fatal_error);
     } else {
         mlt_profile_close(profile);
     }
@@ -307,7 +320,8 @@ static void foreach_consumer_init(mlt_consumer consumer)
     }
 }
 
-static void foreach_consumer_start(mlt_consumer consumer)
+// Start the nested consumers. If one fails, stop those already started and return its error.
+static int foreach_consumer_start(mlt_consumer consumer)
 {
     mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer);
     mlt_consumer nested = NULL;
@@ -324,9 +338,20 @@ static void foreach_consumer_start(mlt_consumer consumer)
                                         mlt_properties_get_position(properties, "in"));
             mlt_properties_set_data(nested_props, "_multi_audio", NULL, 0, NULL, NULL);
             mlt_properties_set_int(nested_props, "_multi_samples", 0);
-            mlt_consumer_start(nested);
+
+            int error = mlt_consumer_start(nested);
+            if (error) {
+                mlt_log_error(MLT_CONSUMER_SERVICE(consumer), "failed to start %s\n", key);
+                while (index-- > 0) {
+                    snprintf(key, sizeof(key), "%d.consumer", index);
+                    mlt_consumer_stop(mlt_properties_get_data(properties, key, NULL));
+                }
+                return error;
+            }
         }
     } while (nested);
+
+    return 0;
 }
 
 static void foreach_consumer_refresh(mlt_consumer consumer)
@@ -365,17 +390,21 @@ static void foreach_consumer_update(mlt_consumer consumer)
     } while (nested);
 }
 
-static void foreach_consumer_put(mlt_consumer consumer, mlt_frame frame)
+// Put the frame to the nested consumers that are still running.
+// Returns false if there are nested consumers, but all of them have stopped.
+static int foreach_consumer_put(mlt_consumer consumer, mlt_frame frame)
 {
     mlt_properties properties = MLT_CONSUMER_PROPERTIES(consumer);
     mlt_consumer nested = NULL;
     char key[30];
     int index = 0;
+    int running = 0;
 
     do {
         snprintf(key, sizeof(key), "%d.consumer", index++);
         nested = mlt_properties_get_data(properties, key, NULL);
-        if (nested) {
+        if (nested && !mlt_consumer_is_stopped(nested)) {
+            running = 1;
             mlt_properties nested_props = MLT_CONSUMER_PROPERTIES(nested);
             double self_fps = mlt_properties_get_double(properties, "fps");
             double nested_fps = mlt_properties_get_double(nested_props, "fps");
@@ -483,6 +512,8 @@ static void foreach_consumer_put(mlt_consumer consumer, mlt_frame frame)
             mlt_properties_set_int(nested_props, "_multi_samples", current_samples);
         }
     } while (nested);
+
+    return running || index == 1;
 }
 
 static void foreach_consumer_stop(mlt_consumer consumer)
@@ -531,7 +562,13 @@ static int start(mlt_consumer consumer)
         // Construct and start nested consumers
         if (!mlt_properties_get_data(properties, "0.consumer", NULL))
             foreach_consumer_init(consumer);
-        foreach_consumer_start(consumer);
+        int error = foreach_consumer_start(consumer);
+        if (error) {
+            mlt_properties_set_data(properties, "thread", NULL, 0, NULL, NULL);
+            mlt_properties_set_int(properties, "joined", 1);
+            mlt_consumer_stopped(consumer);
+            return error;
+        }
 
         // Create the thread
         pthread_create(thread, NULL, consumer_thread, consumer);
@@ -622,7 +659,8 @@ static void *consumer_thread(void *arg)
             if (mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "rendered")) {
                 if (mlt_properties_get_int(MLT_FRAME_PROPERTIES(frame), "_speed") == 0)
                     foreach_consumer_refresh(consumer);
-                foreach_consumer_put(consumer, frame);
+                if (!foreach_consumer_put(consumer, frame))
+                    terminated = 1;
             } else {
                 int dropped = mlt_properties_get_int(properties, "_dropped");
                 mlt_log_info(MLT_CONSUMER_SERVICE(consumer), "dropped frame %d\n", ++dropped);
