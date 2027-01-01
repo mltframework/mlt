@@ -3,7 +3,7 @@
  * \brief abstraction for all consumer services
  * \see mlt_consumer_s
  *
- * Copyright (C) 2003-2026 Meltytech, LLC
+ * Copyright (C) 2003-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -132,6 +132,7 @@ static void on_consumer_paused_prefill(mlt_properties owner, mlt_consumer self, 
 static void mlt_thread_create(mlt_consumer self, mlt_thread_function_t function);
 static void mlt_thread_join(mlt_consumer self);
 static void consumer_read_ahead_start(mlt_consumer self);
+static int is_put_cancelled(mlt_consumer self);
 
 /** Initialize a consumer service.
  *
@@ -1163,9 +1164,20 @@ static void *consumer_read_ahead_thread(void *arg)
         frame = mlt_consumer_get_frame(self);
         mlt_log_timings_end(NULL, "mlt_consumer_get_frame");
 
-        // If there's no frame, we're probably stopped...
-        if (frame == NULL)
+        if (frame == NULL) {
+            if (is_put_cancelled(self)) {
+                // Wake rt_frame and keep its queue alive until read-ahead is stopped.
+                pthread_mutex_lock(&priv->queue_mutex);
+                pthread_cond_broadcast(&priv->queue_cond);
+                pthread_mutex_unlock(&priv->queue_mutex);
+
+                pthread_mutex_lock(&priv->put_mutex);
+                while (priv->ahead && !priv->put_active)
+                    pthread_cond_wait(&priv->put_cond, &priv->put_mutex);
+                pthread_mutex_unlock(&priv->put_mutex);
+            }
             continue;
+        }
         pos = mlt_frame_get_position(frame);
         priv->speed = frame_speed_class(frame);
         frame_speed = mlt_properties_get_double(MLT_FRAME_PROPERTIES(frame), "_speed");
