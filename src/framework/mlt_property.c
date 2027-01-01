@@ -3,7 +3,7 @@
  * \brief Property class definition
  * \see mlt_property_s
  *
- * Copyright (C) 2003-2026 Meltytech, LLC
+ * Copyright (C) 2003-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -991,6 +991,47 @@ void mlt_property_pass(mlt_property self, mlt_property that)
         self->types = mlt_prop_string;
         self->prop_string = that->serialiser(that->data, that->length);
     }
+    pthread_mutex_unlock(&second->mutex);
+    pthread_mutex_unlock(&first->mutex);
+}
+
+/* Transfer ownership of the value without replacing either property's mutex. */
+MLT_NO_EXPORT void mlt_property_move(mlt_property self, mlt_property that)
+{
+    if (self == that)
+        return;
+
+    mlt_property first = (uintptr_t) self < (uintptr_t) that ? self : that;
+    mlt_property second = first == self ? that : self;
+    pthread_mutex_lock(&first->mutex);
+    pthread_mutex_lock(&second->mutex);
+    clear_property(self);
+
+    self->types = that->types;
+    self->prop_int = that->prop_int;
+    self->prop_position = that->prop_position;
+    self->prop_double = that->prop_double;
+    self->prop_int64 = that->prop_int64;
+    self->prop_string = that->prop_string;
+    self->data = that->data;
+    self->length = that->length;
+    self->destructor = that->destructor;
+    self->serialiser = that->serialiser;
+    self->animation = that->animation;
+    self->properties = that->properties;
+
+    that->types = 0;
+    that->prop_int = 0;
+    that->prop_position = 0;
+    that->prop_double = 0;
+    that->prop_int64 = 0;
+    that->prop_string = NULL;
+    that->data = NULL;
+    that->length = 0;
+    that->destructor = NULL;
+    that->serialiser = NULL;
+    that->animation = NULL;
+    that->properties = NULL;
     pthread_mutex_unlock(&second->mutex);
     pthread_mutex_unlock(&first->mutex);
 }

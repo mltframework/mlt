@@ -3,7 +3,7 @@
  * \brief Properties class definition
  * \see mlt_properties_s
  *
- * Copyright (C) 2003-2026 Meltytech, LLC
+ * Copyright (C) 2003-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -39,11 +39,14 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+
+extern MLT_NO_EXPORT void mlt_property_move(mlt_property self, mlt_property that);
 
 #define MAX_LOAD_LINE_SIZE 4096
 
@@ -111,7 +114,11 @@ int mlt_properties_init(mlt_properties self, void *child)
 
         // Increment the ref count
         ((property_list *) self->local)->ref_count = 1;
-        pthread_mutex_init(&((property_list *) self->local)->mutex, NULL);
+        pthread_mutexattr_t attr;
+        pthread_mutexattr_init(&attr);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&((property_list *) self->local)->mutex, &attr);
+        pthread_mutexattr_destroy(&attr);
     }
 
     // Check that initialisation was successful
@@ -153,15 +160,25 @@ int mlt_properties_set_lcnumeric(mlt_properties self, const char *locale)
 #if !defined(_WIN32)
     if (self && locale) {
         property_list *list = self->local;
+        mlt_properties_lock(self);
 
 #if defined(MLT_LOCALE_OBJECT)
-        if (list->locale)
-            freelocale(list->locale);
-        list->locale = newlocale(LC_NUMERIC_MASK, locale, (locale_t) 0);
+        mlt_locale_t replacement = newlocale(LC_NUMERIC_MASK, locale, (locale_t) 0);
 #else
-        free(list->locale);
-        list->locale = strdup(locale);
+        mlt_locale_t replacement = strdup(locale);
 #endif
+        if (replacement) {
+#if defined(MLT_LOCALE_OBJECT)
+            if (list->locale)
+                freelocale(list->locale);
+#else
+            free(list->locale);
+#endif
+            list->locale = replacement;
+        } else {
+            error = 1;
+        }
+        mlt_properties_unlock(self);
     } else
         error = 1;
 #endif // _WIN32
@@ -172,6 +189,9 @@ int mlt_properties_set_lcnumeric(mlt_properties self, const char *locale)
 /** Get the numeric locale for this properties object.
  *
  * Do not free the result.
+ * When the properties object is shared across threads, hold
+ * mlt_properties_lock() while obtaining and using the returned string. See
+ * mlt_properties_lock() for limitations.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \return the locale name if this properties has a specific locale it is using, NULL otherwise
@@ -186,6 +206,7 @@ const char *mlt_properties_get_lcnumeric(mlt_properties self)
 
 #if !defined(_WIN32)
     property_list *list = self->local;
+    mlt_properties_lock(self);
     if (list->locale) {
 #if defined(__GLIBC__)
         result = list->locale->__names[LC_NUMERIC];
@@ -203,6 +224,7 @@ const char *mlt_properties_get_lcnumeric(mlt_properties self)
         }
 #endif
     }
+    mlt_properties_unlock(self);
 #endif // _WIN32
     return result;
 }
@@ -304,21 +326,34 @@ int mlt_properties_preset(mlt_properties self, const char *name)
     } else {
         // Look for profile-specific preset before a generic one.
         const char *data = mlt_environment("MLT_PRESETS_PATH");
+        const char *profile = mlt_environment("MLT_PROFILE");
+        mlt_properties_lock(self);
         const char *type = mlt_properties_get(self, "mlt_type");
         const char *service = mlt_properties_get(self, "mlt_service");
-        const char *profile = mlt_environment("MLT_PROFILE");
         int error = 0;
 
         if (data && type && service) {
             char *path = malloc(5 + strlen(name) + strlen(data) + strlen(type) + strlen(service)
                                 + (profile ? strlen(profile) : 0));
-            sprintf(path, "%s/%s/%s/%s/%s", data, type, service, profile, name);
-            if (load_properties(self, path)) {
-                sprintf(path, "%s/%s/%s/%s", data, type, service, name);
-                error = load_properties(self, path);
+            char *generic_path = malloc(4 + strlen(name) + strlen(data) + strlen(type)
+                                        + strlen(service));
+            if (!path || !generic_path) {
+                mlt_properties_unlock(self);
+                free(path);
+                free(generic_path);
+                mlt_log_error(NULL, "Failed to allocate preset paths\n");
+                return 1;
             }
+            sprintf(path, "%s/%s/%s/%s/%s", data, type, service, profile, name);
+            sprintf(generic_path, "%s/%s/%s/%s", data, type, service, name);
+            mlt_properties_unlock(self);
+            if (load_properties(self, path)) {
+                error = load_properties(self, generic_path);
+            }
+            free(generic_path);
             free(path);
         } else {
+            mlt_properties_unlock(self);
             error = 1;
         }
         return error;
@@ -425,11 +460,19 @@ static inline void mlt_properties_do_mirror(mlt_properties self, const char *nam
 {
     if (!self)
         return;
+    mlt_properties_lock(self);
     property_list *list = self->local;
-    if (list->mirror != NULL) {
-        char *value = mlt_properties_get(self, name);
-        if (value != NULL)
-            mlt_properties_set_string(list->mirror, name, value);
+    mlt_properties mirror = list->mirror;
+    const char *value = mirror ? mlt_properties_get(self, name) : NULL;
+    char *copy = value ? strdup(value) : NULL;
+    int failed = value && !copy;
+    mlt_properties_unlock(self);
+    if (copy) {
+        if (mlt_properties_set_string(mirror, name, copy))
+            mlt_log_error(NULL, "Failed to set mirrored property %s\n", name);
+        free(copy);
+    } else if (failed) {
+        mlt_log_error(NULL, "Failed to copy mirrored property %s\n", name);
     }
 }
 
@@ -482,7 +525,10 @@ int mlt_properties_ref_count(mlt_properties self)
 {
     if (self != NULL) {
         property_list *list = self->local;
-        return list->ref_count;
+        mlt_properties_lock(self);
+        int result = list->ref_count;
+        mlt_properties_unlock(self);
+        return result;
     }
     return 0;
 }
@@ -521,7 +567,9 @@ void mlt_properties_mirror(mlt_properties self, mlt_properties that)
     if (!self)
         return;
     property_list *list = self->local;
+    mlt_properties_lock(self);
     list->mirror = that;
+    mlt_properties_unlock(self);
 }
 
 /** Copy all serializable properties to another properties list.
@@ -538,33 +586,95 @@ int mlt_properties_inherit(mlt_properties self, mlt_properties that)
         return 1;
 
     // Set "properties" first so preset overrides are reliable.
-    char *value = mlt_properties_get(that, "properties");
-    if (value)
-        mlt_properties_set_string(self, "properties", value);
-
     mlt_properties_lock(that);
-
-    int count = mlt_properties_count(that);
-    int i = 0;
-    for (i = 0; i < count; i++) {
-        char *name = mlt_properties_get_name(that, i);
-        if (name && strcmp("properties", name)) {
-            char *value = mlt_properties_get_value(that, i);
-            if (value != NULL) {
-                mlt_properties_set_string(self, name, value);
-            } else {
-                mlt_properties that_child_props = mlt_properties_get_properties_at(that, i);
-                if (that_child_props != NULL) {
-                    mlt_properties child_props = mlt_properties_new();
-                    mlt_properties_set_properties(self, name, child_props);
-                    mlt_properties_inherit(child_props, that_child_props);
-                }
-            }
-        }
+    const char *value = mlt_properties_get(that, "properties");
+    char *preset = value ? strdup(value) : NULL;
+    int error = value && !preset;
+    mlt_properties_unlock(that);
+    if (error)
+        return 1;
+    if (preset) {
+        error = mlt_properties_set_string(self, "properties", preset);
+        free(preset);
+        if (error)
+            return error;
     }
 
-    mlt_properties_unlock(that);
+    int count = mlt_properties_count(that);
+    for (int i = 0; i < count; i++) {
+        char *name_copy = NULL;
+        char *value_copy = NULL;
+        mlt_properties source_child = NULL;
+        mlt_properties_lock(that);
+        char *name = mlt_properties_get_name(that, i);
+        if (name && strcmp("properties", name)) {
+            name_copy = strdup(name);
+            value = mlt_properties_get_value(that, i);
+            if (value) {
+                value_copy = strdup(value);
+                error = !name_copy || !value_copy;
+            } else {
+                source_child = mlt_properties_get_properties_at(that, i);
+                if (source_child)
+                    mlt_properties_inc_ref(source_child);
+                error = !name_copy;
+            }
+        }
+        mlt_properties_unlock(that);
+        if (!error && value_copy) {
+            error = mlt_properties_set_string(self, name_copy, value_copy);
+        } else if (!error && source_child) {
+            mlt_properties child = mlt_properties_new();
+            if (child) {
+                error = mlt_properties_set_properties(self, name_copy, child);
+                if (!error)
+                    error = mlt_properties_inherit(child, source_child);
+                mlt_properties_close(child);
+            } else {
+                error = 1;
+            }
+        }
+        free(name_copy);
+        free(value_copy);
+        mlt_properties_close(source_child);
+        if (error)
+            return error;
+    }
 
+    return 0;
+}
+
+static int copy_matching_properties(mlt_properties self,
+                                    mlt_properties that,
+                                    const char *prefix,
+                                    int strip_prefix)
+{
+    if (!self || !that || !prefix)
+        return 1;
+    int count = mlt_properties_count(that);
+    size_t length = strlen(prefix);
+    for (int i = 0; i < count; i++) {
+        char *name_copy = NULL;
+        char *value_copy = NULL;
+        int error = 0;
+        mlt_properties_lock(that);
+        char *name = mlt_properties_get_name(that, i);
+        if (name && !strncmp(name, prefix, length)) {
+            char *value = mlt_properties_get_value(that, i);
+            if (value) {
+                name_copy = strdup(name + (strip_prefix ? length : 0));
+                value_copy = strdup(value);
+                error = !name_copy || !value_copy;
+            }
+        }
+        mlt_properties_unlock(that);
+        if (!error && name_copy)
+            error = mlt_properties_set_string(self, name_copy, value_copy);
+        free(name_copy);
+        free(value_copy);
+        if (error)
+            return 1;
+    }
     return 0;
 }
 
@@ -579,20 +689,7 @@ int mlt_properties_inherit(mlt_properties self, mlt_properties that)
 
 int mlt_properties_copy(mlt_properties self, mlt_properties that, const char *prefix)
 {
-    if (!self || !that)
-        return 1;
-    int count = mlt_properties_count(that);
-    int length = strlen(prefix);
-    int i = 0;
-    for (i = 0; i < count; i++) {
-        char *name = mlt_properties_get_name(that, i);
-        if (!strncmp(name, prefix, length)) {
-            char *value = mlt_properties_get_value(that, i);
-            if (value != NULL)
-                mlt_properties_set_string(self, name, value);
-        }
-    }
-    return 0;
+    return copy_matching_properties(self, that, prefix, 0);
 }
 
 /** Pass all serializable properties that match a prefix to another properties object
@@ -609,20 +706,7 @@ int mlt_properties_copy(mlt_properties self, mlt_properties that, const char *pr
 
 int mlt_properties_pass(mlt_properties self, mlt_properties that, const char *prefix)
 {
-    if (!self || !that)
-        return 1;
-    int count = mlt_properties_count(that);
-    int length = strlen(prefix);
-    int i = 0;
-    for (i = 0; i < count; i++) {
-        char *name = mlt_properties_get_name(that, i);
-        if (!strncmp(name, prefix, length)) {
-            char *value = mlt_properties_get_value(that, i);
-            if (value != NULL)
-                mlt_properties_set_string(self, name + length, value);
-        }
-    }
-    return 0;
+    return copy_matching_properties(self, that, prefix, 1);
 }
 
 /** Locate a property by name.
@@ -745,6 +829,9 @@ static mlt_property mlt_properties_add(mlt_properties self, const char *name)
 
 static mlt_property mlt_properties_fetch(mlt_properties self, const char *name)
 {
+    if (!self || !name)
+        return NULL;
+    mlt_properties_lock(self);
     // Try to find an existing property first
     mlt_property property = mlt_properties_find(self, name);
 
@@ -752,6 +839,7 @@ static mlt_property mlt_properties_fetch(mlt_properties self, const char *name)
     if (property == NULL)
         property = mlt_properties_add(self, name);
 
+    mlt_properties_unlock(self);
     // Return the property
     return property;
 }
@@ -773,13 +861,38 @@ static void fire_property_changed(mlt_properties self, const char *name)
 
 void mlt_properties_pass_property(mlt_properties self, mlt_properties that, const char *name)
 {
-    // Make sure the source property isn't null.
-    mlt_property that_prop = mlt_properties_find(that, name);
-    if (that_prop == NULL)
+    if (!self || !that || !name)
         return;
 
-    mlt_property_pass(mlt_properties_fetch(self, name), that_prop);
-    fire_property_changed(self, name);
+    mlt_properties_lock(that);
+    mlt_property that_prop = mlt_properties_find(that, name);
+    int found = that_prop != NULL;
+    mlt_property snapshot = found && self != that ? mlt_property_init() : NULL;
+    if (snapshot)
+        mlt_property_pass(snapshot, that_prop);
+    mlt_properties_unlock(that);
+
+    if (!found)
+        return;
+    if (self == that) {
+        fire_property_changed(self, name);
+        return;
+    }
+    if (!snapshot) {
+        mlt_log_error(NULL, "Failed to copy property %s\n", name);
+        return;
+    }
+
+    mlt_properties_lock(self);
+    mlt_property property = mlt_properties_fetch(self, name);
+    if (property)
+        mlt_property_move(property, snapshot);
+    else
+        mlt_log(NULL, MLT_LOG_FATAL, "Whoops - %s not found (should never occur)\n", name);
+    mlt_properties_unlock(self);
+    mlt_property_close(snapshot);
+    if (property)
+        fire_property_changed(self, name);
 }
 
 /** Copy all properties specified in a comma-separated list to another properties list.
@@ -878,7 +991,9 @@ int mlt_properties_set(mlt_properties self, const char *name, const char *value)
     if (property == NULL) {
         mlt_log(NULL, MLT_LOG_FATAL, "Whoops - %s not found (should never occur)\n", name);
     } else if (value == NULL) {
+        mlt_properties_lock(self);
         error = mlt_property_set_string(property, value);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     } else if (value[0] == '@' && is_valid_expression(self, &value[1])) {
         double total = 0;
@@ -886,6 +1001,7 @@ int mlt_properties_set(mlt_properties self, const char *name, const char *value)
         char id[255];
         char op = '+';
 
+        mlt_properties_lock(self);
         value++;
 
         while (*value != '\0') {
@@ -931,9 +1047,12 @@ int mlt_properties_set(mlt_properties self, const char *name, const char *value)
         }
 
         error = mlt_property_set_double(property, total);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     } else {
+        mlt_properties_lock(self);
         error = mlt_property_set_string(property, value);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
         if (!strcmp(name, "properties"))
             mlt_properties_preset(self, value);
@@ -991,10 +1110,14 @@ int mlt_properties_set_string(mlt_properties self, const char *name, const char 
     if (property == NULL) {
         mlt_log(NULL, MLT_LOG_FATAL, "Whoops - %s not found (should never occur)\n", name);
     } else if (value == NULL) {
+        mlt_properties_lock(self);
         error = mlt_property_set_string(property, value);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     } else {
+        mlt_properties_lock(self);
         error = mlt_property_set_string(property, value);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
         if (!strcmp(name, "properties"))
             mlt_properties_preset(self, value);
@@ -1009,6 +1132,9 @@ int mlt_properties_set_string(mlt_properties self, const char *name, const char 
  *
  * Do not free the returned string. It's lifetime is controlled by the property
  * and this properties object.
+ * When the properties object is shared across threads, hold
+ * mlt_properties_lock() while obtaining and using the returned string. See
+ * mlt_properties_lock() for limitations.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \param name the property to get
@@ -1018,17 +1144,22 @@ int mlt_properties_set_string(mlt_properties self, const char *name, const char 
 char *mlt_properties_get(mlt_properties self, const char *name)
 {
     char *result = NULL;
+    mlt_properties_lock(self);
     mlt_property value = mlt_properties_find(self, name);
     if (value) {
         property_list *list = self->local;
         result = mlt_property_get_string_l(value, list->locale);
     }
+    mlt_properties_unlock(self);
     return result;
 }
 
 /** Get a property name by index.
  *
  * Do not free the returned string.
+ * When the properties object is shared across threads, hold
+ * mlt_properties_lock() while obtaining and using the returned string. See
+ * mlt_properties_lock() for limitations.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \param index the numeric index of the property
@@ -1040,14 +1171,20 @@ char *mlt_properties_get_name(mlt_properties self, int index)
     if (!self)
         return NULL;
     property_list *list = self->local;
+    mlt_properties_lock(self);
+    char *result = NULL;
     if (index >= 0 && index < list->count)
-        return list->name[index];
-    return NULL;
+        result = list->name[index];
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Get a property's string value by index (with time format).
  *
  * Do not free the returned string.
+ * When the properties object is shared across threads, hold
+ * mlt_properties_lock() while obtaining and using the returned string. See
+ * mlt_properties_lock() for limitations.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \param index the numeric index of the property
@@ -1060,14 +1197,20 @@ char *mlt_properties_get_value_tf(mlt_properties self, int index, mlt_time_forma
     if (!self)
         return NULL;
     property_list *list = self->local;
+    mlt_properties_lock(self);
+    char *result = NULL;
     if (index >= 0 && index < list->count)
-        return mlt_property_get_string_l_tf(list->value[index], list->locale, time_format);
-    return NULL;
+        result = mlt_property_get_string_l_tf(list->value[index], list->locale, time_format);
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Get a property's string value by index.
  *
  * Do not free the returned string.
+ * When the properties object is shared across threads, hold
+ * mlt_properties_lock() while obtaining and using the returned string. See
+ * mlt_properties_lock() for limitations.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \param index the numeric index of the property
@@ -1083,6 +1226,10 @@ char *mlt_properties_get_value(mlt_properties self, int index)
  *
  * Do not free the returned pointer if you supplied a destructor function when you
  * set this property.
+ * When the properties object is shared across threads, hold
+ * mlt_properties_lock() while obtaining and using the pointer. The lock does
+ * not protect data managed independently of the properties object. See
+ * mlt_properties_lock() for limitations.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \param index the numeric index of the property
@@ -1094,9 +1241,12 @@ void *mlt_properties_get_data_at(mlt_properties self, int index, int *size)
     if (!self)
         return NULL;
     property_list *list = self->local;
+    mlt_properties_lock(self);
+    void *result = NULL;
     if (index >= 0 && index < list->count)
-        return mlt_property_get_data(list->value[index], size);
-    return NULL;
+        result = mlt_property_get_data(list->value[index], size);
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Return the number of items in the list.
@@ -1111,7 +1261,10 @@ int mlt_properties_count(mlt_properties self)
     if (!self)
         return -1;
     property_list *list = self->local;
-    return list->count;
+    mlt_properties_lock(self);
+    int result = list->count;
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Set a value by parsing a name=value string.
@@ -1165,6 +1318,7 @@ int mlt_properties_parse(mlt_properties self, const char *namevalue)
 int mlt_properties_get_int(mlt_properties self, const char *name)
 {
     int result = 0;
+    mlt_properties_lock(self);
     mlt_property value = mlt_properties_find(self, name);
     if (value) {
         mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
@@ -1172,6 +1326,7 @@ int mlt_properties_get_int(mlt_properties self, const char *name)
         property_list *list = self->local;
         result = mlt_property_get_int(value, fps, list->locale);
     }
+    mlt_properties_unlock(self);
     return result;
 }
 
@@ -1196,7 +1351,9 @@ int mlt_properties_set_int(mlt_properties self, const char *name, int value)
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         error = mlt_property_set_int(property, value);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -1215,8 +1372,11 @@ int mlt_properties_set_int(mlt_properties self, const char *name, int value)
 
 int64_t mlt_properties_get_int64(mlt_properties self, const char *name)
 {
+    mlt_properties_lock(self);
     mlt_property value = mlt_properties_find(self, name);
-    return value == NULL ? 0 : mlt_property_get_int64(value);
+    int64_t result = value == NULL ? 0 : mlt_property_get_int64(value);
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Set a property to a 64-bit integer value.
@@ -1240,7 +1400,9 @@ int mlt_properties_set_int64(mlt_properties self, const char *name, int64_t valu
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         error = mlt_property_set_int64(property, value);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -1260,6 +1422,7 @@ int mlt_properties_set_int64(mlt_properties self, const char *name, int64_t valu
 double mlt_properties_get_double(mlt_properties self, const char *name)
 {
     double result = 0;
+    mlt_properties_lock(self);
     mlt_property value = mlt_properties_find(self, name);
     if (value) {
         mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
@@ -1267,6 +1430,7 @@ double mlt_properties_get_double(mlt_properties self, const char *name)
         property_list *list = self->local;
         result = mlt_property_get_double(value, fps, list->locale);
     }
+    mlt_properties_unlock(self);
     return result;
 }
 
@@ -1291,7 +1455,9 @@ int mlt_properties_set_double(mlt_properties self, const char *name, double valu
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         error = mlt_property_set_double(property, value);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -1311,6 +1477,7 @@ int mlt_properties_set_double(mlt_properties self, const char *name, double valu
 mlt_position mlt_properties_get_position(mlt_properties self, const char *name)
 {
     mlt_position result = 0;
+    mlt_properties_lock(self);
     mlt_property value = mlt_properties_find(self, name);
     if (value) {
         mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
@@ -1318,6 +1485,7 @@ mlt_position mlt_properties_get_position(mlt_properties self, const char *name)
         property_list *list = self->local;
         result = mlt_property_get_position(value, fps, list->locale);
     }
+    mlt_properties_unlock(self);
     return result;
 }
 
@@ -1342,7 +1510,9 @@ int mlt_properties_set_position(mlt_properties self, const char *name, mlt_posit
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         error = mlt_property_set_position(property, value);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -1355,6 +1525,10 @@ int mlt_properties_set_position(mlt_properties self, const char *name, mlt_posit
  *
  * Do not free the returned pointer if you supplied a destructor function
  * when you set this property.
+ * When the properties object is shared across threads, hold
+ * mlt_properties_lock() while obtaining and using the pointer. The lock does
+ * not protect data managed independently of the properties object. See
+ * mlt_properties_lock() for limitations.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \param name the property to get
@@ -1395,8 +1569,11 @@ int mlt_properties_set_data(mlt_properties self,
     mlt_property property = mlt_properties_fetch(self, name);
 
     // Set it if not NULL
-    if (property != NULL)
+    if (property != NULL) {
+        mlt_properties_lock(self);
         error = mlt_property_set_data(property, value, length, destroy, serialise);
+        mlt_properties_unlock(self);
+    }
 
     fire_property_changed(self, name);
 
@@ -1461,10 +1638,13 @@ void mlt_properties_dump(mlt_properties self, FILE *output)
     if (!self || !output)
         return;
     property_list *list = self->local;
-    int i = 0;
-    for (i = 0; i < list->count; i++)
-        if (mlt_properties_get(self, list->name[i]) != NULL)
-            fprintf(output, "%s=%s\n", list->name[i], mlt_properties_get(self, list->name[i]));
+    mlt_properties_lock(self);
+    for (int i = 0; i < list->count; i++) {
+        char *value = mlt_properties_get(self, list->name[i]);
+        if (value)
+            fprintf(output, "%s=%s\n", list->name[i], value);
+    }
+    mlt_properties_unlock(self);
 }
 
 /** Output the properties to a file handle.
@@ -1485,10 +1665,12 @@ void mlt_properties_debug(mlt_properties self, const char *title, FILE *output)
     if (self != NULL) {
         property_list *list = self->local;
         int i = 0;
+        mlt_properties_lock(self);
         fprintf(output, "[ ref=%d", list->ref_count);
-        for (i = 0; i < list->count; i++)
-            if (mlt_properties_get(self, list->name[i]) != NULL)
-                fprintf(output, ", %s=%s", list->name[i], mlt_properties_get(self, list->name[i]));
+        for (i = 0; i < list->count; i++) {
+            char *value = mlt_properties_get(self, list->name[i]);
+            if (value)
+                fprintf(output, ", %s=%s", list->name[i], value);
             else if (mlt_properties_get_data(self, list->name[i], NULL) != NULL)
                 fprintf(output,
                         ", %s=%p",
@@ -1499,7 +1681,9 @@ void mlt_properties_debug(mlt_properties self, const char *title, FILE *output)
                         ", %s=%p",
                         list->name[i],
                         mlt_properties_get_properties(self, list->name[i]));
+        }
         fprintf(output, " ]");
+        mlt_properties_unlock(self);
     }
     fprintf(output, "\n");
 }
@@ -1697,12 +1881,18 @@ void mlt_properties_close(mlt_properties self)
 
 int mlt_properties_is_sequence(mlt_properties properties)
 {
+    int result = 1;
     int i;
+    mlt_properties_lock(properties);
     int n = mlt_properties_count(properties);
-    for (i = 0; i < n; i++)
-        if (!isdigit(mlt_properties_get_name(properties, i)[0]))
-            return 0;
-    return 1;
+    for (i = 0; i < n; i++) {
+        if (!isdigit(mlt_properties_get_name(properties, i)[0])) {
+            result = 0;
+            break;
+        }
+    }
+    mlt_properties_unlock(properties);
+    return result;
 }
 
 /** \brief YAML Tiny Parser context structure
@@ -2401,19 +2591,41 @@ char *mlt_properties_serialise_yaml(mlt_properties self)
 {
     if (!self)
         return NULL;
+    mlt_properties_lock(self);
     const char *lc_numeric = mlt_properties_get_lcnumeric(self);
+    char *saved_locale = lc_numeric ? strdup(lc_numeric) : NULL;
+    if (lc_numeric && !saved_locale) {
+        mlt_properties_unlock(self);
+        return NULL;
+    }
     strbuf b = strbuf_new();
     strbuf_printf(b, "---\n");
     mlt_properties_set_lcnumeric(self, "C");
     serialise_yaml(self, b, 0, 0);
-    mlt_properties_set_lcnumeric(self, lc_numeric);
+    mlt_properties_set_lcnumeric(self, saved_locale);
+    free(saved_locale);
     strbuf_printf(b, "...\n");
     char *ret = b->string;
     strbuf_close(b);
+    mlt_properties_unlock(self);
     return ret;
 }
 
-/** Protect a properties list against concurrent access.
+/** Protect a properties object and its values against concurrent access.
+ *
+ * This lock is recursive. Hold it while obtaining and using borrowed strings,
+ * names, data, nested properties, or animations. All direct access to a
+ * property-backed animation must use this lock, including reads.
+ *
+ * Keep the properties object alive until after the matching unlock. A call on
+ * the same thread may still invalidate a borrowed value, for example by
+ * replacing a property or regenerating a cached string. This lock does not
+ * protect objects accessed or destroyed independently of these properties,
+ * nor does it lock a nested properties object.
+ *
+ * Avoid holding multiple properties locks or invoking callbacks while holding
+ * a lock unless the application provides a consistent lock order. Property
+ * setters can invoke callbacks synchronously.
  *
  * \public \memberof mlt_properties_s
  * \param self a properties list
@@ -2425,7 +2637,7 @@ void mlt_properties_lock(mlt_properties self)
         pthread_mutex_lock(&((property_list *) (self->local))->mutex);
 }
 
-/** End protecting a properties list against concurrent access.
+/** Release a properties lock acquired by the calling thread.
  *
  * \public \memberof mlt_properties_s
  * \param self a properties list
@@ -2455,8 +2667,11 @@ void mlt_properties_clear(mlt_properties self, const char *name)
     mlt_property property = mlt_properties_fetch(self, name);
 
     // Set it if not NULL
-    if (property)
+    if (property) {
+        mlt_properties_lock(self);
         mlt_property_clear(property);
+        mlt_properties_unlock(self);
+    }
 
     fire_property_changed(self, name);
 }
@@ -2483,6 +2698,9 @@ int mlt_properties_exists(mlt_properties self, const char *name)
 /** Get a time string associated to the name.
  *
  * Do not free the returned string. It's lifetime is controlled by the property.
+ * When the properties object is shared across threads, hold
+ * mlt_properties_lock() while obtaining and using the returned string. See
+ * mlt_properties_lock() for limitations.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \param name the property to get
@@ -2492,19 +2710,26 @@ int mlt_properties_exists(mlt_properties self, const char *name)
 
 char *mlt_properties_get_time(mlt_properties self, const char *name, mlt_time_format format)
 {
+    char *result = NULL;
+    mlt_properties_lock(self);
     mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
     if (profile) {
         double fps = mlt_profile_fps(profile);
         mlt_property value = mlt_properties_find(self, name);
         property_list *list = self->local;
-        return value == NULL ? NULL : mlt_property_get_time(value, format, fps, list->locale);
+        result = value == NULL ? NULL : mlt_property_get_time(value, format, fps, list->locale);
     }
-    return NULL;
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Convert a frame count to a time string.
  *
  * Do not free the returned string. It's lifetime is controlled by the property.
+ * When the properties object is shared across threads, hold
+ * mlt_properties_lock() while obtaining and using the returned string. Another
+ * call to this function can invalidate the string even on the same thread. See
+ * mlt_properties_lock() for limitations.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \param frames the frame count to convert
@@ -2515,8 +2740,11 @@ char *mlt_properties_get_time(mlt_properties self, const char *name, mlt_time_fo
 char *mlt_properties_frames_to_time(mlt_properties self, mlt_position frames, mlt_time_format format)
 {
     const char *name = "_mlt_properties_time";
+    mlt_properties_lock(self);
     mlt_properties_set_position(self, name, frames);
-    return mlt_properties_get_time(self, name, format);
+    char *result = mlt_properties_get_time(self, name, format);
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Convert a time string to a frame count.
@@ -2530,8 +2758,11 @@ char *mlt_properties_frames_to_time(mlt_properties self, mlt_position frames, ml
 mlt_position mlt_properties_time_to_frames(mlt_properties self, const char *time)
 {
     const char *name = "_mlt_properties_time";
+    mlt_properties_lock(self);
     mlt_properties_set_string(self, name, time);
-    return mlt_properties_get_position(self, name);
+    mlt_position result = mlt_properties_get_position(self, name);
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Set a property to an integer value by color.
@@ -2555,7 +2786,9 @@ int mlt_properties_set_color(mlt_properties self, const char *name, mlt_color co
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         error = mlt_property_set_color(property, color);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -2577,6 +2810,7 @@ int mlt_properties_set_color(mlt_properties self, const char *name, mlt_color co
 
 mlt_color mlt_properties_get_color(mlt_properties self, const char *name)
 {
+    mlt_properties_lock(self);
     mlt_property value = mlt_properties_find(self, name);
     mlt_color result = {0xff, 0xff, 0xff, 0xff};
     if (value) {
@@ -2585,6 +2819,7 @@ mlt_color mlt_properties_get_color(mlt_properties self, const char *name)
         property_list *list = self->local;
         result = mlt_property_get_color(value, fps, list->locale);
     }
+    mlt_properties_unlock(self);
     return result;
 }
 
@@ -2618,6 +2853,7 @@ extern int mlt_properties_anim_set_color(mlt_properties self,
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
         double fps = mlt_profile_fps(profile);
         property_list *list = self->local;
@@ -2628,6 +2864,7 @@ extern int mlt_properties_anim_set_color(mlt_properties self,
                                             position,
                                             length,
                                             keyframe_type);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -2652,19 +2889,26 @@ mlt_color mlt_properties_anim_get_color(mlt_properties self,
                                         int position,
                                         int length)
 {
+    mlt_properties_lock(self);
     mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
     double fps = mlt_profile_fps(profile);
     property_list *list = self->local;
     mlt_property value = mlt_properties_find(self, name);
     mlt_color color = {0xff, 0xff, 0xff, 0xff};
-    return value == NULL ? color
-                         : mlt_property_anim_get_color(value, fps, list->locale, position, length);
+    if (value)
+        color = mlt_property_anim_get_color(value, fps, list->locale, position, length);
+    mlt_properties_unlock(self);
+    return color;
 }
 
 /** Get a string value by name at a frame position.
  *
  * Do not free the returned string. It's lifetime is controlled by the property
  * and this properties object.
+ * When the properties object is shared across threads, hold
+ * mlt_properties_lock() while obtaining and using the returned string. See
+ * mlt_properties_lock() for limitations.
+ *
  * Enclose a string property value in double quotation marks to prevent
  * mlt_properties_anim_get() from interpreting the string as animation. The
  * double-quotes are removed when retrieved through mlt_properties_anim_get().
@@ -2682,12 +2926,16 @@ mlt_color mlt_properties_anim_get_color(mlt_properties self,
 
 char *mlt_properties_anim_get(mlt_properties self, const char *name, int position, int length)
 {
+    mlt_properties_lock(self);
     mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
     double fps = mlt_profile_fps(profile);
     mlt_property value = mlt_properties_find(self, name);
     property_list *list = self->local;
-    return value == NULL ? NULL
-                         : mlt_property_anim_get_string(value, fps, list->locale, position, length);
+    char *result = value == NULL
+                       ? NULL
+                       : mlt_property_anim_get_string(value, fps, list->locale, position, length);
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Set a property to a string at a frame position.
@@ -2718,10 +2966,12 @@ int mlt_properties_anim_set(
 
     // Set it if not NULL
     if (property) {
+        mlt_properties_lock(self);
         mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
         double fps = mlt_profile_fps(profile);
         property_list *list = self->local;
         error = mlt_property_anim_set_string(property, value, fps, list->locale, position, length);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -2743,12 +2993,16 @@ int mlt_properties_anim_set(
 
 int mlt_properties_anim_get_int(mlt_properties self, const char *name, int position, int length)
 {
+    mlt_properties_lock(self);
     mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
     double fps = mlt_profile_fps(profile);
     property_list *list = self->local;
     mlt_property value = mlt_properties_find(self, name);
-    return value == NULL ? 0
-                         : mlt_property_anim_get_int(value, fps, list->locale, position, length);
+    int result = value == NULL
+                     ? 0
+                     : mlt_property_anim_get_int(value, fps, list->locale, position, length);
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Set a property to an integer value at a frame position.
@@ -2781,6 +3035,7 @@ int mlt_properties_anim_set_int(mlt_properties self,
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
         double fps = mlt_profile_fps(profile);
         property_list *list = self->local;
@@ -2791,6 +3046,7 @@ int mlt_properties_anim_set_int(mlt_properties self,
                                           position,
                                           length,
                                           keyframe_type);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -2815,12 +3071,16 @@ double mlt_properties_anim_get_double(mlt_properties self,
                                       int position,
                                       int length)
 {
+    mlt_properties_lock(self);
     mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
     double fps = mlt_profile_fps(profile);
     property_list *list = self->local;
     mlt_property value = mlt_properties_find(self, name);
-    return value == NULL ? 0.0
-                         : mlt_property_anim_get_double(value, fps, list->locale, position, length);
+    double result = value == NULL
+                        ? 0.0
+                        : mlt_property_anim_get_double(value, fps, list->locale, position, length);
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Set a property to a real number at a frame position.
@@ -2853,6 +3113,7 @@ int mlt_properties_anim_set_double(mlt_properties self,
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
         double fps = mlt_profile_fps(profile);
         property_list *list = self->local;
@@ -2863,6 +3124,7 @@ int mlt_properties_anim_set_double(mlt_properties self,
                                              position,
                                              length,
                                              keyframe_type);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -2872,6 +3134,10 @@ int mlt_properties_anim_set_double(mlt_properties self,
 }
 
 /** Get the animation associated to the name.
+ *
+ * The result is borrowed. When the properties object is shared across threads,
+ * hold mlt_properties_lock() while obtaining and using it, including for
+ * direct animation reads. See mlt_properties_lock() for limitations.
  *
  * \public \memberof mlt_properties_s
  * \param self a properties list
@@ -2906,7 +3172,9 @@ extern int mlt_properties_set_rect(mlt_properties self, const char *name, mlt_re
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         error = mlt_property_set_rect(property, value);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -2925,10 +3193,14 @@ extern int mlt_properties_set_rect(mlt_properties self, const char *name, mlt_re
 
 extern mlt_rect mlt_properties_get_rect(mlt_properties self, const char *name)
 {
+    mlt_properties_lock(self);
     property_list *list = self->local;
     mlt_property value = mlt_properties_find(self, name);
     mlt_rect rect = {DBL_MIN, DBL_MIN, DBL_MIN, DBL_MIN, DBL_MIN};
-    return value == NULL ? rect : mlt_property_get_rect(value, list->locale);
+    if (value)
+        rect = mlt_property_get_rect(value, list->locale);
+    mlt_properties_unlock(self);
+    return rect;
 }
 
 /** Set a property to a rectangle value at a frame position.
@@ -2961,6 +3233,7 @@ extern int mlt_properties_anim_set_rect(mlt_properties self,
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
         double fps = mlt_profile_fps(profile);
         property_list *list = self->local;
@@ -2971,6 +3244,7 @@ extern int mlt_properties_anim_set_rect(mlt_properties self,
                                            position,
                                            length,
                                            keyframe_type);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -2995,13 +3269,16 @@ extern mlt_rect mlt_properties_anim_get_rect(mlt_properties self,
                                              int position,
                                              int length)
 {
+    mlt_properties_lock(self);
     mlt_profile profile = mlt_properties_get_data(self, "_profile", NULL);
     double fps = mlt_profile_fps(profile);
     property_list *list = self->local;
     mlt_property value = mlt_properties_find(self, name);
     mlt_rect rect = {DBL_MIN, DBL_MIN, DBL_MIN, DBL_MIN, DBL_MIN};
-    return value == NULL ? rect
-                         : mlt_property_anim_get_rect(value, fps, list->locale, position, length);
+    if (value)
+        rect = mlt_property_anim_get_rect(value, fps, list->locale, position, length);
+    mlt_properties_unlock(self);
+    return rect;
 }
 
 #ifndef _WIN32
@@ -3026,7 +3303,12 @@ int mlt_properties_from_utf8(mlt_properties properties, const char *name_from, c
     // This was largely chosen to prevent adding a libiconv dependency to the framework per policy.
     // However, for file open operations on Windows, especially when processing XML, a text codec
     // dependency is hardly avoidable.
-    return mlt_properties_set_string(properties, name_to, mlt_properties_get(properties, name_from));
+    mlt_properties_lock(properties);
+    int result = mlt_properties_set_string(properties,
+                                           name_to,
+                                           mlt_properties_get(properties, name_from));
+    mlt_properties_unlock(properties);
+    return result;
 }
 
 #endif
@@ -3052,7 +3334,9 @@ int mlt_properties_set_properties(mlt_properties self, const char *name, mlt_pro
 
     // Set it if not NULL
     if (property != NULL) {
+        mlt_properties_lock(self);
         error = mlt_property_set_properties(property, properties);
+        mlt_properties_unlock(self);
         mlt_properties_do_mirror(self, name);
     }
 
@@ -3063,6 +3347,13 @@ int mlt_properties_set_properties(mlt_properties self, const char *name, mlt_pro
 
 /** Get a nested properties object by name.
  *
+ * The result is borrowed. When the parent properties object is shared across
+ * threads, hold mlt_properties_lock() on the parent while obtaining and using
+ * it or acquiring a reference. A reference acquired with mlt_properties_inc_ref()
+ * permits use after unlocking the parent and must be released with
+ * mlt_properties_close(). The parent lock does not protect the nested properties
+ * object's contents. See mlt_properties_lock() for limitations, including lock
+ * ordering.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \param name the property to get
@@ -3077,6 +3368,13 @@ mlt_properties mlt_properties_get_properties(mlt_properties self, const char *na
 
 /** Get a nested properties object by index.
  *
+ * The result is borrowed. When the parent properties object is shared across
+ * threads, hold mlt_properties_lock() on the parent while obtaining and using
+ * it or acquiring a reference. A reference acquired with mlt_properties_inc_ref()
+ * permits use after unlocking the parent and must be released with
+ * mlt_properties_close(). The parent lock does not protect the nested properties
+ * object's contents. See mlt_properties_lock() for limitations, including lock
+ * ordering.
  * \public \memberof mlt_properties_s
  * \param self a properties list
  * \param index the 0-based index value of the list item
@@ -3088,9 +3386,12 @@ mlt_properties mlt_properties_get_properties_at(mlt_properties self, int index)
     if (!self)
         return NULL;
     property_list *list = self->local;
+    mlt_properties_lock(self);
+    mlt_properties result = NULL;
     if (index >= 0 && index < list->count)
-        return mlt_property_get_properties(list->value[index]);
-    return NULL;
+        result = mlt_property_get_properties(list->value[index]);
+    mlt_properties_unlock(self);
+    return result;
 }
 
 /** Check if a property is animated.

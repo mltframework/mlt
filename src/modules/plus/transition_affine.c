@@ -1,6 +1,6 @@
 /*
  * transition_affine.c -- affine transformations
- * Copyright (C) 2003-2026 Meltytech, LLC
+ * Copyright (C) 2003-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -52,6 +52,7 @@ static mlt_position repeat_position(mlt_properties properties,
                                     mlt_position position,
                                     int length)
 {
+    mlt_properties_lock(properties);
     // Make mlt_properties parse and refresh animation.
     mlt_properties_anim_get_double(properties, name, position, length);
     mlt_animation animation = mlt_properties_get_animation(properties, name);
@@ -67,6 +68,7 @@ static mlt_position repeat_position(mlt_properties properties,
                 position = anim_length - position;
         }
     }
+    mlt_properties_unlock(properties);
     return position;
 }
 
@@ -76,12 +78,15 @@ static double anim_get_angle(mlt_properties properties,
                              mlt_position length)
 {
     double result = 0.0;
+    mlt_properties_lock(properties);
     if (mlt_properties_get(properties, name)) {
         position = repeat_position(properties, name, position, length);
         result = mlt_properties_anim_get_double(properties, name, position, length);
-        if (strchr(mlt_properties_get(properties, name), '%'))
+        const char *value = mlt_properties_get(properties, name);
+        if (value && strchr(value, '%'))
             result *= 360;
     }
+    mlt_properties_unlock(properties);
     return result;
 }
 
@@ -511,6 +516,7 @@ static int transition_get_image(mlt_frame a_frame,
 
     mlt_service_lock(MLT_TRANSITION_SERVICE(transition));
 
+    mlt_properties_lock(properties);
     if (mlt_properties_get(properties, "rect")) {
         // Determine length and obtain cycle
         double cycle = mlt_properties_get_double(properties, "cycle");
@@ -523,8 +529,8 @@ static int transition_get_image(mlt_frame a_frame,
 
         mlt_position anim_pos = repeat_position(properties, "rect", position, length);
         result = mlt_properties_anim_get_rect(properties, "rect", anim_pos, length);
-        if (mlt_properties_get(properties, "rect")
-            && strchr(mlt_properties_get(properties, "rect"), '%')) {
+        const char *rect = mlt_properties_get(properties, "rect");
+        if (rect && strchr(rect, '%')) {
             result.x *= normalized_width;
             result.y *= normalized_height;
             result.w *= normalized_width;
@@ -532,6 +538,7 @@ static int transition_get_image(mlt_frame a_frame,
         }
         result.o = (result.o == DBL_MIN) ? 1.0 : MIN(result.o, 1.0);
     }
+    mlt_properties_unlock(properties);
 
     int threads = mlt_properties_get_int(properties, "threads");
     threads = CLAMP(threads, 0, mlt_slices_count_normal());
@@ -660,6 +667,7 @@ static int transition_get_image(mlt_frame a_frame,
                                    .format = *format};
 
         // Recalculate vars if alignment supplied.
+        mlt_properties_lock(properties);
         if (mlt_properties_get(properties, "halign") || mlt_properties_get(properties, "valign")) {
             double halign = alignment_parse(mlt_properties_get(properties, "halign"));
             double valign = alignment_parse(mlt_properties_get(properties, "valign"));
@@ -668,6 +676,7 @@ static int transition_get_image(mlt_frame a_frame,
             desc.lower_x = -(result.x + geometry_w * halign / 2.0f);
             desc.lower_y = -(result.y + geometry_h * valign / 2.0f);
         }
+        mlt_properties_unlock(properties);
 
         affine_init(desc.affine.matrix);
 
@@ -712,11 +721,8 @@ static int transition_get_image(mlt_frame a_frame,
             affine_scale(desc.affine.matrix, scale_x, scale_y);
         }
 
-        char *interps = mlt_properties_get(a_props, "consumer.rescale");
-        // Copy in case string is changed.
-        if (interps)
-            interps = strdup(interps);
-
+        mlt_properties_lock(a_props);
+        const char *interps = mlt_properties_get(a_props, "consumer.rescale");
         // Set the interpolation function
         if (interps == NULL || strcmp(interps, "nearest") == 0 || strcmp(interps, "neighbor") == 0
             || strcmp(interps, "tiles") == 0 || strcmp(interps, "fast_bilinear") == 0) {
@@ -737,7 +743,7 @@ static int transition_get_image(mlt_frame a_frame,
             // uses ceilf. Values should be > -1 and <= max.
             desc.minima -= 1;
         }
-        free(interps);
+        mlt_properties_unlock(a_props);
 
         // Do the transform with interpolation
         if (threads == 1)

@@ -2,7 +2,7 @@
  * \file win32.c
  * \brief Miscellaneous utility functions for Windows.
  *
- * Copyright (C) 2003-2025 Meltytech, LLC
+ * Copyright (C) 2003-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -134,7 +134,8 @@ int mlt_properties_from_utf8( mlt_properties properties, const char *prop_name, 
 	int result = -1;
 	UINT codepage = GetACP();
 
-	if ( codepage > 0 ) {
+    mlt_properties_lock(properties);
+    if ( codepage > 0 ) {
 		// numeric code page
 		char codepage_str[10];
         int n = snprintf(codepage_str, sizeof(codepage_str), "CP%u", codepage);
@@ -149,7 +150,8 @@ int mlt_properties_from_utf8( mlt_properties properties, const char *prop_name, 
         mlt_log_warning( NULL, "iconv failed to convert \"%s\" from UTF-8 to code page %u: %s\n",
             prop_name, codepage, mlt_properties_get( properties, prop_name ) );
 	}
-	return result;
+    mlt_properties_unlock(properties);
+    return result;
 }
 
 int mlt_properties_to_utf8( mlt_properties properties, const char *prop_name, const char *prop_name_out )
@@ -157,7 +159,8 @@ int mlt_properties_to_utf8( mlt_properties properties, const char *prop_name, co
 	int result = -1;
 	UINT codepage = GetACP();
 
-	if ( codepage > 0 ) {
+    mlt_properties_lock(properties);
+    if ( codepage > 0 ) {
 		// numeric code page
 		char codepage_str[10];
         int n = snprintf(codepage_str, sizeof(codepage_str), "CP%u", codepage);
@@ -171,7 +174,8 @@ int mlt_properties_to_utf8( mlt_properties properties, const char *prop_name, co
                                      mlt_properties_get( properties, prop_name ) );
 		mlt_log_warning( NULL, "iconv failed to convert \"%s\" from code page %u to UTF-8\n", prop_name, codepage );
 	}
-	return result;
+    mlt_properties_unlock(properties);
+    return result;
 }
 
 /* Adapted from g_win32_getlocale() - free() the result */
