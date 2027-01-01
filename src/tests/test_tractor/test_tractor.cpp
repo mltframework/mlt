@@ -16,6 +16,9 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <cmath>
+#include <cstring>
+#include <memory>
 #include <QString>
 #include <QtTest>
 
@@ -31,13 +34,53 @@ static Producer makeColor(Profile &profile, const char *color)
     return p;
 }
 
-static Producer makeFxCut(Profile &profile, Filter &filter)
+static Producer makeFxCut(Profile &profile)
 {
     Producer fx = makeColor(profile, "0x00000000");
     fx.set("mlt_image_format", "rgba");
     fx.set("meta.fx_cut", 1);
+    return fx;
+}
+
+static Producer makeFxCut(Profile &profile, Filter &filter)
+{
+    Producer fx = makeFxCut(profile);
     fx.attach(filter);
     return fx;
+}
+
+static Producer makeTone(Profile &profile, double phase = 0.0)
+{
+    Producer tone(profile, "tone");
+    tone.set("length", 10);
+    tone.set_in_and_out(0, 9);
+    tone.set("frequency", 1000.0);
+    tone.set("level", -6.0);
+    tone.set("phase", phase);
+    return tone;
+}
+
+static void setupTrack(Profile &profile,
+                       Tractor &tr,
+                       Producer *clip0,
+                       Producer *clip1 = NULL,
+                       int passthrough = 1,
+                       int hide0 = 2,
+                       int hide1 = 2)
+{
+    Playlist p0(profile);
+    p0.set("hide", hide0);
+    if (clip0)
+        p0.append(*clip0);
+    tr.set_track(p0, 0);
+    if (clip1) {
+        Playlist p1(profile);
+        p1.set("hide", hide1);
+        p1.append(*clip1);
+        tr.set_track(p1, 1);
+    }
+    if (passthrough)
+        tr.set("meta.fx_cut_passthrough", 1);
 }
 
 static bool sampleCenterRgb(Frame *frame, int &r, int &g, int &b)
@@ -69,6 +112,55 @@ static bool sampleCenterRgb(Frame *frame, int &r, int &g, int &b)
         b = qBound(0, (int) (1.164 * (yy - 16) + 2.018 * (u - 128)), 255);
     } else {
         return false;
+    }
+    return true;
+}
+
+static void verifyCenterRgb(Frame *frame, bool rHigh, bool gHigh, bool bHigh)
+{
+    QVERIFY(frame != NULL);
+    int r = 0, g = 0, b = 0;
+    QVERIFY(sampleCenterRgb(frame, r, g, b));
+    QString pixel = QString("rgb=%1,%2,%3").arg(r).arg(g).arg(b);
+    QVERIFY2(rHigh ? r > 200 : r < 40, qPrintable(pixel));
+    QVERIFY2(gHigh ? g > 200 : g < 40, qPrintable(pixel));
+    QVERIFY2(bHigh ? b > 200 : b < 40, qPrintable(pixel));
+}
+
+static void verifyOverRed(
+    Profile &profile, Tractor &trFx, bool rHigh, bool gHigh, bool bHigh, Producer *top = NULL)
+{
+    Producer red = makeColor(profile, "0xff0000ff");
+    Transition blend(profile, "composite");
+    Transition blendTop(profile, "composite");
+    Tractor outer(profile);
+    outer.set_track(red, 0);
+    outer.set_track(trFx, 1);
+    outer.plant_transition(blend, 0, 1);
+    if (top) {
+        outer.set_track(*top, 2);
+        outer.plant_transition(blendTop, 0, 2);
+    }
+    std::unique_ptr<Frame> frame(outer.get_frame());
+    verifyCenterRgb(frame.get(), rHigh, gHigh, bHigh);
+}
+
+static bool sampleAudioPeak(Frame *frame, float &peak, mlt_audio_format reqFmt = mlt_audio_f32le)
+{
+    mlt_audio_format fmt = reqFmt;
+    int frequency = 48000;
+    int channels = 2;
+    int samples = 0;
+    const void *audio = frame->get_audio(fmt, frequency, channels, samples);
+    if (!audio || fmt != reqFmt || samples <= 0 || channels <= 0)
+        return false;
+    peak = 0.0f;
+    for (int i = 0; i < samples * channels; i++) {
+        float v = reqFmt == mlt_audio_s16
+                      ? std::fabs((float) ((const int16_t *) audio)[i]) / 32768.0f
+                      : std::fabs(((const float *) audio)[i]);
+        if (v > peak)
+            peak = v;
     }
     return true;
 }
@@ -855,6 +947,245 @@ private Q_SLOTS:
         QVERIFY(frame != NULL);
         QCOMPARE(frame->get_int("meta.test.flag"), 1);
         delete frame;
+    }
+
+    void FxCutPassthroughFiltersLowerTrack()
+    {
+        Transition blend(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer fx = makeFxCut(profile, brightness);
+        Tractor tr(profile);
+        setupTrack(profile, tr, &fx);
+        verifyOverRed(profile, tr, false, false, false);
+    }
+
+    void FxCutPassthroughDoesNotAffectUpperTrack()
+    {
+        Transition blend(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer fx = makeFxCut(profile, brightness);
+        Producer green = makeColor(profile, "0x00ff00ff");
+        Tractor tr(profile);
+        setupTrack(profile, tr, &fx);
+        verifyOverRed(profile, tr, false, true, false, &green);
+    }
+
+    void FxCutPassthroughRequiresOptIn()
+    {
+        Transition blend(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer fx = makeFxCut(profile, brightness);
+        Tractor tr(profile);
+        setupTrack(profile, tr, &fx, NULL, 0);
+        verifyOverRed(profile, tr, true, false, false);
+    }
+
+    void FxCutPassthroughFromSecondPlaylistAndWithTrackFilter()
+    {
+        Transition blend(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer fx = makeFxCut(profile);
+        Tractor tr(profile);
+        setupTrack(profile, tr, NULL, &fx);
+        tr.attach(brightness);
+        verifyOverRed(profile, tr, false, false, false);
+    }
+
+    void FxCutPassthroughSkippedWhenTrackHidden()
+    {
+        Transition blend(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer fx = makeFxCut(profile, brightness);
+        Tractor tr(profile);
+        setupTrack(profile, tr, &fx);
+        tr.set("hide", 1);
+        verifyOverRed(profile, tr, true, false, false);
+    }
+
+    void FxCutPassthroughIgnoredWhenInnerTrackHasVideo()
+    {
+        Transition blend(profile, "composite");
+        Filter brightness(profile, "brightness");
+        if (!blend.is_valid() || !brightness.is_valid())
+            QSKIP("composite or brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer fx = makeFxCut(profile, brightness);
+        Producer green = makeColor(profile, "0x00ff00ff");
+        Tractor tr(profile);
+        setupTrack(profile, tr, &fx, &green);
+        verifyOverRed(profile, tr, false, true, false);
+    }
+
+    void FxCutPassthroughPreservesRealAudio()
+    {
+        Filter brightness(profile, "brightness");
+        Producer toneTest(profile, "tone");
+        Transition blend(profile, "composite");
+        if (!brightness.is_valid() || !toneTest.is_valid() || !blend.is_valid())
+            QSKIP("brightness, tone, or composite not available");
+        brightness.set("level", 0.0);
+
+        // Parent tractor has no lower audio, so real audio from the passthrough
+        // tractor's audio-only track must not be hidden and must retain convert_audio
+        // across image-then-f32le-then-s16 format changes.
+        Producer red = makeColor(profile, "0xff0000ff");
+        Producer fx = makeFxCut(profile, brightness);
+        Producer tone = makeTone(profile);
+        Tractor tr(profile);
+        setupTrack(profile, tr, &fx, &tone, 1, 2, 1);
+
+        Tractor outer(profile);
+        outer.set_track(red, 0);
+        outer.set_track(tr, 1);
+        outer.plant_transition(blend, 0, 1);
+
+        std::unique_ptr<Frame> frame(outer.get_frame());
+        verifyCenterRgb(frame.get(), false, false, false);
+        QCOMPARE(frame->get_int("test_audio"), 0);
+        float peak = 0.0f;
+        QVERIFY(sampleAudioPeak(frame.get(), peak));
+        QVERIFY2(peak > 0.2f, qPrintable(QString("peak=%1").arg(peak)));
+        QVERIFY(sampleAudioPeak(frame.get(), peak, mlt_audio_s16));
+        QVERIFY2(peak > 0.2f, qPrintable(QString("peak=%1").arg(peak)));
+    }
+
+    void FxCutPassthroughPreservesRealAudioInMix()
+    {
+        Filter brightness(profile, "brightness");
+        Producer toneTest(profile, "tone");
+        Transition compositeTest(profile, "composite");
+        Transition mixTest(profile, "mix");
+        if (!brightness.is_valid() || !toneTest.is_valid() || !compositeTest.is_valid()
+            || !mixTest.is_valid())
+            QSKIP("brightness, tone, composite, or mix not available");
+        brightness.set("level", 0.0);
+
+        for (bool passthroughAsA : {false, true}) {
+            Transition blend(profile, "composite");
+            Transition mix(profile, "mix");
+            mix.set("sum", 1);
+            mix.set("accepts_blanks", 0);
+
+            Producer red = makeColor(profile, "0xff0000ff");
+            Producer fx = makeFxCut(profile, brightness);
+            Producer tone1 = makeTone(profile, 0.0);
+            Producer tone2 = makeTone(profile, 180.0);
+
+            Playlist p1(profile);
+            p1.set("hide", 1);
+            p1.append(tone1);
+
+            Tractor tr(profile);
+            setupTrack(profile, tr, &fx, &tone2, 1, 2, 1);
+
+            Tractor outer(profile);
+            outer.set_track(red, 0);
+            if (passthroughAsA) {
+                outer.set_track(tr, 1);
+                outer.set_track(p1, 2);
+                outer.plant_transition(blend, 0, 1);
+            } else {
+                outer.set_track(p1, 1);
+                outer.set_track(tr, 2);
+                outer.plant_transition(blend, 0, 2);
+            }
+            outer.plant_transition(mix, 1, 2);
+
+            std::unique_ptr<Frame> frame(outer.get_frame());
+            verifyCenterRgb(frame.get(), false, false, false);
+            QCOMPARE(frame->get_int("test_audio"), 0);
+            float peak = 0.0f;
+            QVERIFY(sampleAudioPeak(frame.get(), peak));
+            QVERIFY2(peak < 0.01f, qPrintable(QString("peak=%1").arg(peak)));
+        }
+    }
+
+    void FxCutPassthroughAlonePreservesTestImage()
+    {
+        Filter brightness(profile, "brightness");
+        if (!brightness.is_valid())
+            QSKIP("brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer fx = makeFxCut(profile, brightness);
+        Tractor tr(profile);
+        setupTrack(profile, tr, &fx);
+
+        std::unique_ptr<Frame> frame(tr.get_frame());
+        QVERIFY(frame != NULL);
+        QCOMPARE(frame->get_int("fx_cut"), 1);
+        QCOMPARE(frame->get_int("test_image"), 1);
+        mlt_image_format fmt = mlt_image_rgb;
+        int w = 0, h = 0;
+        uint8_t *image = frame->get_image(fmt, w, h, 0);
+        QVERIFY(image != NULL);
+        QCOMPARE(frame->get_int("get_image_error"), 0);
+    }
+
+    void FxCutPassthroughWithoutTransitionFiltersLowerTrack()
+    {
+        Filter brightness(profile, "brightness");
+        if (!brightness.is_valid())
+            QSKIP("brightness not available");
+        brightness.set("level", 0.0);
+
+        Producer red = makeColor(profile, "0xff0000ff");
+        Producer fx = makeFxCut(profile, brightness);
+        Tractor tr(profile);
+        setupTrack(profile, tr, &fx);
+
+        Tractor outer(profile);
+        outer.set_track(red, 0);
+        outer.set_track(tr, 1);
+
+        std::unique_ptr<Frame> frame(outer.get_frame());
+        QVERIFY(frame != NULL);
+        QCOMPARE(frame->get_int("test_image"), 0);
+        verifyCenterRgb(frame.get(), false, false, false);
+        QCOMPARE(frame->get_int("get_image_error"), 0);
+    }
+
+    void FxCutPassthroughSupportsMaskedTrackEffect()
+    {
+        Filter maskStart(profile, "mask_start", "brightness");
+        Filter brightness(profile, "brightness");
+        Filter maskApply(profile, "mask_apply", "composite");
+        Transition blend(profile, "composite");
+        if (!maskStart.is_valid() || !brightness.is_valid() || !maskApply.is_valid()
+            || !blend.is_valid())
+            QSKIP("mask_start, brightness, mask_apply, or composite not available");
+
+        maskStart.set("filter.alpha", 0.0);
+        brightness.set("level", 0.0);
+
+        Producer fx = makeFxCut(profile);
+        Tractor tr(profile);
+        setupTrack(profile, tr, &fx);
+        tr.attach(maskStart);
+        tr.attach(brightness);
+        tr.attach(maskApply);
+        verifyOverRed(profile, tr, true, false, false);
     }
 };
 
