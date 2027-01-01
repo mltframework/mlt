@@ -1,6 +1,6 @@
 /*
  * transition_composite.c -- compose one image over another using alpha channel
- * Copyright (C) 2003-2026 Meltytech, LLC
+ * Copyright (C) 2003-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -850,6 +850,7 @@ static void crop_calculate(mlt_transition self, struct geometry_s *result, doubl
     // Initialize panning info
     result->x_src = 0;
     result->y_src = 0;
+    mlt_properties_lock(properties);
     if (mlt_properties_get(properties, "crop")) {
         mlt_position length = mlt_transition_get_length(self);
         double cycle = mlt_properties_get_double(properties, "cycle");
@@ -876,8 +877,8 @@ static void crop_calculate(mlt_transition self, struct geometry_s *result, doubl
 
         // Compute the pan
         crop = mlt_properties_anim_get_rect(properties, "crop", position, length);
-        if (mlt_properties_get(properties, "crop")
-            && strchr(mlt_properties_get(properties, "crop"), '%')) {
+        const char *crop_value = mlt_properties_get(properties, "crop");
+        if (crop_value && strchr(crop_value, '%')) {
             mlt_profile profile = mlt_service_profile(MLT_TRANSITION_SERVICE(self));
             crop.x *= profile->width;
             crop.y *= profile->height;
@@ -885,6 +886,7 @@ static void crop_calculate(mlt_transition self, struct geometry_s *result, doubl
         result->x_src = rint(crop.x);
         result->y_src = rint(crop.y);
     }
+    mlt_properties_unlock(properties);
 }
 
 static void composite_calculate(mlt_transition self, struct geometry_s *result, double position)
@@ -898,6 +900,7 @@ static void composite_calculate(mlt_transition self, struct geometry_s *result, 
     int normalized_height = profile->height;
 
     // Now parse the geometries
+    mlt_properties_lock(properties);
     mlt_position length = mlt_transition_get_length(self);
     double cycle = mlt_properties_get_double(properties, "cycle");
 
@@ -922,8 +925,8 @@ static void composite_calculate(mlt_transition self, struct geometry_s *result, 
     }
     result->item = mlt_properties_anim_get_rect(properties, "geometry", position, length);
 
-    if (mlt_properties_get(properties, "geometry")
-        && strchr(mlt_properties_get(properties, "geometry"), '%')) {
+    const char *geometry_value = mlt_properties_get(properties, "geometry");
+    if (geometry_value && strchr(geometry_value, '%')) {
         result->item.x *= normalized_width;
         result->item.y *= normalized_height;
         result->item.w *= normalized_width;
@@ -938,6 +941,7 @@ static void composite_calculate(mlt_transition self, struct geometry_s *result, 
     // Now parse the alignment
     result->halign = alignment_parse(mlt_properties_get(properties, "halign"));
     result->valign = alignment_parse(mlt_properties_get(properties, "valign"));
+    mlt_properties_unlock(properties);
 
     crop_calculate(self, result, position);
 }
@@ -1080,13 +1084,14 @@ static int transition_get_image(mlt_frame a_frame,
             mlt_service_lock(MLT_TRANSITION_SERVICE(self));
             uint16_t *luma_bitmap = get_luma(self, properties, width_b, height_b);
             mlt_service_unlock(MLT_TRANSITION_SERVICE(self));
-            char *operator= mlt_properties_get(properties, "operator");
 
             alpha_b = alpha_b == NULL ? mlt_frame_get_alpha(b_frame) : alpha_b;
 
             composite_line_fn line_fn = composite_line_yuv;
 
             // Replacement and override
+            mlt_properties_lock(properties);
+            char *operator= mlt_properties_get(properties, "operator");
             if (operator!= NULL) {
                 if (!strcmp(operator, "or"))
                     line_fn = composite_line_yuv_or;
@@ -1095,6 +1100,7 @@ static int transition_get_image(mlt_frame a_frame,
                 if (!strcmp(operator, "xor"))
                     line_fn = composite_line_yuv_xor;
             }
+            mlt_properties_unlock(properties);
 
             // Allow the user to completely obliterate the alpha channels from both frames
             if (mlt_properties_get(properties, "alpha_a") && alpha_a)

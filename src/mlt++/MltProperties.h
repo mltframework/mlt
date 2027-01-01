@@ -1,6 +1,6 @@
 /**
  * MltProperties.h - MLT Wrapper
- * Copyright (C) 2004-2026 Meltytech, LLC
+ * Copyright (C) 2004-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -35,6 +35,10 @@ class Animation;
  * base class for most MLT objects. It fires a \em property-changed event
  * when a value is modified.
  *
+ * Do not free borrowed strings or animation handles. When an object is shared
+ * across threads, hold Properties::lock() while obtaining and using borrowed
+ * values. See Properties::lock() for limitations.
+ *
  * \see mlt_properties_s
  */
 class MLTPP_DECLSPEC Properties
@@ -58,7 +62,10 @@ public:
     int inc_ref();
     int dec_ref();
     int ref_count();
-    /** Acquire the recursive mutex protecting this object. */
+    /** Acquire the recursive properties lock. Hold it while using borrowed values.
+     *  Same-thread calls may invalidate borrowed values; opaque data and nested
+     *  properties can also require separate lifetime and synchronization rules.
+     *  Keep this object alive until unlock(), and avoid inconsistent lock ordering. */
     void lock();
     /** Release the recursive mutex. */
     void unlock();
@@ -72,7 +79,9 @@ public:
     bool is_valid();
     /** Return the number of name/value pairs stored. */
     int count();
-    /** Get a string property value by name. */
+    /** Get a borrowed string property value by name.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. See Properties::lock() for limitations. */
     char *get(const char *name);
     /** Get an integer property value by name. */
     int get_int(const char *name);
@@ -80,8 +89,15 @@ public:
     int64_t get_int64(const char *name);
     /** Get a double property value by name. */
     double get_double(const char *name);
-    /** Get opaque data stored by name; \p size receives the byte count. */
+    /** Get opaque data stored by name; \p size receives the byte count.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. Independently managed data needs separate lifetime and access
+     *  synchronization. See Properties::lock() for limitations. */
     void *get_data(const char *name, int &size);
+    /** Get opaque data stored by name.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. Independently managed data needs separate lifetime and access
+     *  synchronization. See Properties::lock() for limitations. */
     void *get_data(const char *name);
     /** Set a string property. */
     int set(const char *name, const char *value);
@@ -109,12 +125,22 @@ public:
     int pass_list(Properties &that, const char *list);
     /** Parse a "name=value" string and store the result. */
     int parse(const char *namevalue);
-    /** Return the property name at positional \p index. */
+    /** Return the borrowed property name at positional \p index.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. See Properties::lock() for limitations. */
     char *get_name(int index);
-    /** Return the property value at positional \p index as a string. */
+    /** Return the property value at positional \p index as a borrowed string.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. See Properties::lock() for limitations. */
     char *get(int index);
-    /** Return the property value at positional \p index in the given time format. */
+    /** Return the property value at \p index as a borrowed string in the given time format.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. See Properties::lock() for limitations. */
     char *get(int index, mlt_time_format);
+    /** Get opaque data at positional \p index; \p size receives the byte count.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. Independently managed data needs separate lifetime and access
+     *  synchronization. See Properties::lock() for limitations. */
     void *get_data(int index, int &size);
     /** Mirror all property changes on this object to \p that. */
     void mirror(Properties &that);
@@ -144,11 +170,21 @@ public:
     /** Apply a named preset from the presets directory. */
     int preset(const char *name);
     int set_lcnumeric(const char *locale);
+    /** Return the borrowed numeric locale name.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. See Properties::lock() for limitations. */
     const char *get_lcnumeric();
     void clear(const char *name);
     bool property_exists(const char *name);
 
+    /** Return a borrowed time string for a property.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. See Properties::lock() for limitations. */
     char *get_time(const char *name, mlt_time_format = mlt_time_smpte_df);
+    /** Convert a frame count to a borrowed time string.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. Another call to frames_to_time() can invalidate the result
+     *  even on the same thread. See Properties::lock() for limitations. */
     char *frames_to_time(int, mlt_time_format = mlt_time_smpte_df);
     int time_to_frames(const char *time);
 
@@ -161,6 +197,9 @@ public:
                  int length = 0,
                  mlt_keyframe_type keyframe_type = mlt_keyframe_linear);
 
+    /** Return a borrowed string value at a frame position.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it. See Properties::lock() for limitations. */
     char *anim_get(const char *name, int position, int length = 0);
     int anim_set(const char *name, const char *value, int position, int length = 0);
     int anim_get_int(const char *name, int position, int length = 0);
@@ -185,12 +224,27 @@ public:
                  int length = 0,
                  mlt_keyframe_type keyframe_type = mlt_keyframe_linear);
     mlt_rect anim_get_rect(const char *name, int position, int length = 0);
+    /** Return the borrowed animation handle for a property.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using it, including for direct animation reads. See Properties::lock(). */
     mlt_animation get_animation(const char *name);
+    /** Return a new wrapper around a borrowed animation. The caller must delete
+     *  the wrapper; deleting it does not free the animation.
+     *  When shared across threads, hold Properties::lock() while obtaining and
+     *  using the animation, including reads. See Properties::lock(). */
     Animation *get_anim(const char *name);
     bool is_anim(const char *name);
 
     int set(const char *name, Properties &properties);
+    /** Return a new wrapper holding a reference to the nested properties.
+     *  The caller must delete the wrapper. When the parent is shared across
+     *  threads, hold its Properties::lock() while obtaining the wrapper.
+     *  The nested properties require separate synchronization. */
     Properties *get_props(const char *name);
+    /** Return a new wrapper holding a reference to the nested properties at \p index.
+     *  The caller must delete the wrapper. When the parent is shared across
+     *  threads, hold its Properties::lock() while obtaining the wrapper.
+     *  The nested properties require separate synchronization. */
     Properties *get_props_at(int index);
 };
 } // namespace Mlt

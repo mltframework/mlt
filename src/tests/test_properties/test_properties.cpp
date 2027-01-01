@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2013-2026 Meltytech, LLC
+ * Copyright (C) 2013-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -16,7 +16,9 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <QScopeGuard>
 #include <QString>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QtTest>
 
@@ -35,6 +37,26 @@ extern "C" {
 #include <thread>
 
 static const bool kRunLongTests = true;
+
+struct BlockingPropertyData
+{
+    std::atomic<bool> entered{false};
+    std::atomic<bool> release{false};
+};
+
+static void blockPropertyDestructor(void *data)
+{
+    auto *state = static_cast<BlockingPropertyData *>(data);
+    state->entered = true;
+    while (!state->release)
+        std::this_thread::yield();
+}
+
+static char *blockPropertySerialiser(void *data, int)
+{
+    blockPropertyDestructor(data);
+    return strdup("value");
+}
 
 class TestProperties : public QObject
 {
@@ -499,6 +521,43 @@ private Q_SLOTS:
         QCOMPARE(source.get("animation"), "0=1;10=2");
     }
 
+    void PresetUsesProfileAndGenericPaths()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QDir root(directory.path());
+        QVERIFY(root.mkpath("filter/test/profile"));
+        QFile generic(root.filePath("filter/test/example"));
+        QVERIFY(generic.open(QIODevice::WriteOnly));
+        QCOMPARE(generic.write("result=generic\n"), qint64(15));
+        generic.close();
+        QFile specific(root.filePath("filter/test/profile/example"));
+        QVERIFY(specific.open(QIODevice::WriteOnly));
+        QCOMPARE(specific.write("result=specific\n"), qint64(16));
+        specific.close();
+
+        const QByteArray oldPath(mlt_environment("MLT_PRESETS_PATH"));
+        const QByteArray oldProfile(mlt_environment("MLT_PROFILE"));
+        const auto restore = qScopeGuard([&] {
+            mlt_environment_set("MLT_PRESETS_PATH",
+                                oldPath.isNull() ? nullptr : oldPath.constData());
+            mlt_environment_set("MLT_PROFILE",
+                                oldProfile.isNull() ? nullptr : oldProfile.constData());
+        });
+        const QByteArray path = directory.path().toUtf8();
+        QCOMPARE(mlt_environment_set("MLT_PRESETS_PATH", path.constData()), 0);
+        QCOMPARE(mlt_environment_set("MLT_PROFILE", "profile"), 0);
+
+        Properties properties;
+        properties.set("mlt_type", "filter");
+        properties.set("mlt_service", "test");
+        QCOMPARE(mlt_properties_preset(properties.get_properties(), "example"), 0);
+        QCOMPARE(properties.get("result"), "specific");
+        QVERIFY(specific.remove());
+        QCOMPARE(mlt_properties_preset(properties.get_properties(), "example"), 0);
+        QCOMPARE(properties.get("result"), "generic");
+    }
+
     void PassPropertiesInOpposingDirections()
     {
         Properties properties[2];
@@ -522,6 +581,346 @@ private Q_SLOTS:
         second.join();
         QCOMPARE(properties[0].get("key"), "value");
         QCOMPARE(properties[1].get("key"), "value");
+    }
+
+    void InheritPropertiesInOpposingDirections()
+    {
+        Properties properties[2];
+        properties[0].set("key", "value");
+        properties[1].set("key", "value");
+        std::atomic<int> ready{0};
+        std::atomic<bool> start{false};
+        std::thread first([&] {
+            ++ready;
+            while (!start)
+                std::this_thread::yield();
+            for (int i = 0; i < 1000; ++i)
+                properties[0].inherit(properties[1]);
+        });
+        std::thread second([&] {
+            ++ready;
+            while (!start)
+                std::this_thread::yield();
+            for (int i = 0; i < 1000; ++i)
+                properties[1].inherit(properties[0]);
+        });
+        while (ready != 2)
+            std::this_thread::yield();
+        start = true;
+        first.join();
+        second.join();
+        QCOMPARE(properties[0].get("key"), "value");
+        QCOMPARE(properties[1].get("key"), "value");
+    }
+
+    void RecursiveLockProtectsBorrowedString()
+    {
+        Properties properties;
+        properties.set("key", "original");
+        properties.lock();
+        properties.lock();
+        const char *borrowed = properties.get("key");
+        std::atomic<bool> started{false};
+        std::atomic<bool> finished{false};
+        std::thread writer([&] {
+            started = true;
+            properties.set("key", "replacement");
+            finished = true;
+        });
+        while (!started)
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        bool blocked = !finished;
+        properties.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        blocked = blocked && !finished;
+        bool unchanged = blocked && borrowed && QByteArray(borrowed) == "original";
+        properties.unlock();
+        writer.join();
+        QVERIFY(blocked);
+        QVERIFY(unchanged);
+        QCOMPARE(properties.get("key"), "replacement");
+    }
+
+    void PropertyMutationHoldsListLock_data()
+    {
+        QTest::addColumn<int>("operation");
+        QTest::newRow("set") << 0;
+        QTest::newRow("set-null") << 14;
+        QTest::newRow("set-expression") << 1;
+        QTest::newRow("set-string") << 2;
+        QTest::newRow("set-string-null") << 15;
+        QTest::newRow("set-int") << 3;
+        QTest::newRow("set-int64") << 4;
+        QTest::newRow("set-double") << 5;
+        QTest::newRow("set-position") << 6;
+        QTest::newRow("set-data") << 7;
+        QTest::newRow("clear") << 8;
+        QTest::newRow("set-color") << 9;
+        QTest::newRow("set-rect") << 10;
+        QTest::newRow("set-properties") << 11;
+        QTest::newRow("pass-destination") << 12;
+        QTest::newRow("pass-source") << 13;
+    }
+
+    void PropertyMutationHoldsListLock()
+    {
+        QFETCH(int, operation);
+        Properties properties;
+        Properties source;
+        Properties child;
+        BlockingPropertyData state;
+        int replacement = 1;
+        source.set("key", 1);
+        if (operation == 13)
+            source.set("key", &state, 0, nullptr, blockPropertySerialiser);
+        else if (operation == 14 || operation == 15) {
+            properties.set("key", &state, 0, blockPropertyDestructor, [](void *, int) {
+                return strdup("value");
+            });
+            if (!properties.get("key")) {
+                state.release = true;
+                QFAIL("Could not cache property string");
+            }
+        } else
+            properties.set("key", &state, 0, blockPropertyDestructor);
+
+        std::atomic<bool> writerDone{false};
+        std::thread writer([&] {
+            mlt_properties p = properties.get_properties();
+            switch (operation) {
+            case 0:
+                mlt_properties_set(p, "key", "value");
+                break;
+            case 1:
+                mlt_properties_set(p, "key", "@1+2");
+                break;
+            case 2:
+                mlt_properties_set_string(p, "key", "value");
+                break;
+            case 3:
+                mlt_properties_set_int(p, "key", 1);
+                break;
+            case 4:
+                mlt_properties_set_int64(p, "key", 1);
+                break;
+            case 5:
+                mlt_properties_set_double(p, "key", 1.0);
+                break;
+            case 6:
+                mlt_properties_set_position(p, "key", 1);
+                break;
+            case 7:
+                mlt_properties_set_data(p, "key", &replacement, 0, nullptr, nullptr);
+                break;
+            case 8:
+                mlt_properties_clear(p, "key");
+                break;
+            case 9:
+                mlt_properties_set_color(p, "key", mlt_color{1, 2, 3, 4});
+                break;
+            case 10:
+                mlt_properties_set_rect(p, "key", mlt_rect{1, 2, 3, 4, 1});
+                break;
+            case 11:
+                mlt_properties_set_properties(p, "key", child.get_properties());
+                break;
+            case 12:
+            case 13:
+                mlt_properties_pass_property(p, source.get_properties(), "key");
+                break;
+            case 14:
+                mlt_properties_set(p, "key", nullptr);
+                break;
+            case 15:
+                mlt_properties_set_string(p, "key", nullptr);
+                break;
+            }
+            writerDone = true;
+        });
+
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!state.entered && !writerDone && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        if (!state.entered) {
+            state.release = true;
+            writer.join();
+            QFAIL("Property operation did not enter the blocking callback");
+        }
+
+        std::atomic<bool> attempting{false};
+        std::atomic<bool> acquired{false};
+        Properties &locked = operation == 13 ? source : properties;
+        std::thread borrower([&] {
+            attempting = true;
+            locked.lock();
+            acquired = true;
+            locked.unlock();
+        });
+        while (!attempting)
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        bool blocked = !acquired;
+        state.release = true;
+        writer.join();
+        borrower.join();
+        QVERIFY(blocked);
+        QVERIFY(acquired);
+    }
+
+    void LockProtectsBorrowedAnimation()
+    {
+        Properties properties;
+        QCOMPARE(properties.anim_set("key", 0.0, 0, 20), 0);
+        QCOMPARE(properties.anim_set("key", 10.0, 10, 20), 0);
+        properties.lock();
+        Animation animation(properties.get_animation("key"));
+        std::atomic<bool> started{false};
+        std::atomic<bool> finished{false};
+        std::thread evaluator([&] {
+            started = true;
+            properties.anim_get_double("key", 5, 20);
+            properties.get("key");
+            finished = true;
+        });
+        while (!started)
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        bool blocked = !finished;
+        bool valid = animation.is_valid();
+        if (valid) {
+            animation.set_loop(true);
+            animation.key_set_type(0, mlt_keyframe_discrete);
+        }
+        properties.unlock();
+        evaluator.join();
+        QVERIFY(blocked);
+        QVERIFY(valid);
+        properties.lock();
+        Animation result(properties.get_animation("key"));
+        bool loop = result.get_loop();
+        mlt_keyframe_type type = result.key_get_type(0);
+        properties.unlock();
+        QVERIFY(loop);
+        QCOMPARE(type, mlt_keyframe_discrete);
+    }
+
+    void LockProtectsAnimationFromReplacement()
+    {
+        Properties properties;
+        QCOMPARE(properties.anim_set("key", 0.0, 0, 20), 0);
+        QCOMPARE(properties.anim_set("key", 10.0, 10, 20), 0);
+        properties.lock();
+        Animation animation(properties.get_animation("key"));
+        std::atomic<bool> started{false};
+        std::atomic<bool> finished{false};
+        std::thread writer([&] {
+            started = true;
+            properties.clear("key");
+            finished = true;
+        });
+        while (!started)
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        bool blocked = !finished;
+        int count = blocked && animation.is_valid() ? animation.key_count() : -1;
+        properties.unlock();
+        writer.join();
+        QVERIFY(blocked);
+        QCOMPARE(count, 2);
+        QVERIFY(!properties.get_animation("key"));
+    }
+
+    void ConcurrentLockedAnimationEdits()
+    {
+        Properties properties;
+        QCOMPARE(properties.anim_set("key", 0.0, 0, 20), 0);
+        QCOMPARE(properties.anim_set("key", 10.0, 10, 20), 0);
+        std::atomic<bool> failed{false};
+        std::thread editor([&] {
+            for (int i = 0; i < 500; ++i) {
+                properties.lock();
+                Animation animation(properties.get_animation("key"));
+                if (!animation.is_valid()) {
+                    failed = true;
+                } else {
+                    animation.set_loop(i % 2);
+                    if (animation.key_set_type(0,
+                                               i % 2 ? mlt_keyframe_discrete : mlt_keyframe_linear))
+                        failed = true;
+                }
+                properties.unlock();
+            }
+        });
+        std::thread reader([&] {
+            for (int i = 0; i < 500; ++i) {
+                properties.anim_get_double("key", 5, 20);
+                properties.lock();
+                Animation animation(properties.get_animation("key"));
+                bool loop = animation.is_valid() && animation.get_loop();
+                const char *value = properties.get("key");
+                if (!value || QByteArray(value).endsWith(";loop") != loop)
+                    failed = true;
+                properties.unlock();
+            }
+        });
+        editor.join();
+        reader.join();
+        QVERIFY(!failed);
+    }
+
+    void LockProtectsCachedAnimationString()
+    {
+        Properties properties;
+        QCOMPARE(properties.anim_set("key", 0.0, 0, 20), 0);
+        QCOMPARE(properties.anim_set("key", 10.0, 10, 20), 0);
+        properties.lock();
+        const char *borrowed = properties.get("key");
+        const QByteArray expected = borrowed ? QByteArray(borrowed) : QByteArray();
+        std::atomic<bool> started{false};
+        std::atomic<bool> finished{false};
+        std::thread reader([&] {
+            started = true;
+            properties.get("key");
+            finished = true;
+        });
+        while (!started)
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        bool blocked = !finished;
+        bool unchanged = blocked && borrowed && QByteArray(borrowed) == expected;
+        properties.unlock();
+        reader.join();
+        QVERIFY(blocked);
+        QVERIFY(unchanged);
+    }
+
+    void LockProtectsBorrowedDataAndName()
+    {
+        Properties properties;
+        properties.set("key", strdup("original"), 9, free);
+        properties.lock();
+        const char *name = properties.get_name(0);
+        const char *data = static_cast<const char *>(properties.get_data("key"));
+        std::atomic<bool> started{false};
+        std::atomic<bool> finished{false};
+        std::thread writer([&] {
+            started = true;
+            properties.set("key", strdup("replacement"), 12, free);
+            properties.rename("key", "renamed");
+            finished = true;
+        });
+        while (!started)
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        bool blocked = !finished;
+        bool unchanged = blocked && name && data && QByteArray(name) == "key"
+                         && QByteArray(data) == "original";
+        properties.unlock();
+        writer.join();
+        QVERIFY(blocked);
+        QVERIFY(unchanged);
+        QCOMPARE(properties.get_name(0), "renamed");
     }
 
     void PassAnimatedPropertyConcurrentStress()

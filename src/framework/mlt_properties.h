@@ -3,7 +3,7 @@
  * \brief Properties class declaration
  * \see mlt_properties_s
  *
- * Copyright (C) 2003-2026 Meltytech, LLC
+ * Copyright (C) 2003-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -32,6 +32,10 @@
  *
  * Properties is a combination list/dictionary of name/::mlt_property pairs.
  * It is also a base class for many of the other MLT classes.
+ *
+ * When a list is shared across threads, hold mlt_properties_lock() while
+ * obtaining and using borrowed values, including property-backed animations.
+ * The lock is recursive; see mlt_properties_lock() for its limitations.
  *
  * \event \em property-changed a property's value changed;
  *   the event data is a string for the name of the property

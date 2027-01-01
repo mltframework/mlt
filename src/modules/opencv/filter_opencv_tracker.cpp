@@ -1,7 +1,7 @@
 /*
  * filter_tracker.cpp -- Motion tracker
  * Copyright (C) 2016 Jean-Baptiste Mardelle
- * Copyright (C) 2023 Meltytech, LLC
+ * Copyright (C) 2023-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -66,9 +66,12 @@ static void property_changed(mlt_service owner, mlt_filter filter, mlt_event_dat
     const char *name = mlt_event_data_to_string(event_data);
 
     if (name && !strcmp(name, "results")) {
+        mlt_properties_lock(filter_properties);
         mlt_properties_anim_get_int(filter_properties, "results", 0, -1);
         mlt_animation anim = mlt_properties_get_animation(filter_properties, "results");
-        if (anim && mlt_animation_key_count(anim) > 0) {
+        bool has_results = anim && mlt_animation_key_count(anim) > 0;
+        mlt_properties_unlock(filter_properties);
+        if (has_results) {
             // We received valid analysis data
             pdata->initialized = true;
             pdata->playback = true;
@@ -324,7 +327,6 @@ static void analyze(mlt_filter filter,
             }
             // init anim property
             mlt_properties_anim_get_int(filter_properties, "_results", 0, -1);
-            mlt_properties_get_animation(filter_properties, "_results");
         }
     } else {
         if (data->legacyTracking) {
@@ -371,12 +373,19 @@ static void analyze(mlt_filter filter,
     }
     if (position + 1 == data->producer_length) {
         //Analysis finished, store results
+        mlt_properties_lock(filter_properties);
         mlt_animation anim = mlt_properties_get_animation(filter_properties, "_results");
-        mlt_properties_set(filter_properties, "results", strdup(mlt_animation_serialize(anim)));
-        // Discard temporary data
-        mlt_properties_set(filter_properties, "_results", (char *) NULL);
-
-        data->playback = true;
+        char *results = mlt_animation_serialize(anim);
+        mlt_properties_unlock(filter_properties);
+        if (results) {
+            mlt_properties_set(filter_properties, "results", results);
+            free(results);
+            // Discard temporary data
+            mlt_properties_set(filter_properties, "_results", (char *) NULL);
+            data->playback = true;
+        } else {
+            mlt_log_error(MLT_FILTER_SERVICE(filter), "Failed to serialize tracking results\n");
+        }
     }
     data->last_position = position;
 }
@@ -426,9 +435,12 @@ static int filter_get_image(mlt_frame frame,
         }
     }
     if (!data->initialized) {
+        mlt_properties_lock(filter_properties);
         mlt_properties_anim_get_int(filter_properties, "results", 0, -1);
         mlt_animation anim = mlt_properties_get_animation(filter_properties, "results");
-        if (anim && mlt_animation_key_count(anim) > 1) {
+        bool has_results = anim && mlt_animation_key_count(anim) > 1;
+        mlt_properties_unlock(filter_properties);
+        if (has_results) {
             data->initialized = true;
             data->playback = true;
         }

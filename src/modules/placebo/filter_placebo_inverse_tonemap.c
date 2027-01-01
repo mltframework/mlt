@@ -1,6 +1,6 @@
 /*
  * filter_placebo_inverse_tonemap.c -- libplacebo SDR-to-HDR inverse tone mapping filter
- * Copyright (C) 2026 Meltytech, LLC
+ * Copyright (C) 2026-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -86,10 +86,10 @@ static int filter_get_image(mlt_frame frame,
 
     mlt_properties filter_props = MLT_FILTER_PROPERTIES(filter);
     mlt_properties frame_props = MLT_FRAME_PROPERTIES(frame);
-    mlt_properties_pass_property(frame_props, filter_props, "tonemapping");
+    mlt_properties_lock(filter_props);
     const struct pl_tone_map_function *tm_func = placebo_inverse_tone_map_function(
-        mlt_properties_get(frame_props, "tonemapping"));
-    mlt_properties_clear(frame_props, "tonemapping");
+        mlt_properties_get(filter_props, "tonemapping"));
+    mlt_properties_unlock(filter_props);
     float target_peak = clampf((float) mlt_properties_get_double(filter_props, "target_peak"),
                                PL_COLOR_SDR_WHITE,
                                10000.0f);
@@ -123,7 +123,9 @@ static int filter_get_image(mlt_frame frame,
         if (!dst_fmt)
             dst_fmt = rgba_fmt;
         if (pl_color_transfer_is_hdr(output_trc)) {
+            mlt_properties_lock(frame_props);
             out_trc = mlt_image_color_trc_id(mlt_properties_get(frame_props, "consumer.color_trc"));
+            mlt_properties_unlock(frame_props);
             dst_color.transfer = output_trc;
         } else {
             out_trc = mlt_color_trc_smpte2084;
