@@ -33,6 +33,7 @@ extern "C" {
 #include <atomic>
 #include <cfloat>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <thread>
 
@@ -492,6 +493,83 @@ private Q_SLOTS:
         QCOMPARE(p[1].get("key"), (void *) 0);
         p[1].pass_property(p[0], "key");
         QCOMPARE(p[1].get("key"), s);
+    }
+
+    void PassPropertyPreservesValuesAndCleanup()
+    {
+        Properties source;
+        Properties destination;
+        int destroyed = 0;
+        destination.set("number", &destroyed, 0, [](void *data) { ++*static_cast<int *>(data); });
+        const int64_t number = INT64_C(1234567890123);
+        source.set("number", number);
+        destination.pass_property(source, "number");
+        QCOMPARE(destroyed, 1);
+        source.clear("number");
+        QCOMPARE(destination.get_int64("number"), number);
+
+        mlt_rect rectangle{1, 2, 3, 4, 0.5};
+        mlt_properties_set_rect(source.get_properties(), "rect", rectangle);
+        destination.pass_property(source, "rect");
+        source.clear("rect");
+        mlt_rect copied = destination.get_rect("rect");
+        QCOMPARE(copied.x, rectangle.x);
+        QCOMPARE(copied.y, rectangle.y);
+        QCOMPARE(copied.w, rectangle.w);
+        QCOMPARE(copied.h, rectangle.h);
+        QCOMPARE(copied.o, rectangle.o);
+
+        int serialised = 0;
+        source.set("data", &serialised, 0, nullptr, [](void *data, int) {
+            ++*static_cast<int *>(data);
+            return strdup("serialized");
+        });
+        destination.pass_property(source, "data");
+        QCOMPARE(serialised, 1);
+        source.clear("data");
+        QCOMPARE(destination.get("data"), "serialized");
+        destination.clear("number");
+        QCOMPARE(destroyed, 1);
+    }
+
+    void PassPropertyReleasesSourceBeforeDestination()
+    {
+        Properties objects[2];
+        bool firstIsParent = reinterpret_cast<std::uintptr_t>(objects[0].get_properties())
+                             > reinterpret_cast<std::uintptr_t>(objects[1].get_properties());
+        Properties &parent = objects[firstIsParent ? 0 : 1];
+        Properties &child = objects[firstIsParent ? 1 : 0];
+        BlockingPropertyData state;
+        QCOMPARE(parent.set("nested", child), 0);
+        QCOMPARE(child.set("key", &state, 0, nullptr, blockPropertySerialiser), 0);
+
+        parent.lock();
+        std::thread copier([&] { parent.pass_property(child, "key"); });
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!state.entered && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        bool copiedBeforeDestinationLock = state.entered;
+        state.release = true;
+
+        std::atomic<bool> sourceUpdated{false};
+        std::thread updater([&] {
+            child.set("key", "changed");
+            sourceUpdated = true;
+        });
+        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!sourceUpdated && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        bool updatedBeforeDestinationUnlock = sourceUpdated;
+        if (updatedBeforeDestinationUnlock)
+            parent.clear("nested");
+        parent.unlock();
+        copier.join();
+        updater.join();
+
+        QVERIFY(copiedBeforeDestinationLock);
+        QVERIFY(updatedBeforeDestinationUnlock);
+        QCOMPARE(parent.get("key"), "value");
+        QCOMPARE(child.get("key"), "changed");
     }
 
     void PassAnimatedPropertySerialized()

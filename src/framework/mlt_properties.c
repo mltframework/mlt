@@ -46,6 +46,8 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
+extern MLT_NO_EXPORT void mlt_property_move(mlt_property self, mlt_property that);
+
 #define MAX_LOAD_LINE_SIZE 4096
 
 /** \brief private implementation of the property list */
@@ -862,19 +864,33 @@ void mlt_properties_pass_property(mlt_properties self, mlt_properties that, cons
     if (!self || !that || !name)
         return;
 
-    mlt_properties first = (uintptr_t) self < (uintptr_t) that ? self : that;
-    mlt_properties second = first == self ? that : self;
-    mlt_properties_lock(first);
-    mlt_properties_lock(second);
-    // Make sure the source property isn't null.
+    mlt_properties_lock(that);
     mlt_property that_prop = mlt_properties_find(that, name);
-    mlt_property property = that_prop ? mlt_properties_fetch(self, name) : NULL;
+    int found = that_prop != NULL;
+    mlt_property snapshot = found && self != that ? mlt_property_init() : NULL;
+    if (snapshot)
+        mlt_property_pass(snapshot, that_prop);
+    mlt_properties_unlock(that);
+
+    if (!found)
+        return;
+    if (self == that) {
+        fire_property_changed(self, name);
+        return;
+    }
+    if (!snapshot) {
+        mlt_log_error(NULL, "Failed to copy property %s\n", name);
+        return;
+    }
+
+    mlt_properties_lock(self);
+    mlt_property property = mlt_properties_fetch(self, name);
     if (property)
-        mlt_property_pass(property, that_prop);
-    else if (that_prop)
+        mlt_property_move(property, snapshot);
+    else
         mlt_log(NULL, MLT_LOG_FATAL, "Whoops - %s not found (should never occur)\n", name);
-    mlt_properties_unlock(second);
-    mlt_properties_unlock(first);
+    mlt_properties_unlock(self);
+    mlt_property_close(snapshot);
     if (property)
         fire_property_changed(self, name);
 }
