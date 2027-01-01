@@ -16,6 +16,9 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QScopeGuard>
 #include <QtTest>
 
 extern "C" {
@@ -241,8 +244,149 @@ private Q_SLOTS:
         const double measured = pitch(audio, frequency);
         QVERIFY2(qAbs(measured - TONE) < TONE * 0.02, qPrintable(QString::number(measured)));
     }
+
+    void PitchMethodSelection_data()
+    {
+        QTest::addColumn<QString>("service");
+        QTest::addColumn<QString>("denied");
+        QTest::addColumn<QString>("methods");
+        QTest::addColumn<QString>("requests");
+        QTest::addColumn<QString>("successes");
+        for (const char *service : {"timewarp", "timeremap"}) {
+            const QByteArray prefix(service);
+            QTest::newRow((prefix + "-available").constData())
+                << QString::fromLatin1(service) << QString() << "unset,rubberband,wsola"
+                << "rbpitch,rbpitch,wsola"
+                << "rbpitch,rbpitch,wsola";
+            QTest::newRow((prefix + "-no-rubberband").constData())
+                << QString::fromLatin1(service) << "libmltrubberband"
+                << "unset,rubberband,wsola,auto"
+                << "rbpitch,wsola,rbpitch,wsola,rbpitch,wsola"
+                << "wsola,wsola,wsola";
+            QTest::newRow((prefix + "-no-wsola").constData())
+                << QString::fromLatin1(service) << "libmltplus"
+                << "wsola,auto"
+                << "wsola,rbpitch"
+                << "rbpitch";
+            QTest::newRow((prefix + "-neither").constData())
+                << QString::fromLatin1(service) << "libmltrubberband:libmltplus"
+                << "auto"
+                << "rbpitch,wsola" << QString();
+            QTest::newRow((prefix + "-invalid").constData())
+                << QString::fromLatin1(service) << QString() << "auto,invalid,auto"
+                << "rbpitch,rbpitch"
+                << "rbpitch,rbpitch";
+        }
+    }
+
+    void PitchMethodSelection()
+    {
+        QFETCH(QString, service);
+        QFETCH(QString, denied);
+        QFETCH(QString, methods);
+        QFETCH(QString, requests);
+        QFETCH(QString, successes);
+        Profile profile;
+        Filter rubberband(profile, "rbpitch");
+        Filter wsola(profile, "wsola");
+        if (!rubberband.is_valid() && !denied.contains("libmltrubberband"))
+            QSKIP("Pitch selection tests require the rubberband plugin");
+        if (!wsola.is_valid() && !denied.contains("libmltplus"))
+            QSKIP("Pitch selection tests require the wsola plugin");
+
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        const QString existingDeny = env.value("MLT_REPOSITORY_DENY");
+        if (!existingDeny.isEmpty() && !denied.isEmpty())
+            denied.prepend(existingDeny + ':');
+        else if (!existingDeny.isEmpty())
+            denied = existingDeny;
+        env.insert("MLT_REPOSITORY_DENY", denied);
+        env.insert("MLT_TEST_PITCH_SERVICE", service);
+        env.insert("MLT_TEST_PITCH_METHODS", methods);
+        env.insert("MLT_TEST_PITCH_REQUESTS", requests);
+        env.insert("MLT_TEST_PITCH_SUCCESSES", successes);
+        env.insert("MLT_TEST_PITCH_FALLBACK_AUDIO", denied == "libmltrubberband" ? "1" : "0");
+        QProcess process;
+        process.setProcessEnvironment(env);
+        process.start(QCoreApplication::applicationFilePath(), {"PitchMethodProbe", "-o", "-,txt"});
+        QVERIFY2(process.waitForFinished(30000), qPrintable(process.errorString()));
+        QByteArray output = process.readAllStandardOutput() + process.readAllStandardError();
+        QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(process.exitCode() == 0, output.constData());
+    }
+
+    void PitchMethodProbe()
+    {
+        const QString service = qEnvironmentVariable("MLT_TEST_PITCH_SERVICE");
+        if (service.isEmpty())
+            QSKIP("Pitch selection probe runs in a child process");
+
+        struct State
+        {
+            QStringList requests;
+            QStringList successes;
+        } state;
+        mlt_properties events = mlt_factory_event_object();
+        const auto disconnect = qScopeGuard([&]() { mlt_events_disconnect(events, &state); });
+        mlt_events_listen(events,
+                          &state,
+                          "filter-create-request",
+                          [](mlt_properties, void *opaque, mlt_event_data event) {
+                              auto *data = static_cast<mlt_factory_event_data *>(
+                                  mlt_event_data_to_object(event));
+                              if (!strcmp(data->name, "rbpitch") || !strcmp(data->name, "wsola"))
+                                  static_cast<State *>(opaque)->requests << data->name;
+                          });
+        mlt_events_listen(events,
+                          &state,
+                          "filter-create-done",
+                          [](mlt_properties, void *opaque, mlt_event_data event) {
+                              auto *data = static_cast<mlt_factory_event_data *>(
+                                  mlt_event_data_to_object(event));
+                              if ((!strcmp(data->name, "rbpitch") || !strcmp(data->name, "wsola"))
+                                  && *static_cast<mlt_filter *>(data->service))
+                                  static_cast<State *>(opaque)->successes << data->name;
+                          });
+
+        Profile profile("dv_pal");
+        Producer tone(profile, "tone:");
+        Producer warp(profile, "timewarp", "2.0:tone:");
+        Chain chain(profile);
+        Link link("timeremap");
+        QVERIFY(tone.is_valid());
+        QVERIFY(warp.is_valid());
+        QVERIFY(link.is_valid());
+        chain.set_source(tone);
+        link.set("speed_map", 2.0);
+        link.set("pitch", 1);
+        QCOMPARE(chain.attach(link), 0);
+        warp.set("warp_pitch", 1);
+        Producer &producer = service == "timewarp" ? warp : static_cast<Producer &>(chain);
+        Properties &properties = service == "timewarp" ? static_cast<Properties &>(warp)
+                                                       : static_cast<Properties &>(link);
+        const char *property = service == "timewarp" ? "warp_pitch_method" : "pitch_method";
+        const auto methods = qEnvironmentVariable("MLT_TEST_PITCH_METHODS").split(',');
+        for (const QString &method : methods) {
+            properties.set(property, method == "unset" ? nullptr : method.toUtf8().constData());
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            QVERIFY(frame && frame->is_valid());
+            mlt_audio_format format = mlt_audio_float;
+            int frequency = FREQUENCY;
+            int channels = CHANNELS;
+            int samples = mlt_audio_calculate_frame_samples(profile.fps(), frequency, 0);
+            QVERIFY(frame->get_audio(format, frequency, channels, samples));
+        }
+        QCOMPARE(state.requests.join(','), qEnvironmentVariable("MLT_TEST_PITCH_REQUESTS"));
+        QCOMPARE(state.successes.join(','), qEnvironmentVariable("MLT_TEST_PITCH_SUCCESSES"));
+        if (qEnvironmentVariableIntValue("MLT_TEST_PITCH_FALLBACK_AUDIO")) {
+            int frequency = 0;
+            const std::vector<float> audio = playAudio(producer, &frequency);
+            const double measured = pitch(audio, frequency);
+            QVERIFY2(qAbs(measured - TONE) < TONE * 0.02, qPrintable(QString::number(measured)));
+        }
+    }
 };
 
-QTEST_APPLESS_MAIN(TestWsola)
+QTEST_GUILESS_MAIN(TestWsola)
 
 #include "test_wsola.moc"

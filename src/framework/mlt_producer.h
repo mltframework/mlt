@@ -43,6 +43,9 @@
  * \properties \em _frame the current position of the play head, relative to the beginning of the resource
  * \properties \em _speed the current speed factor, where 1.0 is normal
  * \properties \em aspect_ratio sample aspect ratio
+ * \properties \em static_profile non-zero indicates that the producer's profile
+ * should not be changed. A chain honors this property and performs frame-rate
+ * conversion if needed. Other code can still change the profile.
  * \properties \em length the duration of the cut in frames
  * \properties \em eof the end-of-file behavior, one of: pause, continue, loop
  * \properties \em resource the file name, stream address, or the class name in angle brackets

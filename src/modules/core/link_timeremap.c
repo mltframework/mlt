@@ -18,6 +18,7 @@
  */
 
 #include <framework/mlt_factory.h>
+#include <framework/mlt_filter.h>
 #include <framework/mlt_frame.h>
 #include <framework/mlt_link.h>
 #include <framework/mlt_log.h>
@@ -27,14 +28,59 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum pitch_method { pitch_auto, pitch_rubberband, pitch_wsola, pitch_invalid };
+
+static mlt_position source_frame_position(double source_time, double source_fps)
+{
+    double position = source_time * source_fps;
+    double nearest = round(position);
+    // Seconds-to-frames conversion can put an integer just below its boundary.
+    if (fabs(position - nearest) < 1e-7)
+        position = nearest;
+    return floor(position);
+}
+
+static mlt_filter pitch_filter_get(mlt_service service,
+                                   mlt_filter *filter,
+                                   int *cached_method,
+                                   const char *name)
+{
+    int method = !name || !strcmp(name, "auto") ? pitch_auto
+                 : !strcmp(name, "rubberband")  ? pitch_rubberband
+                 : !strcmp(name, "wsola")       ? pitch_wsola
+                                                : pitch_invalid;
+    if (*filter && *cached_method != method) {
+        mlt_filter_close(*filter);
+        *filter = NULL;
+    }
+    if (method == pitch_invalid) {
+        mlt_log_error(service, "Unknown pitch compensation method: %s\n", name);
+        return NULL;
+    }
+    if (!*filter) {
+        mlt_profile profile = mlt_service_profile(service);
+        *filter = mlt_factory_filter(profile, method == pitch_wsola ? "wsola" : "rbpitch", NULL);
+        if (!*filter && method == pitch_auto)
+            *filter = mlt_factory_filter(profile, "wsola", NULL);
+        *cached_method = method;
+        if (!*filter)
+            mlt_log_error(service,
+                          "Pitch compensation filter is unavailable: %s\n",
+                          name ? name : "auto");
+    }
+    return *filter;
+}
+
 // Private Types
 typedef struct
 {
     mlt_position prev_integration_position;
     double prev_integration_time;
     mlt_frame prev_frame;
+    mlt_position prev_frame_position;
     mlt_filter resample_filter;
     mlt_filter pitch_filter;
+    int pitch_method;
 } private_data;
 
 static void property_changed(mlt_service owner, mlt_link self, mlt_event_data event_data)
@@ -254,7 +300,7 @@ static int link_get_audio(mlt_frame frame,
                                                               *frequency,
                                                               mlt_frame_get_position(frame));
     int sample_count = lrint((double) link_sample_count * source_speed);
-    mlt_position in_frame_pos = floor(source_time * source_fps);
+    mlt_position in_frame_pos = source_frame_position(source_time, source_fps);
     int64_t first_out_sample = llrint(source_time * (double) *frequency);
 
     // Attempt to maintain sample continuity with the previous frame
@@ -385,14 +431,15 @@ static int link_get_audio(mlt_frame frame,
     mlt_properties_set_int(MLT_FRAME_PROPERTIES(frame), "audio_format", *format);
 
     // Apply pitch compensation if requested
-    int pitch_compensate = mlt_properties_get_int(MLT_LINK_PROPERTIES(self), "pitch");
+    int pitch_compensate = mlt_properties_get_int(unique_properties, "pitch");
+    int pitch_applied = 0;
+    mlt_service_lock(MLT_LINK_SERVICE(self));
     if (pitch_compensate) {
-        if (!pdata->pitch_filter) {
-            pdata->pitch_filter = mlt_factory_filter(mlt_service_profile(MLT_LINK_SERVICE(self)),
-                                                     "rbpitch",
-                                                     NULL);
-        }
-        if (pdata->pitch_filter) {
+        const char *method = mlt_properties_get(unique_properties, "pitch_method");
+        if (pitch_filter_get(MLT_LINK_SERVICE(self),
+                             &pdata->pitch_filter,
+                             &pdata->pitch_method,
+                             method)) {
             mlt_properties_set_int(MLT_FILTER_PROPERTIES(pdata->pitch_filter), "stretch", 1);
             // Set the pitchscale to compensate for the difference between the input sampling frequency and the requested sampling frequency.
             double pitchscale = (double) in_frequency / (double) requested_frequency;
@@ -400,10 +447,11 @@ static int link_get_audio(mlt_frame frame,
                                       "pitchscale",
                                       pitchscale);
             mlt_filter_process(pdata->pitch_filter, frame);
+            pitch_applied = 1;
         }
     }
-    // Apply a resampler if rbpitch is not stretching to provide
-    if (!pitch_compensate || !pdata->pitch_filter) {
+    // Apply a resampler when pitch compensation is not available or requested.
+    if (!pitch_applied) {
         if (!pdata->resample_filter) {
             pdata->resample_filter = mlt_factory_filter(mlt_service_profile(MLT_LINK_SERVICE(self)),
                                                         "resample",
@@ -424,6 +472,7 @@ static int link_get_audio(mlt_frame frame,
     *frequency = requested_frequency;
     *samples = requested_samples;
     int error = mlt_frame_get_audio(frame, audio, format, frequency, channels, samples);
+    mlt_service_unlock(MLT_LINK_SERVICE(self));
 
     return error;
 }
@@ -451,7 +500,7 @@ static int link_get_image_blend(mlt_frame frame,
     // Get pointers to all the images for this frame
     uint8_t *images[MAX_BLEND_IMAGES];
     int image_count = 0;
-    mlt_position in_frame_pos = floor(source_time * source_fps);
+    mlt_position in_frame_pos = source_frame_position(source_time, source_fps);
     char key[19];
     sprintf(key, "%d", in_frame_pos);
     mlt_frame src_frame = mlt_properties_get_data(unique_properties, key, NULL);
@@ -572,7 +621,7 @@ static int link_get_image_nearest(mlt_frame frame,
     }
     double source_time = mlt_properties_get_double(unique_properties, "source_time");
     double source_fps = mlt_properties_get_double(unique_properties, "source_fps");
-    mlt_position in_frame_pos = floor(source_time * source_fps);
+    mlt_position in_frame_pos = source_frame_position(source_time, source_fps);
     char key[19];
     sprintf(key, "%d", in_frame_pos);
 
@@ -688,10 +737,34 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
     double in_time = (double) in / link_fps;
     int result = 0;
 
+    if (!mlt_properties_exists(properties, "speed_map")
+        && !mlt_properties_exists(properties, "time_map") && source_fps > 0.0
+        && source_fps == link_fps) {
+        mlt_frame_close(pdata->prev_frame);
+        pdata->prev_frame = NULL;
+        mlt_producer_seek(self->next, position);
+        result = mlt_service_get_frame(MLT_PRODUCER_SERVICE(self->next), frame, index);
+        if (!result) {
+            mlt_frame_set_position(*frame, position);
+            double source_time = (double) position / link_fps;
+            // Preserve the frame position when converting seconds back to frames.
+            if (source_time * link_fps + 1e-7 < position)
+                source_time = nextafter(source_time, INFINITY);
+            mlt_properties_set_double(MLT_FRAME_PROPERTIES(*frame),
+                                      "timeremap.source_time",
+                                      source_time);
+            mlt_producer_prepare_next(MLT_LINK_PRODUCER(self));
+            mlt_properties_set_double(properties, "speed", 1.0);
+        }
+        return result;
+    }
+
     // Create a frame
     *frame = mlt_frame_init(MLT_LINK_SERVICE(self));
     mlt_frame_set_position(*frame, mlt_producer_position(MLT_LINK_PRODUCER(self)));
     mlt_properties unique_properties = mlt_frame_unique_properties(*frame, MLT_LINK_SERVICE(self));
+    mlt_properties_pass_property(unique_properties, properties, "pitch");
+    mlt_properties_pass_property(unique_properties, properties, "pitch_method");
 
     // Calculate the frames from the next link to be used
     if (mlt_properties_exists(properties, "speed_map")) {
@@ -723,6 +796,7 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
     mlt_properties_set_double(unique_properties, "source_time", source_time);
     mlt_properties_set_double(unique_properties, "source_duration", source_duration);
     mlt_properties_set_double(unique_properties, "source_speed", source_speed);
+    mlt_properties_set_double(MLT_FRAME_PROPERTIES(*frame), "timeremap.source_time", source_time);
 
     mlt_log_debug(MLT_LINK_SERVICE(self),
                   "Get Frame: %f -> %f\t%d\t%d\n",
@@ -734,17 +808,12 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
     // Get frames from the next link and pass them along with the new frame
     int in_frame_count = 0;
     mlt_frame src_frame = NULL;
-    mlt_position prev_frame_position = pdata->prev_frame ? mlt_frame_get_position(pdata->prev_frame)
-                                                         : -1;
-    mlt_position in_frame_pos = floor(source_time * source_fps);
-    double frame_time = (double) in_frame_pos / source_fps;
+    mlt_position last_frame_position = 0;
+    mlt_position in_frame_pos = source_frame_position(source_time, source_fps);
+    double frame_time;
     double source_end_time = source_time + fabs(source_duration);
-    if (frame_time == source_end_time) {
-        // Force one frame to be sent.
-        source_end_time += 0.0000000001;
-    }
-    while (frame_time < source_end_time) {
-        if (in_frame_pos == prev_frame_position) {
+    do {
+        if (pdata->prev_frame && in_frame_pos == pdata->prev_frame_position) {
             // Reuse the previous frame to avoid seeking.
             src_frame = pdata->prev_frame;
             mlt_properties_inc_ref(MLT_FRAME_PROPERTIES(src_frame));
@@ -764,12 +833,13 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
                                 0,
                                 (mlt_destructor) mlt_frame_close,
                                 NULL);
+        last_frame_position = in_frame_pos;
 
         // Calculate the next frame
         in_frame_pos++;
         frame_time = (double) in_frame_pos / source_fps;
         in_frame_count++;
-    }
+    } while (frame_time < source_end_time);
 
     if (!src_frame) {
         mlt_frame_close(*frame);
@@ -796,6 +866,8 @@ static int link_get_frame(mlt_link self, mlt_frame_ptr frame, int index)
         mlt_frame_close(pdata->prev_frame);
         mlt_properties_inc_ref(MLT_FRAME_PROPERTIES(src_frame));
         pdata->prev_frame = src_frame;
+        // A cut's returned frame position can differ from the position sought.
+        pdata->prev_frame_position = last_frame_position;
     }
 
     // Setup callbacks

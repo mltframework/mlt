@@ -1,6 +1,6 @@
 /**
  * MltConsumer.cpp - MLT Wrapper
- * Copyright (C) 2004-2019 Meltytech, LLC
+ * Copyright (C) 2004-2026 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -97,7 +97,7 @@ mlt_service Consumer::get_service()
 
 int Consumer::connect(Service &service)
 {
-    return connect_producer(service);
+    return mlt_consumer_connect(get_consumer(), service.get_service());
 }
 
 int Consumer::start()

@@ -24,6 +24,39 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum pitch_method { pitch_auto, pitch_rubberband, pitch_wsola, pitch_invalid };
+
+static mlt_filter pitch_filter_get(mlt_service service,
+                                   mlt_filter *filter,
+                                   int *cached_method,
+                                   const char *name)
+{
+    int method = !name || !strcmp(name, "auto") ? pitch_auto
+                 : !strcmp(name, "rubberband")  ? pitch_rubberband
+                 : !strcmp(name, "wsola")       ? pitch_wsola
+                                                : pitch_invalid;
+    if (*filter && *cached_method != method) {
+        mlt_filter_close(*filter);
+        *filter = NULL;
+    }
+    if (method == pitch_invalid) {
+        mlt_log_error(service, "Unknown pitch compensation method: %s\n", name);
+        return NULL;
+    }
+    if (!*filter) {
+        mlt_profile profile = mlt_service_profile(service);
+        *filter = mlt_factory_filter(profile, method == pitch_wsola ? "wsola" : "rbpitch", NULL);
+        if (!*filter && method == pitch_auto)
+            *filter = mlt_factory_filter(profile, "wsola", NULL);
+        *cached_method = method;
+        if (!*filter)
+            mlt_log_error(service,
+                          "Pitch compensation filter is unavailable: %s\n",
+                          name ? name : "auto");
+    }
+    return *filter;
+}
+
 // Private Types
 typedef struct
 {
@@ -34,7 +67,7 @@ typedef struct
     mlt_profile clip_profile;
     mlt_properties clip_parameters;
     mlt_filter pitch_filter;
-    int pitch_wsola;
+    int pitch_method;
 } private_data;
 
 // Private Functions
@@ -88,15 +121,6 @@ static int producer_probe(mlt_producer parent)
         }
     }
     return 1;
-}
-
-// "wsola" prefers the WSOLA filter for pitch compensation. Anything else,
-// including no value, prefers rubberband. Either way, the other filter is used
-// when the preferred one is not available.
-static int use_wsola_pitch(mlt_properties producer_properties)
-{
-    const char *method = mlt_properties_get(producer_properties, "warp_pitch_method");
-    return method && !strcmp(method, "wsola");
 }
 
 static int producer_get_audio(mlt_frame frame,
@@ -179,21 +203,16 @@ static int producer_get_frame(mlt_producer producer, mlt_frame_ptr frame, int in
             // Pitch compensation does not work well for speed *reduction* of 1/10th or less.
             if (mlt_properties_get_int(producer_properties, "warp_pitch")
                 && fabs(pdata->speed) >= 0.1) {
-                int wsola = use_wsola_pitch(producer_properties);
-                if (pdata->pitch_filter && pdata->pitch_wsola != wsola) {
-                    mlt_filter_close(pdata->pitch_filter);
-                    pdata->pitch_filter = NULL;
-                }
-                if (!pdata->pitch_filter) {
-                    mlt_profile profile = mlt_service_profile(MLT_PRODUCER_SERVICE(producer));
-                    const char *preferred = wsola ? "wsola" : "rbpitch";
-                    const char *fallback = wsola ? "rbpitch" : "wsola";
-                    pdata->pitch_filter = mlt_factory_filter(profile, preferred, NULL);
-                    if (!pdata->pitch_filter)
-                        pdata->pitch_filter = mlt_factory_filter(profile, fallback, NULL);
-                    pdata->pitch_wsola = wsola;
-                }
-                if (pdata->pitch_filter) {
+                mlt_properties frame_properties
+                    = mlt_frame_unique_properties(*frame, MLT_PRODUCER_SERVICE(producer));
+                mlt_properties_pass_property(frame_properties,
+                                             producer_properties,
+                                             "warp_pitch_method");
+                const char *method = mlt_properties_get(frame_properties, "warp_pitch_method");
+                if (pitch_filter_get(MLT_PRODUCER_SERVICE(producer),
+                                     &pdata->pitch_filter,
+                                     &pdata->pitch_method,
+                                     method)) {
                     mlt_properties_set_double(MLT_FILTER_PROPERTIES(pdata->pitch_filter),
                                               "pitchscale",
                                               1.0 / fabs(pdata->speed));

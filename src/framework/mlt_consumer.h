@@ -96,6 +96,24 @@
  * \properties \em mlt_audio_format the audio format to request in rendering threads, defaults to f32le
  * \properties \em audio_off set non-zero to disable audio processing
  * \properties \em video_off set non-zero to disable video processing
+ * \properties \em playback_control enable consumer playback controls; default 0.
+ * Set before connecting the producer; changing it while connected has no effect.
+ * Stop the consumer and use mlt_consumer_connect(consumer, NULL) to disconnect
+ * playback before reconnecting. Do not use the generic service connection or
+ * disconnection functions while playback is connected.
+ * \properties \em playback_speed playback rate when playback_control is enabled;
+ * defaults to 1.0 and may be changed during playback (negative reverses, zero pauses).
+ * Purge buffered frames after changing it. Changes are anchored to the last
+ * consumer-frame-show position.
+ * \properties \em playback_pitch pitch compensation method: off, auto, rubberband, or wsola;
+ * auto tries rubberband, then wsola; explicit methods do not fall back.
+ * May be changed during playback, defaults to off.
+ * \properties \em playback_current_position read-only source position of the last frame
+ * shown. Each shown frame also has a playback_position property containing its
+ * source position, in frames relative to the source in point, or to the start
+ * of the source if ignore_points is enabled.
+ * \properties \em playback_seek_position write a source position to seek; each write
+ * requests a seek, including repeated writes of the same value.
  * \properties \em drop_count the number of video frames not rendered since starting consumer
  * \properties \em color_range the color range as tv/mpeg (limited) or pc/jpeg (full); default is unset, which implies tv/mpeg
  * \properties \em color_trc the color transfer characteristic (gamma), default is unset, use mlt_color_trc string values
