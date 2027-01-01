@@ -1173,12 +1173,13 @@ private Q_SLOTS:
         static int closed;
         closed = 0;
         mlt_frame frame = mlt_frame_init(MLT_CONSUMER_SERVICE(consumer));
-        mlt_properties_set_data(MLT_FRAME_PROPERTIES(frame),
-                                "_test_closed",
-                                &closed,
-                                0,
-                                [](void *count) { ++*static_cast<int *>(count); },
-                                nullptr);
+        mlt_properties_set_data(
+            MLT_FRAME_PROPERTIES(frame),
+            "_test_closed",
+            &closed,
+            0,
+            [](void *count) { ++*static_cast<int *>(count); },
+            nullptr);
         mlt_consumer_put_frame(consumer, frame);
         QCOMPARE(closed, 1);
 
