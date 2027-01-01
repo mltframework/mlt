@@ -134,8 +134,6 @@ static int producer_get_image(mlt_frame frame,
         mlt_properties_set_int(producer_props, "_format", *format);
         mlt_properties_set(producer_props, "_resource", now);
 
-        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
-
         if (!strcmp(now, "checkerboard")) {
             struct mlt_image_s img;
             mlt_image_set_values(&img, NULL, *format, *width, *height);
@@ -215,8 +213,6 @@ static int producer_get_image(mlt_frame frame,
                               mlt_image_format_name(*format));
             }
         }
-    } else {
-        mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
     }
 
     // Create the alpha channel
@@ -238,6 +234,9 @@ static int producer_get_image(mlt_frame frame,
         *buffer = mlt_pool_alloc(size);
         memcpy(*buffer, image, size);
     }
+
+    // The cached image may be replaced by another thread once unlocked
+    mlt_service_unlock(MLT_PRODUCER_SERVICE(producer));
 
     // Now update properties so we free the copy after
     mlt_frame_set_image(frame, *buffer, size, mlt_pool_release);
