@@ -528,6 +528,10 @@ void loadFromXml(producer_ktitle self,
                     QFont defaultFont = txt->document()->defaultFont();
                     defaultFont.setStyleName(QString());
                     txt->document()->setDefaultFont(defaultFont);
+                    // Keep runs without a foreground independent of the application palette.
+                    if (col.isValid()) {
+                        txt->setDefaultTextColor(col);
+                    }
                     txt->setHtml(richTextHtml);
                     // Rich text: same decoder as the editor.
                     if (!TitlerSpacingV1::restore(contentElement, txt->document())) {

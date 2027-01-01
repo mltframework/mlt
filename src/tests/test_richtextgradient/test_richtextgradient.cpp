@@ -8,6 +8,7 @@
 #include <QFontInfo>
 #include <QImage>
 #include <QPainter>
+#include <QPalette>
 #include <QScopeGuard>
 #include <QTextBlockFormat>
 #include <QTextCursor>
@@ -228,6 +229,64 @@ private Q_SLOTS:
         desktop.setStyleName(styleName);
         QApplication::setFont(desktop);
 
+        Mlt::Profile profile("atsc_720p_25");
+        Mlt::Producer producer(profile, "kdenlivetitle", "");
+        QVERIFY(producer.is_valid());
+        setTitle(producer, xml);
+        QCOMPARE(renderFrame(producer, 0), expected);
+    }
+
+    void titleColorForRunsWithoutForeground_data()
+    {
+        QTest::addColumn<QColor>("paletteText");
+        QTest::addColumn<QColor>("titleColor");
+        QTest::newRow("light") << QColor(Qt::black) << QColor(Qt::white);
+        QTest::newRow("dark") << QColor(Qt::white) << QColor(12, 140, 176);
+        QTest::newRow("custom") << QColor(180, 40, 90) << QColor(32, 128, 224, 128);
+        QTest::newRow("transparent") << QColor(Qt::black) << QColor(Qt::transparent);
+        QTest::newRow("missing") << QColor(42, 103, 166) << QColor();
+    }
+
+    void titleColorForRunsWithoutForeground()
+    {
+        QFETCH(QColor, paletteText);
+        QFETCH(QColor, titleColor);
+        const QPalette original = QApplication::palette();
+        const auto restore = qScopeGuard([original] { QApplication::setPalette(original); });
+        QPalette palette = original;
+        palette.setColor(QPalette::Text, paletteText);
+        QApplication::setPalette(palette);
+
+        QTextDocument document;
+        configureDocument(document, 0);
+        // Keep the gradient and explicit white. Only the last two letters lack a foreground.
+        QTextCursor cursor(&document);
+        cursor.movePosition(QTextCursor::End);
+        cursor.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor, 2);
+        QTextCharFormat format;
+        format.setFontWeight(QFont::Bold);
+        format.setFontItalic(true);
+        cursor.setCharFormat(format);
+        QDomDocument xml = titleXml(document, Qt::AlignLeft);
+        auto content = xml.documentElement()
+                           .firstChildElement(QStringLiteral("item"))
+                           .firstChildElement(QStringLiteral("content"));
+        if (titleColor.isValid()) {
+            content.setAttribute(QStringLiteral("font-color"),
+                                 QStringLiteral("%1,%2,%3,%4")
+                                     .arg(titleColor.red())
+                                     .arg(titleColor.green())
+                                     .arg(titleColor.blue())
+                                     .arg(titleColor.alpha()));
+        } else {
+            content.removeAttribute(QStringLiteral("font-color"));
+        }
+
+        format.setForeground(titleColor.isValid() ? titleColor : paletteText);
+        cursor.mergeCharFormat(format);
+        TitlerGradientV1::applyBrushes(&document, 600, int(document.size().height()));
+        const QImage expected = renderDocument(document);
+        QVERIFY(coversGradient(expected));
         Mlt::Profile profile("atsc_720p_25");
         Mlt::Producer producer(profile, "kdenlivetitle", "");
         QVERIFY(producer.is_valid());
