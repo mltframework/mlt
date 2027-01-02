@@ -1,6 +1,6 @@
 /*
  * filter_openfx.c -- filter Video through OpenFX plugins
- * Copyright (C) 2025-2026 Meltytech, LLC
+ * Copyright (C) 2025-2027 Meltytech, LLC
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -280,7 +280,7 @@ static int filter_get_image(mlt_frame frame,
     mlt_filter filter = (mlt_filter) mlt_frame_pop_service(frame);
     mlt_properties properties = MLT_FILTER_PROPERTIES(filter);
     OfxPlugin *plugin = mlt_properties_get_data(properties, "ofx_plugin", NULL);
-    mlt_properties base_image_effect = mlt_properties_get_properties(properties, OFX_IMAGE_EFFECT);
+    mlt_properties base_image_effect = mlt_properties_get_data(properties, OFX_IMAGE_EFFECT, NULL);
     int allow_frame_threading = mlt_properties_get_int(properties, "_allow_frame_threading");
     int top_left_origin = mlt_properties_get_int(properties, "mlt_origin");
     mlt_properties image_effect = base_image_effect;
@@ -490,7 +490,7 @@ static void filter_close(mlt_filter filter)
 {
     mlt_properties properties = MLT_FILTER_PROPERTIES(filter);
     OfxPlugin *plugin = mlt_properties_get_data(properties, "ofx_plugin", NULL);
-    mlt_properties image_effect = mlt_properties_get_properties(properties, OFX_IMAGE_EFFECT);
+    mlt_properties image_effect = mlt_properties_get_data(properties, OFX_IMAGE_EFFECT, NULL);
     mltofx_destroy_instance(plugin, image_effect);
     filter->child = NULL;
     filter->close = NULL;
@@ -546,8 +546,12 @@ mlt_filter filter_openfx_init(mlt_profile profile, mlt_service_type type, const 
                  mlt_properties_get_int(properties, "_allow_frame_threading") ? "frame-threaded"
                                                                               : "serialized");
     mlt_properties_set_data(properties, "ofx_plugin", pt, 0, NULL, NULL);
-    mlt_properties_set_properties(properties, OFX_IMAGE_EFFECT, image_effect);
-    mlt_properties_close(image_effect);
+    mlt_properties_set_data(properties,
+                            OFX_IMAGE_EFFECT,
+                            image_effect,
+                            0,
+                            (mlt_destructor) mlt_properties_close,
+                            NULL);
     filter->process = filter_process;
     filter->close = filter_close;
     return filter;

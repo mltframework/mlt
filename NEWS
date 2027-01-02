@@ -139,6 +139,8 @@ Version 7.43.0
   default `geometry` of `gpstext` to `5% 50% 45% 45% 100%`.
 
 ### Other Modules
+- Fixed render-unsafe `openfx` filters losing their parameters when the
+  filter is copied.
 - Fixed the `avformat` producer crashing on video slower than 1 frame per
   second. The clip plays at its own rate and holds each source frame.
 - Fixed the `avformat` consumer aborting when a picture fetch fails.
