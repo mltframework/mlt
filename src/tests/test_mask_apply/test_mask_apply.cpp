@@ -121,6 +121,10 @@ QString pixelText(const Pixel &pixel)
     return QStringLiteral("(%1,%2,%3,%4)").arg(pixel.r).arg(pixel.g).arg(pixel.b).arg(pixel.a);
 }
 
+// Profile's destructor closes its mlt_profile and the class copies that
+// pointer. A named return can close the caller's profile too. This prvalue
+// owns a clone; C++20 constructs it in the caller, and the local profile is
+// the only one closed here.
 Profile makeProfile()
 {
     Profile profile;
@@ -132,7 +136,7 @@ Profile makeProfile()
     profile.set_frame_rate(25, 1);
     profile.set_progressive(1);
     profile.set_colorspace(709);
-    return profile;
+    return Profile(mlt_profile_clone(profile.get_profile()));
 }
 
 Producer makeColor(Profile &profile, const char *color)
@@ -200,8 +204,33 @@ PullResult pullOne(Producer &producer, int x, int y)
     return result;
 }
 
+// The opaque shortcut keeps the mask clone on the output frame and drops
+// its image before get_image returns. Closing the frame would hide that.
+QString releasedCloneImage(mlt_frame frame)
+{
+    bool sawClone = false;
+    mlt_properties properties = MLT_FRAME_PROPERTIES(frame);
+    int count = mlt_properties_count(properties);
+    for (int i = 0; i < count; i++) {
+        const char *key = mlt_properties_get_name(properties, i);
+        if (!key || strncmp(key, "_mask_applied_", 14) != 0)
+            continue;
+        sawClone = true;
+        mlt_frame clone = (mlt_frame) mlt_properties_get_data(properties, key, NULL);
+        if (!clone)
+            return QStringLiteral("retained mask clone is null");
+        if (mlt_properties_get_data(MLT_FRAME_PROPERTIES(clone), "image", NULL))
+            return QStringLiteral("retained clone image is still set");
+    }
+    if (!sawClone)
+        return QStringLiteral("retained mask clone is missing");
+    return {};
+}
+
 // Pull kFrames through the real filter chain. Read a pixel before each close.
-PullResult pullMany(const char *name, Producer &producer)
+// When requireCloneImageReleased is set, the retained mask clone must already
+// have no image. Paths that return the clone buffer leave that image in place.
+PullResult pullMany(const char *name, Producer &producer, bool requireCloneImageReleased)
 {
     PullResult result;
     for (int i = 0; i < kFrames; i++) {
@@ -244,6 +273,19 @@ PullResult pullMany(const char *name, Producer &producer)
             result.leftMid = leftMid;
             result.rightMid = rightMid;
             return result;
+        }
+        if (requireCloneImageReleased) {
+            QString clone = releasedCloneImage(frame->get_frame());
+            if (!clone.isEmpty()) {
+                result.error = clone.toStdString();
+                note(result.error.c_str());
+                return result;
+            }
+            if (i == 0) {
+                char buf[160];
+                snprintf(buf, sizeof(buf), "%s clone-image absent before close", name);
+                note(buf);
+            }
         }
         // unique_ptr closes the frame, including the mask clone, before the next pull.
         frame.reset();
@@ -382,7 +424,7 @@ private Q_SLOTS:
             maskStart.set("filter.level", 1);
             producer.attach(maskStart);
             producer.attach(maskApply);
-            PullResult result = pullMany("opaque-qtblend", producer);
+            PullResult result = pullMany("opaque-qtblend", producer, true);
             QString flat = expectFlat("opaque-qtblend", result);
             QVERIFY2(flat.isEmpty(), qPrintable(flat));
             QString pixels = pixelMismatch("opaque pixel", result.pixel, bottom.pixel);
@@ -406,7 +448,7 @@ private Q_SLOTS:
             producer.attach(maskStart);
             producer.attach(between);
             producer.attach(maskApply);
-            PullResult result = pullMany("opaque-top-differs", producer);
+            PullResult result = pullMany("opaque-top-differs", producer, true);
             QString flat = expectFlat("opaque-top-differs", result);
             QVERIFY2(flat.isEmpty(), qPrintable(flat));
             QString pixels = pixelMismatch("top pixel", result.pixel, top.pixel);
@@ -432,7 +474,7 @@ private Q_SLOTS:
             producer.attach(maskStart);
             producer.attach(between);
             producer.attach(maskApply);
-            PullResult result = pullMany("partial-alpha", producer);
+            PullResult result = pullMany("partial-alpha", producer, false);
             QString flat = expectFlat("partial-alpha", result);
             QVERIFY2(flat.isEmpty(), qPrintable(flat));
             QVERIFY(result.pixel != bottom.pixel);
@@ -455,7 +497,7 @@ private Q_SLOTS:
             producer.attach(convert);
             producer.attach(maskStart);
             producer.attach(maskApply);
-            PullResult result = pullMany("composite", producer);
+            PullResult result = pullMany("composite", producer, false);
             QString flat = expectFlat("composite", result);
             QVERIFY2(flat.isEmpty(), qPrintable(flat));
             QVERIFY(result.pixel.valid);
@@ -484,7 +526,7 @@ private Q_SLOTS:
             producer.attach(maskStart);
             producer.attach(between);
             producer.attach(maskApply);
-            PullResult result = pullMany("partial-cover", producer);
+            PullResult result = pullMany("partial-cover", producer, false);
             QString flat = expectFlat("partial-cover", result);
             QVERIFY2(flat.isEmpty(), qPrintable(flat));
             QString left = pixelMismatch("covered pixel", result.leftMid, top.pixel);
@@ -501,7 +543,7 @@ private Q_SLOTS:
             maskStart.set_in_and_out(0, 39);
             maskStart.set("filter.level", 1);
             producer.attach(maskStart);
-            PullResult result = pullMany("mask-start-only", producer);
+            PullResult result = pullMany("mask-start-only", producer, false);
             QString flat = expectFlat("mask-start-only", result);
             QVERIFY2(flat.isEmpty(), qPrintable(flat));
             QString pixels = pixelMismatch("mask_start pixel", result.pixel, bottom.pixel);

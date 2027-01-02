@@ -84,8 +84,8 @@ static int get_image(mlt_frame frame,
                                : mlt_image_format_size(out_format, *width, *height, NULL);
                 // qtblend and frei0r.cairoblend return this frame's buffer when
                 // the image is fully opaque. Setting that same pointer with a
-                // NULL destructor clears the pool release and leaks one image
-                // per frame. A different buffer belongs to the clone, which
+                // NULL destructor would clear the existing pool release, so
+                // leave it. A different buffer belongs to the clone, which
                 // keeps it.
                 if (*image != mlt_properties_get_data(properties, "image", NULL))
                     mlt_frame_set_image(frame, *image, size, NULL);
@@ -113,9 +113,9 @@ static int get_image(mlt_frame frame,
                         mlt_frame_set_alpha(frame, alpha, alpha_size, NULL);
                 }
                 mlt_frame_merge_convert_image(frame, clone);
-                // Returning this frame's buffer skips drawing, so the clone still
-                // holds a second full image. Release it unless it is the
-                // returned buffer.
+                // Those transitions skip drawing, so the clone still holds a
+                // second full image while this frame is live. Release it now
+                // unless it is the returned buffer.
                 {
                     uint8_t *clone_image = mlt_properties_get_data(clone_props, "image", NULL);
                     uint8_t *frame_image = mlt_properties_get_data(properties, "image", NULL);
