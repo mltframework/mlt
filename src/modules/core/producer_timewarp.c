@@ -111,12 +111,23 @@ static int producer_get_audio(mlt_frame frame,
     struct mlt_audio_s audio;
     mlt_audio_set_values(&audio, *buffer, *frequency, *format, *samples, *channels);
 
+    // A frame rate forced on the frame (filter monitorspeed) is in the time base of this
+    // producer, the clip producer runs at a frame rate scaled by the speed
+    mlt_properties frame_properties = MLT_FRAME_PROPERTIES(frame);
+    double forced_fps = mlt_properties_get_double(frame_properties, "producer_consumer_fps");
+    if (forced_fps > 0.0 && pdata->speed != 0.0)
+        mlt_properties_set_double(frame_properties,
+                                  "producer_consumer_fps",
+                                  forced_fps / fabs(pdata->speed));
+
     int error = mlt_frame_get_audio(frame,
                                     &audio.data,
                                     &audio.format,
                                     &audio.frequency,
                                     &audio.channels,
                                     &audio.samples);
+    if (forced_fps > 0.0)
+        mlt_properties_set_double(frame_properties, "producer_consumer_fps", forced_fps);
 
     // Scale the frequency to account for the speed change.
     // The resample normalizer will convert it to the requested frequency

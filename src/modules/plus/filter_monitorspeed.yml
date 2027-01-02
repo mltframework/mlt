@@ -1,0 +1,40 @@
+schema_version: 7.2
+type: filter
+identifier: monitorspeed
+title: Monitor Playback Speed Audio
+version: 1
+copyright: Meltytech, LLC
+license: LGPLv2.1
+language: en
+tags:
+  - Audio
+  - Hidden
+description: >
+  Attach to a consumer. When the frames come from a producer played at a
+  speed other than 1 (between -max_speed and max_speed, negative =
+  backwards), each output frame gets the audio of the source frames the
+  playback went through, squeezed into the duration of one frame: resampled
+  (the pitch follows the speed) or time stretched with WSOLA (preserve_pitch,
+  the pitch is kept). At speed 1 the audio is passed through. The frame is
+  marked with monitorspeed_audio=1, so that the sdl2_audio and rtaudio
+  consumers play it with the normal timing instead of muting it.
+parameters:
+  - identifier: preserve_pitch
+    argument: yes
+    title: Preserve Pitch
+    description: Time stretch with WSOLA instead of resampling, so the pitch stays.
+    type: boolean
+    default: 0
+    mutable: yes
+    readonly: no
+    widget: checkbox
+  - identifier: max_speed
+    title: Maximum Speed
+    description: >
+      Above this speed (in either direction) the audio is passed through, and
+      the consumer mutes it as usual. 0 means the default.
+    type: float
+    default: 4
+    minimum: 0
+    mutable: yes
+    readonly: no

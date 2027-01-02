@@ -195,6 +195,56 @@ private Q_SLOTS:
         QVERIFY2(qAbs(measured - expected) < expected * 0.02, qPrintable(QString::number(measured)));
     }
 
+    void MonitorSpeed_data()
+    {
+        QTest::addColumn<double>("speed");
+        QTest::addColumn<int>("preservePitch");
+        QTest::addColumn<double>("expected");
+        QTest::newRow("pitch follows double") << 2.0 << 0 << 2.0 * TONE;
+        QTest::newRow("pitch follows half") << 0.5 << 0 << 0.5 * TONE;
+        QTest::newRow("pitch kept double") << 2.0 << 1 << TONE;
+        QTest::newRow("pitch kept one and a half") << 1.5 << 1 << TONE;
+        QTest::newRow("pitch kept half") << 0.5 << 1 << TONE;
+        QTest::newRow("backwards pitch follows") << -2.0 << 0 << 2.0 * TONE;
+        QTest::newRow("backwards pitch kept") << -1.5 << 1 << TONE;
+    }
+
+    void MonitorSpeed()
+    {
+        QFETCH(double, speed);
+        QFETCH(int, preservePitch);
+        QFETCH(double, expected);
+        Profile profile("dv_pal");
+        Producer producer(profile, "tone");
+        QVERIFY(producer.is_valid());
+        Filter filter(profile, "monitorspeed");
+        QVERIFY(filter.is_valid());
+        filter.set("preserve_pitch", preservePitch);
+        producer.attach(filter);
+        // Backwards, start far enough from the beginning.
+        const int start = speed < 0 ? int(FRAMES * -speed) + 1 : 0;
+        producer.seek(start);
+        producer.set_speed(speed);
+
+        std::vector<float> audio;
+        for (int i = 0; i < FRAMES; i++) {
+            std::unique_ptr<Frame> frame(producer.get_frame());
+            mlt_audio_format format = mlt_audio_float;
+            int frequency = FREQUENCY;
+            int channels = CHANNELS;
+            int samples = mlt_audio_calculate_frame_samples(profile.fps(), FREQUENCY, start + i);
+            const float *data = static_cast<const float *>(
+                frame->get_audio(format, frequency, channels, samples));
+            QVERIFY(data);
+            QCOMPARE(frame->get_int("monitorspeed_audio"), 1);
+            if (i >= SETTLE_FRAMES)
+                audio.insert(audio.end(), data, data + samples);
+        }
+        QVERIFY2(longestSilence(audio) < 4, qPrintable(QString::number(longestSilence(audio))));
+        const double measured = pitch(audio, FREQUENCY);
+        QVERIFY2(qAbs(measured - expected) < expected * 0.03, qPrintable(QString::number(measured)));
+    }
+
     void SeekDoesNotChangePitch()
     {
         Profile profile("dv_pal");
