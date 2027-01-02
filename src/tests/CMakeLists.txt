@@ -186,10 +186,12 @@ endif()
 if(MOD_QT6 AND BUILD_TESTS_WITH_QT6)
   add_qt_test(TEST_NAME qtcrop)
   add_qt_test(TEST_NAME mod_qt_blend)
+  add_qt_test(TEST_NAME mask_apply)
   add_dependencies(test_qtcrop mltqt6 mltcore)
   add_dependencies(test_mod_qt_blend mltqt6 mltcore)
+  add_dependencies(test_mask_apply mltqt6 mltcore)
   set_property(
-    TEST "QtTest:qtcrop" "QtTest:mod_qt_blend"
+    TEST "QtTest:qtcrop" "QtTest:mod_qt_blend" "QtTest:mask_apply"
     APPEND PROPERTY ENVIRONMENT
       "MLT_REPOSITORY=${MLT_MODULE_OUTPUT_DIRECTORY}"
       "MLT_DATA=${MLT_DATA_OUTPUT_DIRECTORY}"
@@ -197,7 +199,7 @@ if(MOD_QT6 AND BUILD_TESTS_WITH_QT6)
   )
   if(UNIX AND NOT APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.22)
     set_property(
-      TEST "QtTest:qtcrop" "QtTest:mod_qt_blend"
+      TEST "QtTest:qtcrop" "QtTest:mod_qt_blend" "QtTest:mask_apply"
       APPEND PROPERTY ENVIRONMENT_MODIFICATION
         "LD_LIBRARY_PATH=path_list_prepend:${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
     )

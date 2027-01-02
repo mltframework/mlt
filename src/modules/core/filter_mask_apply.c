@@ -1,6 +1,6 @@
 /*
  * filter_mask_apply.c -- composite atop a cloned frame made by mask_start
- * Copyright (C) 2018-2026 Meltytech, LLC
+ * Copyright (C) 2018-2027 Meltytech, LLC
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -82,6 +82,11 @@ static int get_image(mlt_frame frame,
                 int size = mlt_image_format_is_gpu(out_format)
                                ? 0
                                : mlt_image_format_size(out_format, *width, *height, NULL);
+                // qtblend and frei0r.cairoblend return this frame's buffer when
+                // the image is fully opaque. Setting that same pointer with a
+                // NULL destructor clears the pool release and leaks one image
+                // per frame. A different buffer belongs to the clone, which
+                // keeps it.
                 if (*image != mlt_properties_get_data(properties, "image", NULL))
                     mlt_frame_set_image(frame, *image, size, NULL);
                 mlt_properties_set_int(properties, "format", out_format);
@@ -108,6 +113,15 @@ static int get_image(mlt_frame frame,
                         mlt_frame_set_alpha(frame, alpha, alpha_size, NULL);
                 }
                 mlt_frame_merge_convert_image(frame, clone);
+                // Returning this frame's buffer skips drawing, so the clone still
+                // holds a second full image. Release it unless it is the
+                // returned buffer.
+                {
+                    uint8_t *clone_image = mlt_properties_get_data(clone_props, "image", NULL);
+                    uint8_t *frame_image = mlt_properties_get_data(properties, "image", NULL);
+                    if (clone_image && clone_image != *image && clone_image != frame_image)
+                        mlt_frame_set_image(clone, NULL, 0, NULL);
+                }
                 char key[64];
                 int n = snprintf(key, sizeof(key), "_mask_applied_%p", (void *) clone);
                 if (n > 0 && n < (int) sizeof(key))
