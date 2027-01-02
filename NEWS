@@ -139,6 +139,9 @@ Version 7.43.0
   default `geometry` of `gpstext` to `5% 50% 45% 45% 100%`.
 
 ### Other Modules
+- `mask_apply` releases the unused mask-clone image while the output
+  frame is still live when `qtblend` or `frei0r.cairoblend` returns the
+  current image without compositing.
 - Fixed the `avformat` producer crashing on video slower than 1 frame per
   second. The clip plays at its own rate and holds each source frame.
 - Fixed the `avformat` consumer aborting when a picture fetch fails.
